@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GritOS • Offline coach eval</title>
+<style>
+*{box-sizing:border-box}body{background:#111416;color:#f4f5f5;font:16px/1.5 system-ui;margin:auto;max-width:1040px;padding:5vw 4vw}header,section{padding:24px 0;border-bottom:1px solid #394045}b,small{color:#98e3bd;font:700 13px monospace;letter-spacing:1px}h1{font-size:clamp(34px,5vw,58px);letter-spacing:-2px;line-height:1.06;margin:18px 0}h2{line-height:1.2}p{color:#bec8cd;max-width:70ch}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:22px}article{border-radius:16px;background:#1c2226;padding:22px}button{display:block;width:100%;font:600 16px system-ui;background:#293238;border:1px solid #556269;margin:8px 0;color:white;border-radius:10px;text-align:left;padding:12px;cursor:pointer}button:hover,button:focus-visible,button[aria-pressed=true]{border-color:#ff795d;background:#482c25}button:nth-child(4){color:#ff9b85}meter{width:100%;height:17px}ol{padding-left:22px}li{margin-bottom:9px}strong{color:#ff997c}#receipt{white-space:pre-wrap;line-height:2}.track{background:#333b40;border-radius:5px;margin:6px 0 14px}.fill{height:9px;background:#ff906e;border-radius:5px}a{color:#98e3bd}
+</style>
+<header><b>GRITOS　 /　 OFFLINE EVAL　 ✓ PASSED</b>
+<h1>Who decides what changes?</h1><p>Try the actual options from a simulated hybrid training day. The eval applied each replacement to a temporary database and verified that undo restored the original workout.</p></header>
+<section class="grid"><article><small>01　 /　 BUILD THE MENU</small><h2>“Change this workout”</h2><p id="start"></p><div id="options"></div></article>
+<article><small>02　 /　 PREVIEW THE RESULT</small><h2 id="chosen"></h2><div id="receipt" aria-live="polite"></div><p>This example uses a local fallback with no model recommendation. Let Charlie decide picks the first valid option. No changes here affect your phone.</p></article></section>
+<section><h2>What the phone checks</h2><div class="grid">
+<article><small>LOAD SCALING</small><h2>225 lb deadlift fixture</h2><p>With a 155 lb equipment cap and no logged working weight, the experience setting changes the result. These are test values.</p><div id="bars"></div></article>
+<article><small>CONTINUITY</small><h2 id="timeline"></h2><p id="days"></p><ol><li>Load once outside the 14-day window.</li><li>Advance time and reopen twice at each boundary with the network off.</li><li>Require the same plan ID and unique dates. Reject a malformed replacement without losing the plan.</li></ol></article></div></section>
+<section><small>GUIDE COVERAGE</small><h2 id="photos"></h2><meter id="coverage"></meter><p id="videos"></p></section>
+<p>The model and login provider are simulated. Real iPhone playback, subscription status and live model judgment require separate checks.</p>
+<script>
+const r=/*RESULTS*/null;
+const el=id=>document.getElementById(id);
+if(r){
+el('start').textContent='Starting with '+r.initial+'. Gear and movement checks left '+r.eligible+' eligible workouts. The phone offers three alternatives.';
+function show(i){
+const item=i===r.examples.length?r.examples[0]:r.examples[i];
+el('chosen').textContent=item?item.label.replace(/^Choose /,''):r.initial;
+el('receipt').textContent=item?item.details.join('\n'):'Original workout unchanged.';
+Array.from(el('options').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+}
+r.examples.map(x=>x.label).concat(['Let Charlie decide','Keep my workout']).forEach((name,i)=>{
+const b=document.createElement('button');b.textContent=name;b.onclick=()=>show(i);el('options').append(b)});
+show(0);
+for(const [name,load] of r.loads){
+const bar=document.createElement('div'),fill=document.createElement('div');
+bar.className='track';fill.className='fill';fill.style.width=(100*parseFloat(load)/225)+'%';
+bar.append(fill);el('bars').append(name+'　'+load,bar)}
+el('timeline').textContent=r.weeks+' weeks on one plan';
+el('days').textContent=r.days.toLocaleString('en-US')+' unique days across 13 training blocks.';
+el('photos').textContent=r.guides+' of '+r.count+' movements have paired photos and instructions';
+el('coverage').max=r.count;el('coverage').value=r.guides;
+el('videos').textContent=r.videos+' external demo links. The offline test checks the mappings and file integrity. It does not stream videos.';
+}
+</script></html>

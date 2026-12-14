@@ -1504,7 +1504,8 @@ export function buildWodExercises(wod, equipmentDetails, workingWeights, experie
     const exerciseId = fuzzyMatchWodMovement(parsed.name);
     if (!exerciseId) throw new Error("Unrecognized WOD movement");
     // Individual WOD movement parsing — silent (use [PlanV5] WOD assigned log for tracking)
-    let weight = parsed.weight || wod.rxWeight;
+    let weight = parsed.weight || wod.rxWeight || wod.rx_weight;
+    if (/^(wall_balls|ball_slams)$/.test(exerciseId)) weight = 'Available ball';
     // If no weight specified but it's a barbell exercise, estimate from working weights
     if (!weight || weight === 'BW') {
       const isBarbell = /clean|jerk|snatch|deadlift|squat|press|thruster/i.test(exerciseId);
@@ -1521,7 +1522,7 @@ export function buildWodExercises(wod, equipmentDetails, workingWeights, experie
       }
     }
     // Strip non-weight parentheticals like "(max reps)", "(each arm)", "(alternating)"
-    if (weight && !/\d/.test(weight)) weight = 'BW';
+    if (weight && !/\d/.test(weight) && weight !== 'Available ball') weight = 'BW';
     weight = scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, experience);
     let reps = parsed.reps;
     if (/^\d+\s*m$/i.test(reps) && !/run|row|bike|ski|sprint/i.test(exerciseId)) {
@@ -1537,6 +1538,11 @@ export function buildWodExercises(wod, equipmentDetails, workingWeights, experie
 }
 
 function parseWodMovement(movement, scheme, index) {
+  const distance = movement.match(/^(\d+(?:\.\d+)?)\s*(miles?|mi|km|meters?|m)\s+(run|row|bike|jog)\b/i);
+  if (distance) {
+    const unit=/^mi/i.test(distance[2])?'mi':/^km/i.test(distance[2])?'km':'m';
+    return {name:distance[3],reps:distance[1]+unit,weight:null};
+  }
   // Format: "155/105 pound Deadlift, 12 reps" (weight first, reps at end)
   const weightFirstMatch = movement.match(/^(\d+\/?\d*)\s*(?:pound|lb|#)\s+(.+?)(?:,\s*(\d+)\s*reps?)?$/i);
   if (weightFirstMatch) {
@@ -1580,8 +1586,11 @@ function fuzzyMatchWodMovement(name) {
   // Normalize: lowercase, hyphens→spaces, & → and, strip non-alpha except spaces
   const n = name.toLowerCase().replace(/[-_]/g, ' ').replace(/&/g, 'and').replace(/[^a-z\s]/g, '').trim();
 
+  // Unsupported variants must not silently become different exercises.
+  if (/overhead squat|sumo deadlift high pull|ski erg|skin the cat|inverted hang|triple under|ghd sit|squat clean|hip touch|hanging hip|sandbag over|weighted pull up|^max |power snatch|toes through ring|bar muscle up/.test(n)) return null;
   // Ordered from most specific to least — first match wins
   const MAP = [
+    ['kb snatch', 'kb_snatch'], ['kettlebell snatch', 'kb_snatch'], ['burpee box jump', 'burpee_box_jumps'],
     ['dumbbell thruster', 'db_thrusters'], ['dumbbell snatch','db_snatches'],
     // Gymnastics
     ['handstand push ups', 'handstand_push_ups'], ['handstand push up', 'handstand_push_ups'],
@@ -1589,12 +1598,12 @@ function fuzzyMatchWodMovement(name) {
     ['muscle ups', 'muscle_ups'], ['muscle up', 'muscle_ups'],
     ['pistol squats', 'pistol_squats'], ['pistol squat', 'pistol_squats'],
     ['one legged squat', 'pistol_squats'], ['single leg squat', 'pistol_squats'],
-    ['toes to bar', 'toes_to_bar'], ['toes through ring', 'toes_to_bar'],
+    ['toes to bar', 'toes_to_bar'],
     ['knees to elbow', 'hanging_knee_raise'], ['knees to chest', 'hanging_knee_raise'],
     ['rope climb', 'rope_climb'], ['rope ascent', 'rope_climb'],
-    ['ring dip', 'dips'], ['bar muscle up', 'muscle_ups'],
+    ['ring dip', 'dips'],
     ['l pull up', 'pull_ups'], ['chest to bar', 'pull_ups'],
-    ['strict pull up', 'pull_ups'], ['weighted pull up', 'pull_ups'],
+    ['strict pull up', 'pull_ups'],
     ['wall climb', 'wall_climb'],
     // Bodyweight
     ['pull ups', 'pull_ups'], ['pullups', 'pull_ups'], ['pull up', 'pull_ups'],
@@ -1602,10 +1611,10 @@ function fuzzyMatchWodMovement(name) {
     ['push ups', 'push_ups'], ['pushups', 'push_ups'], ['push up', 'push_ups'],
     ['air squats', 'air_squats'], ['airsquats', 'air_squats'],
     ['burpees', 'burpees'], ['burpee', 'burpees'],
-    ['sit ups', 'sit_ups'], ['situps', 'sit_ups'], ['ghd sit up', 'sit_ups'],
+    ['sit ups', 'sit_ups'], ['situps', 'sit_ups'],
     ['box jumps', 'box_jumps'], ['box jump', 'box_jumps'],
-    ['box step', 'step_ups'],
-    ['double unders', 'jump_rope'], ['double under', 'jump_rope'], ['triple under', 'jump_rope'],
+    ['box step', 'box_step_ups'],
+    ['double under', 'double_unders'],
     ['dips', 'dips'], ['step ups', 'step_ups'],
     ['bear crawl', 'bear_crawl'],
     ['broad jump', 'broad_jump'], ['standing broad', 'broad_jump'],
@@ -1614,16 +1623,16 @@ function fuzzyMatchWodMovement(name) {
     ['back extension', 'back_extension'],
     // Barbell — specific before general
     ['clean and jerk', 'clean_and_jerk'], ['cleanand jerk', 'clean_and_jerk'],
-    ['hang power snatch', 'snatch'], ['hang power clean', 'hang_clean'],
-    ['power clean', 'power_clean'], ['power snatch', 'snatch'],
-    ['hang clean', 'hang_clean'], ['squat clean', 'power_clean'],
+    ['hang power clean', 'hang_clean'],
+    ['power clean', 'power_clean'],
+    ['hang clean', 'hang_clean'],
     ['benchpress', 'bench_press'], ['bench press', 'bench_press'], // no-space variant
     ['shoulder to overhead', 'overhead_press'], ['overhead press', 'overhead_press'],
     ['push press', 'push_press'], ['push jerk', 'push_jerk'],
     ['jerk', 'push_jerk'], // generic jerk after specific
     ['front squat', 'front_squat'], ['back squat', 'back_squat'],
-    ['overhead squat', 'front_squat'],
-    ['sumo deadlift high pull', 'sumo_deadlift'], ['sumo deadlift', 'sumo_deadlift'],
+
+    ['sumo deadlift', 'sumo_deadlift'],
     ['deadlift', 'deadlift'],
     ['thruster', 'thrusters'], ['snatch', 'snatch'],
     ['clean', 'power_clean'], // generic clean — after specific cleans
@@ -1641,16 +1650,15 @@ function fuzzyMatchWodMovement(name) {
     ['wall ball', 'wall_balls'], ['wallball', 'wall_balls'],
     ['ball slam', 'ball_slams'], ['med ball', 'wall_balls'],
     ['farmer walk', 'farmer_walk'], ['farmer carry', 'farmer_walk'], ['farmers carry', 'farmer_walk'],
-    ['sandbag carry', 'sandbag_carry'], ['sandbag over', 'sandbag_carry'],
+    ['sandbag carry', 'sandbag_carry'],
     ['battle rope', 'battle_ropes'],
-    ['hip touch', 'sit_ups'], ['hanging hip', 'sit_ups'],
-    ['inverted hang', 'pull_ups'], ['skin the cat', 'pull_ups'],
+
     ['squats', 'air_squats'], // generic "squats" → air squats
     // Cardio
     ['shuttle sprint', 'easy_run'], ['sprint', 'easy_run'],
     ['mile run', 'easy_run'], ['meter run', 'easy_run'], ['run', 'easy_run'],
     ['jog', 'easy_run'],
-    ['row', 'rowing_machine'], ['bike', 'assault_bike'], ['ski erg', 'rowing_machine'],
+    ['row', 'rowing_machine'], ['bike', 'assault_bike'],
   ];
 
   for (const [key, id] of MAP) { if (n.includes(key)) return id; }

@@ -146,7 +146,8 @@ export function buildWodMenu(userProfile, archetype) {
   const notes = (userProfile.additionalNotes || '').toLowerCase();
   const cantRun = /can'?t run|no running|don'?t run|unable to run/i.test(notes);
   const canPull = canDoBodyweightPull(userProfile);
-  const maxTier = archetype?.maxWodDifficulty || 3;
+  const levelCap = { beginner:1, intermediate:2, advanced:3, elite:4 }[userProfile.experience] || 2;
+  const maxTier = Math.min(levelCap, archetype?.maxWodDifficulty ?? 3);
   const userEquip = new Set((userProfile.equipment || []).map(e => e.toLowerCase()));
 
   console.log(`[MenuBuilder] WOD source check: first wod has difficulty=${typeof wods[0]?.difficulty}, estimatedTime=${typeof wods[0]?.estimatedTime}`);
@@ -162,7 +163,8 @@ export function buildWodMenu(userProfile, archetype) {
 
     // Tier filter
     const tierNum = { beginner: 1, intermediate: 2, advanced: 3 }[meta.tier] || 2;
-    if (tierNum > maxTier) return false;
+    const seedTier = { beginner:1, intermediate:2, advanced:3, elite:4 }[wod.difficulty] || 1;
+    if (Math.max(tierNum,seedTier) > maxTier) return false;
 
     // Movement ability
     if (meta.containsPullUps && !canPull) return false;

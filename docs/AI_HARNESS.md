@@ -65,7 +65,7 @@ Fixed durations are 4, 8, 12 and 16 weeks. A race date sets a separate horizon. 
 
 ## Regression and release checks
 
-Run `npm run eval:offline` with Node 24 and installed dependencies. The harness runs real plan, coach and store code with in-memory SQLite, seeded randomness and synthetic model and auth responses. It advances the clock to 12 successive extension dates with network disabled, loads twice at each boundary, then checks 1,092 distinct days. Expected malformed fixtures produce diagnostic warnings. Run `node scripts/eval-offline.cjs --media-report` to refresh [guide coverage](EXERCISE_MEDIA.md).
+Run `npm run eval:offline -- --visual` for an interactive walkthrough in .expo/coach-report.html. Run `npm run eval:offline` with Node 24 and installed dependencies. The harness runs real plan, coach and store code with in-memory SQLite, seeded randomness and synthetic model and auth responses. It advances the clock to 12 successive extension dates with network disabled, loads twice at each boundary, then checks 1,092 distinct days. Expected malformed fixtures produce diagnostic warnings. Run `node scripts/eval-offline.cjs --media-report` to refresh [guide coverage](EXERCISE_MEDIA.md).
 
 The pre-push hook is installed in the original checkout. Other checkouts can copy scripts/pre-push into the local Git hooks folder if no hook is already configured. The CI template in this folder is inactive.
 
@@ -74,5 +74,5 @@ The pre-push hook is installed in the original checkout. Other checkouts can cop
 - Verify a real sign-in and session restoration on the phone. The reported unexpected JSON response was not captured. Offline checks simulate gateway responses.
 - Check a real coach exchange, follow-up, dated workout swap, undo and relaunch. Offline checks evaluate the app's handling of responses, not live model quality.
 - Verify billing and restore purchases. Live proxy v9 has beta limits disabled. The repository function differs. Verify entitlements server-side and enforce usage independently of client flags and client-writable tables before deployment.
-- Review privacy, external search, telemetry, test-account overrides and bundled media credentials. Test sign-out and account switching with separate local histories.
+- Review privacy, telemetry, test-account overrides and bundled media credentials. Test sign-out and account switching with separate local histories.
 - Test upgrades with existing data, GPS, interruption recovery, background audio, permissions, accessibility, account deletion, and an offline workout. Verify image and video playback on device and review incomplete guides.

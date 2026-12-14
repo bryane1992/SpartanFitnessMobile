@@ -217,6 +217,43 @@ async function run() {
   ]}]}],{...profile,equipmentDetails:{barbell:{maxWeight:103},dumbbells:{maxWeight:38}}});
   assert.deepEqual(capTest.violations.filter(v=>v.check==='weight_cap').map(v=>v.fix.value),['103 lb','38 lb']);
   log('PASS WOD scaling across four levels, bodyweight, missing lighter gear and non-round caps');
+  const {buildWodMenu}=load('../src/core/menuBuilder');
+  const {buildWodExercises}=load('../src/core/aiPlanGenerator');
+  const arch=detectArchetype(profile);
+  const allowed=new Set(buildExerciseMenu(profile,arch).map(e=>e.id));
+  const choices=new Set(buildWodMenu(profile,arch).map(w=>w.id));
+  const eligible=(await data.getWodsFromDb()).filter(w=>{
+    if(!choices.has(w.id)) return false;
+    try {
+      const moves=buildWodExercises(w,profile.equipmentDetails,profile.workingWeights,profile.experience);
+      return moves.length && moves.every(m=>allowed.has(m.id));
+    } catch {return false}
+  });
+  for (const id of ['lynne','nancy','eva']) assert(!eligible.some(w=>w.id===id),id);
+  const fromCatalog=async id=>buildWodExercises(await data.getWodById(id),profile.equipmentDetails,profile.workingWeights,profile.experience);
+  await assert.rejects(fromCatalog('nancy'),/Unrecognized/);
+  assert.equal((await fromCatalog('annie'))[0].id,'double_unders');
+  assert.equal((await fromCatalog('murph'))[0].reps,'1mi');
+  assert.equal((await fromCatalog('karen'))[0].weight,'Available ball');
+  assert(eligible.length>=3,'Expected multiple compatible WODs');
+  const timed=sql.prepare('SELECT d.date FROM plan_days d JOIN plan_blocks b ON b.plan_day_id=d.id WHERE b.is_amrap=1 ORDER BY d.date LIMIT 1').get();
+  assert(timed,'Expected a conditioning day');
+  const conditioning=await data.getWorkoutForDate(timed.date,result.planId);
+  const timedContext={workout:conditioning,today:timed.date,availableWods:eligible};
+  const proposals=coachChoices({},timedContext,'change this workout');
+  assert(proposals.length>=4);
+  const examples=[];
+  for(const proposed of proposals.slice(0,-2)){
+    const change=await commitChoice(proposed.actions,timedContext,'wod-test');
+    const after=await data.getWorkoutForDate(timed.date,result.planId);
+    const target=after.blocks.find(b=>b.id===proposed.actions[0].planBlockId);
+    assert(target.exercises.length && target.exercises.every(e=>allowed.has(e.exercise_id)));
+    assert(proposed.label.includes(target.name.replace('WOD: ','')));
+    examples.push({label:proposed.label,details:target.exercises.map(e=>[e.name,e.reps,e.weight].join('  ·  '))});
+    await undoChoice(change,'wod-test');
+    assert.deepEqual(await data.getWorkoutForDate(timed.date,result.planId),conditioning);
+  }
+  log('PASS real catalog WOD buttons, apply and undo for',proposals.length-2,'options');
   const original=result.planId;
   const store=load('../src/store/useWorkoutStore').default;
   const realNow=Date.now;
@@ -252,5 +289,16 @@ async function run() {
   assert.equal(sql.prepare('SELECT COUNT(*) n FROM plan_days').get().n,rows.length);
   assert.equal(JSON.parse(sql.prepare('SELECT metadata FROM plan_activation').get().metadata).planId,original);
   log('PASS malformed AI response and mid-write rollback preserve active plan');
+  if(process.argv.includes('--visual')) {
+    const output=path.join(__dirname,'../.expo/coach-report.html');
+    fs.mkdirSync(path.dirname(output),{recursive:true});
+    const report={examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
+      guides:Object.keys(offlineGuides).length, videos:Object.keys(demoPages).length, count:library.length,
+      weeks:result.totalWeeks,days:rows.length,eligible:eligible.length,
+      loads:['beginner','intermediate','advanced','elite'].map(level=>[level,scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:155}}, {},level)])};
+    const template=fs.readFileSync(path.join(__dirname,'coach-report.html'),'utf8');
+    fs.writeFileSync(output,template.replace('/*RESULTS*/null',JSON.stringify(report).replaceAll('<','\\u003c')));
+    log('Visual report',output);
+  }
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});
