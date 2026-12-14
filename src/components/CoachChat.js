@@ -203,6 +203,10 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       for (const ex of require('../data/exerciseSeed').seedExercises()) {
         const limit = details[ex.category === 'dumbbell' ? 'dumbbells' : ex.category]?.maxWeight;
         if (Number(limit)>0) caps[ex.id]=Number(limit);
+        if (ex.category==='kettlebell') {
+          const weights=String(details.kettlebell?.weights || '').split(',').map(Number).filter(n=>n>0);
+          if (weights.length) caps[ex.id]=Math.max(...weights);
+        }
       }
       const context = {
         allowedIds: [...(allowedSwapIds || [])], weightCaps:caps,

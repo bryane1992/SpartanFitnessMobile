@@ -206,7 +206,17 @@ async function run() {
     assert.equal(scaleWodWeight('135 lb','air_squats',{}, {},level),'BW');
     assert(parseFloat(scaleWodWeight('80 lb','db_thrusters',{dumbbells:{maxWeight:37}}, {},level))<=37);
   }
-  log('PASS WOD scaling across four levels, bodyweight and gear limits');
+  assert.equal(scaleWodWeight('35 lb','kb_swings',{kettlebell:{weights:'53,70'}},{},'beginner'),'Lighter kettlebell or substitute');
+  assert.equal(parseFloat(scaleWodWeight('40 lb','kb_swings',{kettlebell:{weights:'25,53,35'}},{},'intermediate')),35);
+  assert.equal(parseFloat(scaleWodWeight('10 lb','db_thrusters',{dumbbells:{maxWeight:3}},{},'beginner')),3);
+  assert.equal(parseFloat(scaleWodWeight('103 lb','deadlift',{}, {},'elite')),103);
+  assert.equal(scaleWodWeight('24 inches','box_jumps',{}, {},'intermediate'),'BW');
+  const {validatePlan}=load('../src/core/planValidator');
+  const capTest=validatePlan([{date,week_number:1,phase:'foundation',blocks:[{name:'MAIN LIFTS',exercises:[
+    {id:1,exercise_id:'deadlift',weight:'225 lb'},{id:2,exercise_id:'db_bench_press',weight:'75 lb'}
+  ]}]}],{...profile,equipmentDetails:{barbell:{maxWeight:103},dumbbells:{maxWeight:38}}});
+  assert.deepEqual(capTest.violations.filter(v=>v.check==='weight_cap').map(v=>v.fix.value),['103 lb','38 lb']);
+  log('PASS WOD scaling across four levels, bodyweight, missing lighter gear and non-round caps');
   const original=result.planId;
   const store=load('../src/store/useWorkoutStore').default;
   const realNow=Date.now;

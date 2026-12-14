@@ -90,13 +90,13 @@ export function validatePlan(planDays, userProfile) {
         // ── Check 1: Weight Cap ──
         if (weight > 0 && seedEx) {
           if (seedEx.category === 'barbell' && barbellMax && weight > barbellMax) {
-            const capped = Math.round(barbellMax / 5) * 5;
+            const capped = barbellMax;
             violations.push({ check: 'weight_cap', severity: 'auto_fixed',
               details: `${seedEx.name} wk${day.week_number}: ${weight}lb > barbell max ${barbellMax}lb`,
               fix_applied: `Capped at ${capped}lb`, fix: { id: ex.id, field: 'weight', value: `${capped} lb` } });
           }
           if (seedEx.category === 'dumbbell' && dbMax && weight > dbMax) {
-            const capped = Math.round(dbMax / 5) * 5;
+            const capped = dbMax;
             violations.push({ check: 'weight_cap', severity: 'auto_fixed',
               details: `${seedEx.name} wk${day.week_number}: ${weight}lb > DB max ${dbMax}lb`,
               fix_applied: `Capped at ${capped}lb`, fix: { id: ex.id, field: 'weight', value: `${capped} lb` } });

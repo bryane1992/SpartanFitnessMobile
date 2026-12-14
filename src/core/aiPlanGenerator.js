@@ -1659,7 +1659,7 @@ function fuzzyMatchWodMovement(name) {
 }
 
 export function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, experience) {
-  if (/^(air_squats|push_ups|pull_ups|sit_ups|burpees|easy_run|jump_rope|handstand_push_ups|muscle_ups|dips)$/.test(exerciseId)) return 'BW';
+  if (/^(air_squats|push_ups|pull_ups|sit_ups|burpees|easy_run|jump_rope|handstand_push_ups|muscle_ups|dips|box_jumps|box_step_ups|burpee_box_jumps|double_unders|rowing_machine|assault_bike|toes_to_bar|rope_climb|mountain_climbers|plank|pistol_squats|v_ups)$/.test(exerciseId)) return 'BW';
   if (!weight || weight === 'BW') return weight;
   equipmentDetails = equipmentDetails || {};
   const match = weight.match(/(\d+)(?:\/(\d+))?\s*(?:lb|lbs|#)?/i);
@@ -1697,7 +1697,7 @@ export function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeig
       scaled = Math.round(rxWeight * (EXP_SCALE[experience] || 0.65) / 5) * 5;
     }
 
-    if (max) scaled = Math.min(scaled, max);
+    scaled = Math.min(scaled, rxWeight, max || Infinity);
     if (scaled < 45) return 'Technique bar or lighter variation';
     const isScaled = scaled !== rxWeight;
     return `${scaled} lb${isScaled ? ' (scaled)' : ' (Rx)'}`;
@@ -1707,14 +1707,15 @@ export function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeig
     const kbWeights = equipmentDetails.kettlebell.weights.split(',').map(w => parseFloat(w.trim())).filter(w => w > 0).sort((a, b) => b - a);
     if (kbWeights.length > 0) {
       const available = kbWeights.filter(w => w <= rxWeight);
-      const bestKB = available.length > 0 ? available[0] : kbWeights[kbWeights.length - 1];
+      if (!available.length) return 'Lighter kettlebell or substitute';
+      const bestKB = available[0];
       return bestKB === rxWeight ? `${bestKB} lb KB (Rx)` : `${bestKB} lb KB (scaled)`;
     }
   }
 
   if (isDB && equipmentDetails.dumbbells?.maxWeight) {
     const dbMax = parseFloat(equipmentDetails.dumbbells.maxWeight);
-    if (rxWeight > dbMax) return `${Math.floor(dbMax / 5) * 5} lb (scaled)`;
+    if (dbMax > 0 && rxWeight > dbMax) return `${dbMax} lb (scaled)`;
     return `${rxWeight} lb (Rx)`;
   }
 
