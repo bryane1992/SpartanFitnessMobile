@@ -124,7 +124,7 @@ async function run() {
     const weeks=item.profile._shortPlanWeeks || [4,8,12,16][Object.keys(TEST_PROFILES).indexOf(name)%4];
     const race=!!item.profile.hasRaceDate || weeks===6;
     const event=new Date();
-    event.setDate(event.getDate()+1+7*weeks);
+    event.setDate(event.getDate()+7*weeks);
     const eventDate=new Date(event.getTime()-event.getTimezoneOffset()*60000).toISOString().slice(0,10);
     const p={...item.profile,hasRaceDate:race,eventDate,planWeeks:weeks};
     result=await generateAIPlan(p,null,null,result?.planId);
@@ -132,7 +132,92 @@ async function run() {
     assert.equal(sql.prepare("SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id='invalid_id'").get().n,0);
     log('PASS',name,weeks,race?'race':'fixed');
   }
+  const {conditioningMode}=load('../src/core/conditioning');
+  assert.equal(conditioningMode({...profile,additionalNotes:'No CrossFit please'},detectArchetype(profile)),'off');
+  const {localDay, addDays, weekday, validateStart}=load('../src/core/planDates');
+  const {moveUnstartedPlan}=load('../src/core/movePlan');
+  const today=localDay(), tomorrow=addDays(today,1);
+  const monday=addDays(today,(7-weekday(today))%7);
+  assert.equal(localDay(new Date(2026,11,14,23,59)), '2026-12-14');
+  assert.equal(addDays('2028-02-28',1),'2028-02-29');
+  assert.equal(addDays('2026-12-31',1),'2027-01-01');
+  assert.throws(()=>validateStart('2027-02-30'));
+  assert.throws(()=>validateStart(addDays(today,-1)));
+  assert.throws(()=>validateStart(tomorrow,addDays(today,28)));
+  assert.equal(validateStart(tomorrow,addDays(tomorrow,28)),tomorrow);
+
+  // The model fixture deliberately offers no WODs. Check the resulting SQLite schedule.
+  const inspectMix=async (plan,needed,minutes)=>{
+    const days=await data.getPlanOverview(plan.planId);
+    const formats=new Set();
+    for(let week=1;week<=plan.totalWeeks;week++){
+      const weekDays=days.filter(d=>d.week_number===week);
+      const mixed=weekDays.filter(d=>d.wod_type);
+      assert(mixed.length>=needed,'Conditioning missing in week '+week);
+      for(const day of mixed){
+        const {blocks}=await data.getWorkoutForDate(day.date,plan.planId);
+        const wod=blocks.find(b=>b.is_amrap && b.type===day.wod_type);
+        assert(!blocks.some(b=>b.has_gps),'Stacked WOD and dedicated run');
+        assert(new Set(wod.exercises.map(e=>e.exercise_id)).size>=2);
+        assert(wod.exercises.every(e=>e.reps && e.weight));
+        if (['AMRAP','EMOM'].includes(wod.type)) {
+          assert(parseInt(wod.time_cap)>0 && parseInt(wod.time_cap)<=(minutes===30?8:10));
+          if (wod.name.startsWith('WOD · '+wod.type)) assert(wod.exercises[0].notes);
+        }
+        formats.add(wod.type);
+      }
+    }
+    assert(formats.has('AMRAP') && formats.has('EMOM'));
+  };
+  const shortMix={...profile,planWeeks:4,trainingDaysPerWeek:4,trainingDays:[0,2,4,6],sessionDuration:30,
+    goals:['build_muscle'],bodyCompGoals:['bulk'],additionalNotes:"I don't like traditional. I want a mix of everything.",
+    workoutStyles:['traditional'],equipment:['dumbbells','medicine_ball'],planStartDate:monday};
+  result=await generateAIPlan(shortMix,null,null,result.planId);
+  assert.equal(result.startDate,monday);
+  assert.equal((await data.getPlanOverview(result.planId))[0].is_rest_day,0);
+  await inspectMix(result,2,30);
+  const gear=sql.prepare("SELECT DISTINCT e.exercise_id FROM plan_exercises e JOIN plan_blocks b ON b.id=e.plan_block_id WHERE b.is_amrap=1").all().map(e=>e.exercise_id);
+  assert(gear.includes('ball_slams'));
+  assert(!gear.some(id=>['wall_balls','kb_swings','box_step_ups','jump_rope','pull_ups'].includes(id)));
+  log('PASS no-traditional notes, 30-minute mix, empty WOD pool, gear and Monday start');
+  const traditional={...shortMix,additionalNotes:'Traditional strength only',planStartDate:tomorrow};
+  result=await generateAIPlan(traditional,null,null,result.planId);
+  assert(!(await data.getPlanOverview(result.planId)).some(d=>d.wod_type));
+  assert.equal(result.startDate,tomorrow);
+  const rowsBefore=await data.getPlanOverview(result.planId);
+  assert(!rowsBefore[0].is_rest_day);
+  const first=sql.prepare('SELECT id FROM plan_exercises ORDER BY id LIMIT 1').get().id;
+  sql.prepare("UPDATE plan_exercises SET actual_reps='8' WHERE id=?").run(first);
+  await assert.rejects(moveUnstartedPlan(result.planId,tomorrow,today),/logs/);
+  assert.deepEqual(await data.getPlanOverview(result.planId),rowsBefore);
+  sql.prepare('UPDATE plan_exercises SET actual_reps=NULL WHERE id=?').run(first);
+  const shifted=await moveUnstartedPlan(result.planId,tomorrow,today);
+  const newRows=await data.getPlanOverview(result.planId);
+  assert.equal(shifted.startDate,today);
+  assert.equal(shifted.eventDate,addDays(today,28));
+  assert.equal(shifted.phases[0].startDate,today);
+  assert(!newRows[0].is_rest_day);
+  assert.deepEqual(newRows.map(d=>d.id).sort(),rowsBefore.map(d=>d.id).sort());
+  newRows.forEach((d,i)=>{
+    assert.equal(d.date,addDays(today,i));
+    assert.equal(d.day_of_week,weekday(d.date));
+    if(i>=7)assert.equal(!d.is_rest_day,traditional.trainingDays.includes(d.day_of_week));
+  });
+  log('PASS traditional opt-out, tomorrow, moving an unstarted plan and protecting partial logs');
+  const custom={...shortMix,workoutStyles:['crossfit'],additionalNotes:'No running',trainingDays:[0,2,4],trainingDaysPerWeek:3,
+    planStartDate:addDays(monday,5),sessionDuration:45};
+  result=await generateAIPlan(custom,null,null,result.planId);
+  const weekend=await data.getPlanOverview(result.planId);
+  assert(!weekend[0].is_rest_day && weekend[7].is_rest_day);
+  assert.equal(weekend.filter(d=>!d.is_rest_day).length,12);
+  await inspectMix(result,1,45);
+  log('PASS Saturday start, week-one substitution, regular weekdays thereafter');
   result=await generateAIPlan(profile,null,null,result.planId);
+  assert.equal(result.startDate,today);
+  await inspectMix(result,2,60);
+  assert(sql.prepare("SELECT count(*) n FROM plan_blocks WHERE has_gps=1").get().n>0);
+  assert(sql.prepare("SELECT count(*) n FROM plan_blocks WHERE name='MAIN LIFTS'").get().n>0);
+  log('PASS Spartan mix with two timed workouts weekly plus runs and strength');
   const count=id=>sql.prepare('SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id=?').get(id).n;
   for(const id of ['wall_balls','ball_slams']) assert(count(id)>0,id);
   log('PASS hybrid gear rotation');
@@ -262,11 +347,11 @@ async function run() {
   try {
     global.fetch=async()=>{throw new Error('Unexpected network request during rollover')};
     // Start just outside the extension window, then advance to each threshold.
-    Date.now=()=>Date.parse(result.eventDate)-15*86400000;
+    Date.now=()=>Date.parse(result.eventDate+'T12:00:00')-15*86400000;
     assert(await store.getState().loadPlanMeta());
     assert.equal(store.getState().totalWeeks,12);
     for(let i=1;i<13;i++){
-      const boundary=Date.parse(result.eventDate)-14*86400000;
+      const boundary=Date.parse(result.eventDate+'T12:00:00')-14*86400000;
       Date.now=()=>boundary;
       assert(await store.getState().loadPlanMeta());
       assert(await store.getState().loadPlanMeta());
@@ -278,6 +363,7 @@ async function run() {
   } finally { Date.now=realNow; global.fetch=online; }
   const rows=await data.getPlanOverview(original);
   assert.equal(rows.length,156*7);
+  for (let w=1;w<=156;w++)assert(rows.filter(d=>d.week_number===w && d.wod_type).length>=2,'WOD rollover week '+w);
   assert.equal(new Set(rows.map(r=>r.date)).size,rows.length);
   assert.equal(result.phases.at(-1).endWeek,156);
   assert(!rows.some(r=>r.phase==='race_prep'));

@@ -1,3 +1,5 @@
+import { conditioningMode, scheduleConditioning, mixedCircuit } from './conditioning';
+import { localDay, addDays, validateStart, weekSlots, weekday } from './planDates';
 // AI Plan Generator v5 — Constrained AI Selection + Feedback Loop
 // Claude picks exercises and WODs from a pre-filtered MENU
 // Builder handles all math (weights, progression, periodization)
@@ -68,7 +70,7 @@ EQUIPMENT CONSTRAINTS:
 - Intermediate/advanced athletes with barbell access should get barbell compounds from day 1.
 
 CARDIO RULES:
-- Pure bulk/strength goals: zero cardio blocks
+- Follow the supplied split. Preserve mixed conditioning slots even with strength goals.
 - Endurance/race goals: 2 runs/week (1 interval + 1 long)
 - Fat loss: 2-3 moderate cardio sessions (walking, bike)
 - Deconditioned/heavy athletes: walk first, progress to jog after 3-4 weeks
@@ -102,7 +104,7 @@ CRITICAL RULES:
 - Pick 4-6 compounds per day as a POOL (app rotates 2-3 per session)
 - Pick 3-4 accessories per day (app uses 1-2 per session)
 - Pick 3-4 arm exercises if arm emphasis requested
-- Pick 6-10 WODs for the wodPool
+- Pick up to 10 suitable WODs from the menu for scheduled WOD slots. An empty pool is valid.
 - Each day's compounds MUST match the day's movement patterns. No squats on pull day. No curls on push day.
 - Consider athlete's notes for constraints (injuries, schedule, preferences)
 - JSON only, no other text`;
@@ -128,6 +130,10 @@ function filterSelections(parsed, exerciseMenu, wodMenu) {
 }
 
 export async function generateAIPlan(userProfile, onStatus, previous = null, replaceId = null) {
+  if (!previous) {
+    const day = validateStart(userProfile.planStartDate ?? localDay(), userProfile.hasRaceDate ? userProfile.eventDate || '' : null);
+    userProfile = {...userProfile, planStartDate:day};
+  }
   if (onStatus) onStatus('Analyzing your goals...');
 
   // Step 1: Detect archetype (deterministic)
@@ -136,6 +142,11 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   console.log(`[AI Plan] Archetype: ${archetype.archetype} (${archetype.label})`);
 
   // Step 2: Build filtered menus (deterministic)
+  const mode=conditioningMode(userProfile,archetype);
+  if (mode==='mixed') {
+    userProfile={...userProfile,workoutStyles:[...new Set([...(userProfile.workoutStyles || []),'hybrid'])]};
+    archetype={...archetype,conditioningStyle:'wod'};
+  }
   let exerciseMenu, wodMenu;
   try {
     exerciseMenu = buildExerciseMenu(userProfile, archetype);
@@ -157,7 +168,8 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   const hasBarbell = equip.some(e => /barbell|squat.?rack/i.test(e));
   const hasSpartanGoal = !!raceReqs || goals.some(g => /spartan|obstacle|athletic/i.test(g));
   const daysPerWeek = userProfile.trainingDaysPerWeek || 5;
-  const dayConfigs = getDefaultDayConfigs(daysPerWeek, goals, hasBarbell, hasSpartanGoal, archetype, equip);
+  const templates = getDefaultDayConfigs(daysPerWeek, goals, hasBarbell, hasSpartanGoal, archetype, equip);
+  const dayConfigs = Array.from({length:daysPerWeek},(_,i)=>({...templates[i%templates.length]}));
 
   // Step 5: Determine run eligibility
   const notes = (userProfile.additionalNotes || '').toLowerCase();
@@ -226,6 +238,8 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   }
 
   if (onStatus) onStatus('Designing your program...');
+
+  scheduleConditioning(dayConfigs,mode,userProfile.experience==='beginner' || archetype.exerciseComplexity==='simple');
 
   // Step 6: Claude picks exercises from menu — no fallback, fail fast
   let claudeSelections;
@@ -310,6 +324,8 @@ function buildV5Prompt(userProfile, archetype, exerciseMenu, wodMenu, dayConfigs
   if (userProfile.additionalNotes) p.push(`NOTES: ${userProfile.additionalNotes}`);
   if (raceReqs) p.push(`RACE: ${raceReqs.label} (${raceReqs.distance_miles} mi)`);
 
+  p.push('WORKOUT STYLES: '+(userProfile.workoutStyles || []).join(', '));
+  p.push('FIRST SESSION: '+userProfile.planStartDate);
   // Day structure
   p.push(`\nDAY STRUCTURE (${dayConfigs.length} training days):`);
   for (let i = 0; i < dayConfigs.length; i++) {
@@ -337,7 +353,7 @@ function buildV5Prompt(userProfile, archetype, exerciseMenu, wodMenu, dayConfigs
 async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous) {
   const planId = previous?.planId || generateUUID();
   const offset = previous?.totalWeeks || 0;
-  const startDate = previous?.eventDate || getNextMonday();
+  const startDate = previous?.eventDate || userProfile.planStartDate;
   const hasRace = !!userProfile.hasRaceDate;
   const ongoing = !hasRace && userProfile.planWeeks === 0;
   const duration = ongoing ? 12 : [4,8,12,16].includes(userProfile.planWeeks) ? userProfile.planWeeks : 16;
@@ -484,12 +500,11 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
     // Reset weekly exercise frequency counter
     for (const key of Object.keys(weeklyExerciseCount)) weeklyExerciseCount[key] = 0;
 
+    const slots = weekSlots(weekStartDate, trainingDays, week + offset === 1);
     for (let dayOfWeek = 0; dayOfWeek < 7; dayOfWeek++) {
       const date = addDays(weekStartDate, dayOfWeek);
-      // Convert calendar weekday (0=Sun,1=Mon...) to app day index (0=Mon,1=Tue..6=Sun)
-      const calDay = new Date(date + 'T12:00:00').getDay();
-      const appDay = (calDay + 6) % 7; // 0=Mon,1=Tue...6=Sun
-      const tdi = trainingDays.indexOf(appDay);
+      const appDay = weekday(date);
+      const tdi = slots[dayOfWeek];
 
       if (tdi === -1) {
         await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: offset + week, phase: displayPhase, title: 'REST DAY', focus: 'Recovery & mobility', color: '#333', emoji: '', isRestDay: true });
@@ -552,9 +567,12 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const baseTitle = runLabel && primaryPatterns.length === 0
         ? (DAY_NAME_POOLS.run[(week * dayConfigs.length + tdi) % DAY_NAME_POOLS.run.length])
         : pool[(week * dayConfigs.length + tdi) % pool.length];
-      const title = deload
-        ? `${baseTitle} — DELOAD`
+      const sessionTitle=dayConfig.wod?.mixed
+        ? (isBeginnerProfile ? 'STRENGTH + CIRCUIT' : 'STRENGTH + WOD')
         : baseTitle;
+      const title = deload
+        ? `${sessionTitle} — DELOAD`
+        : sessionTitle;
       const focusLabel = deload
         ? `DELOAD WEEK \u2022 2 sets \u2022 70% weight \u2022 Week ${week}`
         : displayPhase === 'race_prep'
@@ -759,7 +777,13 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
 
       // ── WOD — skip entirely on run days (the run IS the conditioning) ──
       const hasRunBlock = !!dayConfig.run;
-      if (dayConfig.wod && wodPool.length > 0 && bt.wod > 0 && !hasRunBlock) {
+      const mixed = dayConfig.wod?.mixed;
+      const reduced = deload || displayPhase==='race_prep';
+      let savedWod=false;
+      // Rotate an eligible benchmark into the first mixed session every third week.
+      const benchmarkWeek = !reduced && dayConfig.wod?.index===0 && (week+offset)%3===2;
+      if (!isBeginnerProfile && dayConfig.wod && wodPool.length && bt.wod>0 && !hasRunBlock &&
+          (!mixed || benchmarkWeek)) {
         // Phase-tier filtering: hero WODs only in Peak, standard in Foundation/Deload
         // Foundation allows standard + intermediate (Helen, The Chief are fine for base building)
         // Only hero WODs (Grace, DT, Fran) are restricted to Peak
@@ -818,40 +842,13 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           }
           return true;
         });
-        if (eligibleWods.length === 0) {
-          // Relax recency but still enforce repeat cap + tier + week dedup
-          eligibleWods = wodPool.filter(id => {
-            if ((wodUsageCount[id] || 0) >= MAX_WOD_REPEATS) return false;
-            if (weekWodIdsUsed.includes(id)) return false;
-            const w = wodById[id];
-            if (!w) return false;
-            const meta = getWodMetadata(w);
-            return effectiveTiers.includes(meta.phaseTier);
-          });
-        }
-        if (eligibleWods.length === 0) {
-          // Last resort: allow any WOD not used this week, but STILL enforce beginner safety + duration
-          eligibleWods = wodPool.filter(id => {
-            if (weekWodIdsUsed.includes(id)) return false;
-            const w = wodById[id];
-            if (!w) return false;
-            // Always enforce duration cap
-            const timeFields = [w.estimated_time, w.estimatedTime, w.time_cap, w.timeCap].filter(Boolean);
-            let estTime = 10;
-            for (const tf of timeFields) { const parsed = parseInt(String(tf)); if (!isNaN(parsed) && parsed > estTime) estTime = parsed; }
-            if (estTime > 20) return false;
-            // Always enforce beginner safety
-            if (isBeginner) {
-              let movArr = w.movements;
-              if (typeof movArr === 'string') { try { movArr = JSON.parse(movArr); } catch { movArr = []; } }
-              const movText = (Array.isArray(movArr) ? movArr.join(' ') : '').toLowerCase();
-              if (/clean|snatch|jerk|thruster|power.?clean|hang.?clean/i.test(movText)) return false;
-              if (/handstand|muscle.?up|ring.?dip|toes.?to.?bar|chest.?to.?bar|kipping|rope.?climb/i.test(movText)) return false;
-            }
-            return true;
-          });
-        }
-        if (eligibleWods.length === 0) eligibleWods = [...wodPool]; // absolute last resort
+        // Do not bypass tier, duration, equipment or repeat limits to fill a slot.
+        eligibleWods = eligibleWods.filter(id=>{
+          const w=wodById[id];
+          const counts=[w.estimated_time,w.time_cap].flatMap(t=>String(t||'').match(/\d+/g)||[]).map(Number);
+          return counts.length && Math.max(...counts)<=bt.wod && /amrap|emom|for.?time/i.test(w.type) &&
+            new Set(w.movements.map((m,i)=>fuzzyMatchWodMovement(parseWodMovement(m,w.scheme,i).name))).size>=2;
+        });
 
         // Type diversity within the week
         if (weekWodTypesUsed.length > 0) {
@@ -869,7 +866,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
             if (!w) return true;
             return getWodMetadata(w).phaseTier !== 'hero';
           });
-          if (eligibleWods.length === 0) eligibleWods = wodPool.filter(id => (wodUsageCount[id] || 0) < MAX_WOD_REPEATS);
+
         }
 
         // Day-focus scoring: score each WOD by how well it matches today's focus
@@ -954,11 +951,24 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           const effectiveTimeCap = wodTimeCap || (isAmrap || isEmom ? '10 min' : null) || (isForTime && wodScheme ? wodScheme : null);
           // All timed WODs (AMRAP, EMOM, FOR TIME) get is_amrap:1 so the timer shows
           const isTimedBlock = isAmrap || isEmom || isForTime;
-          const wodBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: selectedWod.name || 'WOD', type: wodBlockType, timeCap: effectiveTimeCap, isAmrap: isTimedBlock ? 1 : 0, hasGps: false });
+          const wodBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'WOD · '+selectedWod.name, type: wodBlockType, timeCap: effectiveTimeCap, isAmrap: isTimedBlock ? 1 : 0, hasGps: false });
+          savedWod=true;
           const wodExercises = buildWodExercises(selectedWod, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.experience);
           for (let i = 0; i < wodExercises.length; i++) {
             await savePlanExercise({ planBlockId: wodBlockId, exerciseId: wodExercises[i].id, sortOrder: i, sets: wodExercises[i].sets, reps: wodExercises[i].reps, weight: wodExercises[i].weight, rest: null, notes: wodExercises[i].notes });
           }
+        }
+      }
+
+      if (mixed && !savedWod && !hasRunBlock) {
+        const circuit=mixedCircuit({allowed:allowedIds,used:usedToday,week:week+offset,index:dayConfig.wod.index,
+          minutes:bt.wod,reduced,beginner:isBeginnerProfile});
+        const block=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:isBeginnerProfile ? 'FINISHER' : 'WOD · '+circuit.type,
+          type:circuit.type,timeCap:circuit.cap+' min',isAmrap:true,hasGps:false});
+        for(const [i,move] of circuit.chosen.entries()) {
+          await savePlanExercise({planBlockId:block,exerciseId:move.id,sortOrder:i,sets:move.reps,reps:move.reps,
+            weight:move.weight,rest:null,notes:i===0?circuit.guide:null});
+          usedToday.add(move.id);
         }
       }
 
@@ -1113,7 +1123,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const isBeginnerFinisher = isBeginnerProfile && archetype?.periodization === 'fat_loss';
       const isFinisherDay = tdi % 2 === 0; // days 0 and 2 get finishers
       const isDeload = isDeloadWeek(week, totalWeeks);
-      if (isBeginnerFinisher && isFinisherDay && !isDeload && bt.wod === 0) {
+      if (!dayConfigs.some(d=>d.wod?.mixed) && isBeginnerFinisher && isFinisherDay && !isDeload && bt.wod === 0) {
         const hasKB = (userProfile.equipment || []).some(e => /kettlebell/i.test(e));
         const hasBike = (userProfile.equipment || []).some(e => /cardio/i.test(e));
         // Rotate through simple circuits each week
@@ -1189,6 +1199,15 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       }
     }
     const { validatePlan, applyAutoFixes } = require('./planValidator');
+    const expected=dayConfigs.filter(d=>d.wod?.mixed).length;
+    if (expected && !isBeginnerProfile) {
+      for (let w=1;w<=totalWeeks;w++) {
+        const workouts=savedDays.filter(day=>day.week_number===offset+w && day.blocks.some(block=>
+          block.is_amrap && /AMRAP|EMOM|FOR.?TIME/i.test(block.type) &&
+          new Set(block.exercises.map(e=>e.exercise_id)).size>=2));
+        if(workouts.length<expected) throw new Error('Missing mixed conditioning in week '+w);
+      }
+    }
     const validation = validatePlan(savedDays, userProfile);
     if (validation.auto_fixes_applied > 0) {
       await applyAutoFixes(validation.violations, db);
@@ -1277,6 +1296,9 @@ function calculateBlockTimes(sessionMinutes, dayConfig, archetypeKey) {
     if (!hasWod && !hasRun) { bt.mainLiftCount = 3; bt.accessoryCount = 2; bt.accessories = 10; }
   }
 
+  if (dayConfig.wod?.mixed && sessionMinutes<=30) {
+    Object.assign(bt,{mainLifts:12,mainLiftCount:1,sets:2,wod:8,core:0,coreCount:0});
+  }
   return enforceSessionTime(bt, sessionMinutes);
 }
 
@@ -1787,11 +1809,4 @@ function getTargetRaceDistance(profile) {
 // ═══════════════════════════════════════════════════════════════
 
 function generateUUID() { return 'xxxx-xxxx-xxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)); }
-function addDays(d, n) { const dt = new Date(d + 'T12:00:00Z'); dt.setUTCDate(dt.getUTCDate() + n); return dt.toISOString().split('T')[0]; }
 function addWeeks(d, w) { return addDays(d, w * 7); }
-function getNextMonday() {
-  // Start tomorrow so the plan begins the day after generation, not the following Monday
-  const n = new Date();
-  n.setDate(n.getDate() + 1);
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-}

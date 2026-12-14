@@ -57,6 +57,7 @@ export default {
       ],
       'expo-sqlite',
       'expo-asset',
+      '@react-native-community/datetimepicker',
       ['expo-audio', { microphonePermission: false, recordAudioAndroid: false, enableBackgroundPlayback: false }],
       ['expo-notifications', {
         sounds: [

@@ -1,3 +1,4 @@
+import { localDay } from '../core/planDates';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -37,7 +38,7 @@ export default function ProgressionPlan({ navigation }) {
     const load = async () => {
       await loadPlanOverview();
       // Find current week
-      const today = new Date().toISOString().split('T')[0];
+      const today = localDay();
       const todayDay = planDays.find(d => d.date === today);
       if (todayDay) {
         setSelectedWeek(todayDay.week_number);
@@ -47,12 +48,12 @@ export default function ProgressionPlan({ navigation }) {
       setIsLoaded(true);
     };
     load();
-  }, [currentPlanId]);
+  }, [currentPlanId,planStartDate]);
 
   // Update selected week when planDays changes
   useEffect(() => {
     if (planDays.length > 0 && !selectedWeek) {
-      const today = new Date().toISOString().split('T')[0];
+      const today = localDay();
       const todayDay = planDays.find(d => d.date === today);
       setSelectedWeek(todayDay?.week_number || 1);
     }
@@ -81,7 +82,7 @@ export default function ProgressionPlan({ navigation }) {
   }
 
   // Computed data
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDay();
   const completedDays = planDays.filter(d => d.is_completed && !d.is_rest_day).length;
   const trainingDays = planDays.filter(d => !d.is_rest_day).length;
   const completionPct = trainingDays > 0 ? Math.round((completedDays / trainingDays) * 100) : 0;
@@ -92,6 +93,7 @@ export default function ProgressionPlan({ navigation }) {
   }
 
   const weekDays = planDays.filter(d => d.week_number === selectedWeek);
+  const wodCount=weekDays.filter(d=>d.wod_type).length;
   const currentPhase = planPhases.find(p => selectedWeek >= p.startWeek && selectedWeek <= p.endWeek);
 
   const handleDayPress = (day) => {
@@ -207,7 +209,7 @@ export default function ProgressionPlan({ navigation }) {
       <View style={styles.weekDetail}>
         <View style={styles.weekHeader}>
           <Text style={styles.weekTitle}>
-            Week {selectedWeek}
+            Week {selectedWeek}{wodCount ? '  ·  '+wodCount+' WOD' + (wodCount===1?'':'s') : ''}
           </Text>
           <Text style={[styles.weekPhase, { color: currentPhase?.color }]}>
             {currentPhase?.name}
@@ -241,7 +243,9 @@ export default function ProgressionPlan({ navigation }) {
                   {day.title}
                 </Text>
                 {!day.is_rest_day ? (
-                  <Text style={styles.dayPhase}>{day.focus}</Text>
+                  <Text style={[styles.dayPhase,day.wod_type && {color:'#FF756B',fontWeight:'800'}]}>
+                    {day.wod_type ? 'WOD · '+day.wod_type : day.focus}
+                  </Text>
                 ) : null}
               </View>
 

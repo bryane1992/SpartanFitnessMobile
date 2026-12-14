@@ -1,3 +1,4 @@
+import { localDay } from '../core/planDates';
 import * as SQLite from 'expo-sqlite';
 import { seedExercises, seedAlternatives } from './exerciseSeed';
 import { getWods } from './wodSeed';
@@ -791,7 +792,9 @@ export async function exportPlanAsText(planId) {
 export async function getPlanOverview(planId) {
   const database = await getDatabase();
   return database.getAllAsync(
-    'SELECT id, date, day_of_week, week_number, phase, title, emoji, is_rest_day, is_completed FROM plan_days WHERE plan_id = ? ORDER BY date',
+    'SELECT d.id,d.date,d.day_of_week,d.week_number,d.phase,d.title,d.focus,d.emoji,d.is_rest_day,d.is_completed, '+
+    "(SELECT b.type FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
+    'FROM plan_days d WHERE d.plan_id = ? ORDER BY d.date',
     [planId]
   );
 }
@@ -825,7 +828,7 @@ export async function updateExerciseLog(planExerciseId, actualReps, actualWeight
 // e.g., prescribed 50 lb, actual 125 lb → ratio 2.5x → week 5 at 60 lb becomes 150 lb
 export async function adjustFutureWeights(exerciseId, ratio, currentDate, planId = null, cap = null) {
   const database = await getDatabase();
-  const today = currentDate || new Date().toISOString().split('T')[0];
+  const today = currentDate || localDay();
 
   // Get equipment limits from user profile
   const AsyncStorage = require('@react-native-async-storage/async-storage').default;
@@ -877,7 +880,7 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate, planId
 // Used to recover from autoregulation that was based on a wrong prescription.
 export async function resetExerciseWeightsFromBase(exerciseId, baseWeight, today, planId = null) {
   const database = await getDatabase();
-  const cutoff = today || new Date().toISOString().split('T')[0];
+  const cutoff = today || localDay();
   const futures = await database.getAllAsync(
     `SELECT pe.id, pe.weight, pd.week_number
      FROM plan_exercises pe
@@ -935,7 +938,7 @@ export async function deleteLatestInjury(bodyPart) {
 // Only touches future unfinished exercises — completed workouts stay unchanged
 export async function upgradeExercisesForNewEquipment(addedEquipment, exerciseSwapMap) {
   const database = await getDatabase();
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDay();
   let totalSwaps = 0;
 
   for (const [oldExId, newExId] of Object.entries(exerciseSwapMap)) {
@@ -1379,7 +1382,7 @@ export async function getBiggestStrengthGains() {
 // Returns: [{ exercise_name, exercise_id, thisWeek, lastWeek, delta, pctChange }]
 export async function getWeekOverWeekLifts() {
   const database = await getDatabase();
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDay();
 
   // Use rolling 7-day calendar windows so "this week" always matches
   // what the user considers this week, regardless of plan week boundaries.
@@ -1798,7 +1801,7 @@ export async function saveActivity(activity) {
     `INSERT INTO activity_log (date, type, title, description, duration_minutes, distance_miles, pace, exercises, score, score_type, calories_est, notes)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      activity.date || new Date().toISOString().split('T')[0],
+      activity.date || localDay(),
       activity.type || 'workout',
       activity.title || 'Activity',
       activity.description || null,
@@ -1858,7 +1861,7 @@ export async function saveCustomSession(session) {
     `INSERT INTO custom_sessions (date, source, title, raw_input, duration_minutes, notes)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [
-      session.date || new Date().toISOString().split('T')[0],
+      session.date || localDay(),
       session.source || 'manual',
       session.title || 'Workout',
       session.raw_input || null,
@@ -2078,7 +2081,7 @@ export async function saveWodResult(wodId, score, scoreType, rx, notes) {
   const database = await getDatabase();
   await database.runAsync(
     'INSERT INTO wod_history (wod_id, date, score, score_type, rx, notes) VALUES (?, ?, ?, ?, ?, ?)',
-    [wodId, new Date().toISOString().split('T')[0], score, scoreType, rx ? 1 : 0, notes]
+    [wodId, localDay(), score, scoreType, rx ? 1 : 0, notes]
   );
 }
 

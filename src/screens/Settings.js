@@ -1,3 +1,5 @@
+import PlanStartPicker from '../components/PlanStartPicker';
+import {localDay, prettyDay} from '../core/planDates';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -78,6 +80,7 @@ const EQUIPMENT_LIST = [
 ];
 
 export default function Settings({ navigation }) {
+  const [startChoice,setStartChoice] = useState(null);
   const [profile, setProfile] = useState(null);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [exerciseCount, setExerciseCount] = useState(0);
@@ -88,7 +91,7 @@ export default function Settings({ navigation }) {
   const [hasClaudeKey, setHasClaudeKey] = useState(false);
   const [showEquipModal, setShowEquipModal] = useState(false);
   const [editEquipment, setEditEquipment] = useState([]);
-  const { generateNewPlan, totalWeeks, planPhases, currentPlanId } = useWorkoutStore();
+  const { generateNewPlan, totalWeeks, planPhases, currentPlanId, planStartDate } = useWorkoutStore();
   const { tier, isPro, isElite, presentPaywall, presentCustomerCenter } = useSubscriptionStore();
 
   useEffect(() => {
@@ -280,13 +283,13 @@ export default function Settings({ navigation }) {
     );
   };
 
-  const handleRegenerate = (weeks) => {
-    const next = typeof weeks === 'number'
-      ? { ...profile, planWeeks: weeks, hasRaceDate: false, raceType: null, eventDate: null }
-      : profile;
+  const handleRegenerate = (weeks, mix = false) => {
+    const next = {...profile, planStartDate:startChoice || localDay()};
+    if (typeof weeks === 'number') Object.assign(next,{planWeeks:weeks,hasRaceDate:false,raceType:null,eventDate:null});
+    if (mix) next.workoutStyles = ['hybrid','crossfit'];
     Alert.alert(
       'Regenerate Plan',
-      'This will rebuild your entire workout plan. Completed workouts are saved to history. Continue?',
+      'Start '+(mix?'a hybrid plan':'your new plan')+' on '+prettyDay(next.planStartDate)+'? This replaces the schedule and archives completed workouts.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -298,6 +301,8 @@ export default function Settings({ navigation }) {
               await initDatabase();
               await generateNewPlan(next);
               setProfile(next);
+              setStartChoice(null);
+              navigation.navigate('Workout');
             } catch (e) {
               console.error('Error regenerating:', e);
               Alert.alert('Plan Generation Failed', e.message || 'Please try again.');
@@ -444,7 +449,7 @@ export default function Settings({ navigation }) {
                   <Text style={styles.infoPillText}>{(profile.experience || 'beginner').toUpperCase()}</Text>
                 </View>
                 <View style={styles.infoPill}>
-                  <Text style={styles.infoPillText}>{STYLE_LABELS[profile.workoutStyle] || profile.workoutStyle || ''}</Text>
+                  <Text style={styles.infoPillText}>{(profile.workoutStyles || [profile.workoutStyle]).filter(Boolean).map(style=>STYLE_LABELS[style] || style).join(' + ')}</Text>
                 </View>
               </View>
             </View>
@@ -502,11 +507,12 @@ export default function Settings({ navigation }) {
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Current Plan</Text>
             <View style={styles.profileCard}>
+              {planStartDate && <ProfileRow label="Start date" value={prettyDay(planStartDate)} />}
               <ProfileRow label="Total Weeks" value={`${totalWeeks}`} />
               <ProfileRow label="Phases" value={planPhases.map(p => p.name).join(' > ')} />
               {profile?.hasRaceDate && profile?.eventDate ? (
                 <ProfileRow label="Race Day" value={(() => {
-                  const d = new Date(profile.eventDate);
+                  const d = new Date(profile.eventDate+'T12:00:00');
                   const weeksOut = Math.max(0, Math.floor((d - new Date()) / (1000 * 60 * 60 * 24 * 7)));
                   return `${d.toLocaleDateString()} (${weeksOut} weeks)`;
                 })()} />
@@ -561,6 +567,15 @@ export default function Settings({ navigation }) {
             </View>
           </TouchableOpacity>
 
+          <Text style={[styles.sectionTitle,{marginTop:18}]}>New training plan</Text>
+          <PlanStartPicker value={startChoice} onChange={setStartChoice} trainingDays={profile?.trainingDays} />
+          <TouchableOpacity style={styles.actionButton} disabled={!profile || isRegenerating}
+            onPress={()=>handleRegenerate(undefined,true)}>
+            <View style={styles.actionContent}>
+              <Text style={styles.actionLabel}>Generate hybrid plan</Text>
+              <Text style={styles.actionDesc}>{profile?.experience==='beginner' ? 'Mix strength with beginner conditioning circuits. Keep your usual training days.' : 'Mix strength and timed CrossFit workouts. Keep your duration, gear and running preferences.'}</Text>
+            </View>
+          </TouchableOpacity>
           <View style={styles.actionButton}>
             <View style={styles.actionContent}>
               <Text style={styles.actionLabel}>Change training duration</Text>

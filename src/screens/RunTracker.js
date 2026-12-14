@@ -1,3 +1,4 @@
+import { localDay } from '../core/planDates';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
@@ -184,7 +185,7 @@ export default function RunTracker({ route, navigation }) {
     if (!isFocused) return;
     (async () => {
       try {
-        const date = passedDate || new Date().toISOString().split('T')[0];
+        const date = passedDate || localDay();
         const runType = await getRunTypeForDate(date);
         const runExercises = await getRunExercisesForDate(date);
 
@@ -610,7 +611,7 @@ export default function RunTracker({ route, navigation }) {
 
     // Persist to database
     try {
-      const runDate = passedDate || new Date().toISOString().split('T')[0];
+      const runDate = passedDate || localDay();
       const finalDistance = locationState.totalDistance || totalDistance;
       const pace = finalDistance > 0 ? (totalTime / 60) / finalDistance : 0;
       await saveRunHistory({

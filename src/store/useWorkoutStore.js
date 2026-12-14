@@ -1,3 +1,5 @@
+import {moveUnstartedPlan} from '../core/movePlan';
+import { localDay, addDays } from '../core/planDates';
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
@@ -24,7 +26,7 @@ const useWorkoutStore = create((set, get) => ({
 
   // Today's view
   todayWorkout: null,
-  selectedDate: new Date().toISOString().split('T')[0],
+  selectedDate: localDay(),
   lastAdjustment: null, // { exerciseName, newWeight, count } — for success toast
   pendingAdjustment: null, // { exerciseName, exerciseId, prescribed, actual, ratio, direction, pctDiff } — for user prompt
   pendingHeavy: null, // { exerciseName, exerciseId, prescribed, actual, pctDiff } — nudge to Coach Charlie, no auto-cascade
@@ -52,7 +54,7 @@ const useWorkoutStore = create((set, get) => ({
       if (meta) {
         let parsed = JSON.parse(meta);
         if (parsed.ongoing && parsed.selections && !get().isGenerating) {
-          const horizon = new Date(Date.now() + 14 * 86400000).toISOString().slice(0,10);
+          const horizon = addDays(localDay(new Date(Date.now())),14);
           if (parsed.eventDate <= horizon) {
             set({isGenerating:true});
             try {
@@ -356,6 +358,24 @@ const useWorkoutStore = create((set, get) => ({
     }
   },
 
+  startPlanToday: async () => {
+    const {currentPlanId,planStartDate,isGenerating}=get();
+    if (isGenerating || !currentPlanId) return;
+    set({isGenerating:true});
+    try {
+      const meta=await moveUnstartedPlan(currentPlanId,planStartDate,localDay());
+      set({planStartDate:meta.startDate,planEndDate:meta.eventDate,planPhases:meta.phases,selectedDate:meta.startDate});
+      try {
+        const raw=await AsyncStorage.getItem('userProfile');
+        const updates=[['planMeta',JSON.stringify(meta)]];
+        if(raw) updates.push(['userProfile',JSON.stringify({...JSON.parse(raw),planStartDate:meta.startDate})]);
+        await AsyncStorage.multiSet(updates);
+      } catch { console.warn('Plan moved. Using SQLite metadata.'); }
+      await get().loadTodayWorkout();
+      await get().loadPlanOverview();
+    } finally { set({isGenerating:false}); }
+  },
+
   generateNewPlan: async (userProfile, onStatus) => {
     if (get().isGenerating) throw new Error("Already generating a plan.");
     set({ isGenerating: true });
@@ -394,7 +414,7 @@ const useWorkoutStore = create((set, get) => ({
       planPhases: [],
       totalWeeks: 0,
       todayWorkout: null,
-      selectedDate: new Date().toISOString().split('T')[0],
+      selectedDate: localDay(),
       planDays: [],
       expandedBlocks: {},
       isGenerating: false,

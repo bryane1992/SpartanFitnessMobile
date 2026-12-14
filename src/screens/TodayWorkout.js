@@ -1,3 +1,4 @@
+import { localDay, addDays } from '../core/planDates';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
@@ -7,7 +8,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   TextInput,
-  PanResponder,
+  PanResponder, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -37,7 +38,7 @@ export default function TodayWorkout({ navigation }) {
     pendingHeavy,
     dismissHeavy,
     tellCharlieHeavy,
-    planStartDate,
+    planStartDate, startPlanToday, isGenerating,
   } = useWorkoutStore();
 
   const [expandedBlocks, setExpandedBlocks] = useState({});
@@ -55,9 +56,7 @@ export default function TodayWorkout({ navigation }) {
     onPanResponderRelease: (_, g) => {
       const offset = g.dx < -40 ? 1 : g.dx > 40 ? -1 : 0;
       if (offset !== 0) {
-        const d = new Date(selectedDateRef.current);
-        d.setDate(d.getDate() + offset);
-        loadWorkoutForDateRef.current(d.toISOString().split('T')[0]);
+        loadWorkoutForDateRef.current(addDays(selectedDateRef.current, offset));
       }
     },
   })).current;
@@ -84,13 +83,11 @@ export default function TodayWorkout({ navigation }) {
   };
 
   const goToDay = (offset) => {
-    const date = new Date(selectedDate);
-    date.setDate(date.getDate() + offset);
-    loadWorkoutForDate(date.toISOString().split('T')[0]);
+    loadWorkoutForDate(addDays(selectedDate, offset));
   };
 
   const goToToday = () => {
-    loadWorkoutForDate(new Date().toISOString().split('T')[0]);
+    loadWorkoutForDate(localDay());
   };
 
   if (isLoading) {
@@ -105,7 +102,7 @@ export default function TodayWorkout({ navigation }) {
   }
 
   if (!workout) {
-    const isTodaySelected = selectedDate === new Date().toISOString().split('T')[0];
+    const isTodaySelected = selectedDate === localDay();
     return (
       <SafeAreaView style={styles.container} {...swipeResponder.panHandlers}>
         <View style={styles.headerRow}>
@@ -113,7 +110,7 @@ export default function TodayWorkout({ navigation }) {
             <Text style={styles.navArrowText}>{'\u25C0'}</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={goToToday}>
-            <Text style={styles.navDate}>{isTodaySelected ? 'TODAY (Rest Day)' : selectedDate}</Text>
+            <Text style={styles.navDate}>{isTodaySelected ? 'TODAY' : selectedDate}</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => goToDay(1)} style={styles.navArrow}>
             <Text style={styles.navArrowText}>{'\u25B6'}</Text>
@@ -128,7 +125,16 @@ export default function TodayWorkout({ navigation }) {
               return (
                 <>
                   <Text style={styles.emptyTitle}>Plan Starts {startStr}</Text>
-                  <Text style={styles.emptySub}>Your training plan kicks off then. Use the arrow to jump ahead.</Text>
+                  <Text style={styles.emptySub}>Preview the schedule or move this unstarted plan to today.</Text>
+                  {isTodaySelected && (
+                    <TouchableOpacity disabled={isGenerating} style={{padding:16}} onPress={()=>
+                      Alert.alert('Start today?', 'Move this schedule without regenerating it. If today is a rest day, the next workout moves here for week one only.',[
+                        {text:'Cancel',style:'cancel'},
+                        {text:'Start today',onPress:()=>startPlanToday().catch(e=>Alert.alert('Plan unchanged',e.message))},
+                      ])}>
+                      <Text style={{color:'#ff746b',fontWeight:'800'}}>START TODAY</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity onPress={() => loadWorkoutForDate(planStartDate)} style={{ marginTop: 16, backgroundColor: '#FF4136', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 20 }}>
                     <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13, letterSpacing: 1 }}>JUMP TO START</Text>
                   </TouchableOpacity>
@@ -155,7 +161,7 @@ export default function TodayWorkout({ navigation }) {
   const isCompleted = !!workout.is_completed;
   const dateObj = new Date(selectedDate + 'T12:00:00');
   const dayLabel = DAY_LABELS[dateObj.getDay() === 0 ? 6 : dateObj.getDay() - 1];
-  const isToday = selectedDate === new Date().toISOString().split('T')[0];
+  const isToday = selectedDate === localDay();
 
   const dayNavContent = (
     <View style={styles.dayNav}>

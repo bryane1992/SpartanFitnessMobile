@@ -1,3 +1,5 @@
+import PlanStartPicker from '../components/PlanStartPicker';
+import {localDay, prettyDay} from '../core/planDates';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -157,6 +159,7 @@ export default function Onboarding({ navigation }) {
   const [exclusions, setExclusions] = useState([]);
   const [bodyCompGoals, setBodyCompGoals] = useState([]);
   // Race date
+  const [startChoice,setStartChoice] = useState(null);
   const [planWeeks, setPlanWeeks] = useState(16);
   const [hasRaceDate, setHasRaceDate] = useState(false);
   const [raceMonth, setRaceMonth] = useState('');
@@ -187,7 +190,7 @@ export default function Onboarding({ navigation }) {
       const profileStr = await AsyncStorage.getItem('userProfile');
       const profile = profileStr ? JSON.parse(profileStr) : {};
       profile.additionalNotes = updatedNotes;
-      await AsyncStorage.setItem('userProfile', JSON.stringify(profile));
+      profile.planStartDate = startChoice || localDay();
 
       const result = await generateNewPlan(profile, setGeneratingStatus);
 
@@ -301,6 +304,7 @@ export default function Onboarding({ navigation }) {
         workingWeights: Object.fromEntries(
           Object.entries(workingWeights).filter(([, v]) => v && parseFloat(v) > 0)
         ),
+        planStartDate: startChoice || localDay(),
         eventDate, planWeeks: hasRaceDate ? null : planWeeks,
         hasRaceDate: hasRaceDate,
         raceType: hasRaceDate ? raceType : null,
@@ -877,6 +881,8 @@ export default function Onboarding({ navigation }) {
           </TouchableOpacity>
         ))}
 
+        <PlanStartPicker value={startChoice} onChange={setStartChoice} trainingDays={trainingDays} />
+
         {/* Race Date */}
         <Text style={[styles.sectionLabel, { marginTop: 25 }]}>Training for a race or event?</Text>
         <Text style={styles.sectionDesc}>Your plan will peak at the right time</Text>
@@ -945,8 +951,8 @@ export default function Onboarding({ navigation }) {
             </View>
 
             {raceMonth && raceDay && raceYear?.length === 4 ? (() => {
-              const rd = new Date(parseInt(raceYear), parseInt(raceMonth) - 1, parseInt(raceDay));
-              const weeksOut = Math.floor((rd - new Date()) / (1000 * 60 * 60 * 24 * 7));
+              const rd = Date.UTC(Number(raceYear), Number(raceMonth) - 1, Number(raceDay));
+              const weeksOut = Math.floor((rd - Date.parse(startChoice || localDay())) / (1000 * 60 * 60 * 24 * 7));
               if (weeksOut < 4) return <Text style={styles.raceDateWarning}>Choose a race at least 4 weeks after your plan starts</Text>;
               return <Text style={styles.raceDateInfo}>{weeksOut} weeks until race day — plan will peak at the right time</Text>;
             })() : null}
@@ -1177,7 +1183,7 @@ export default function Onboarding({ navigation }) {
           {/* Week 1 Preview */}
           {planSummary.weekPreview && planSummary.weekPreview.length > 0 ? (
             <View style={styles.summaryNotesCard}>
-              <Text style={styles.summaryNotesTitle}>WEEK 1 PREVIEW</Text>
+              <Text style={styles.summaryNotesTitle}>WEEK 1 · {prettyDay(planSummary.weekPreview[0].date)}</Text>
               {planSummary.weekPreview.map((day, i) => (
                 <View key={i} style={styles.previewDay}>
                   <View style={styles.previewDayHeader}>
