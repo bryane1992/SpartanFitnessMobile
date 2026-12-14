@@ -1,0 +1,78 @@
+# GritOS • How Charlie changes a workout
+
+The athlete chooses when to save a change. Charlie proposes actions using IDs that the phone supplies. The phone builds the buttons, checks the selected action again, and writes to local SQLite.
+
+```mermaid
+flowchart TD
+  A["Change today's workout"] --> B["Phone gathers the selected day, profile, gear, injuries and recent loads"]
+  B --> C["Build eligible swaps and conditioning workouts"]
+  C --> D["Supabase checks sign-in and calls Claude Haiku"]
+  D --> E{"Valid proposal?"}
+  E -->|Yes| F["Build button labels from validated actions"]
+  E -->|No| G{"Local swap possible?"}
+  G -->|Yes| F
+  G -->|No| H["Ask for details or show an error"]
+  F --> I["Choose a named option"]
+  F --> J["Let Charlie decide"]
+  F --> K["Keep my workout"]
+  K --> L["Save chat receipt only"]
+  I --> M{"Recheck workout and equipment"}
+  J --> M
+  M -->|Stale| N["Stop and ask for new options"]
+  M -->|Valid| O["Apply batch and receipt in one transaction"]
+  O --> P{"Anything changed since?"}
+  P -->|No| Q["Undo available during this chat"]
+  P -->|Yes| R["Protect later edits on affected rows"]
+  classDef decision fill:#ffdfac,color:#241709,stroke:#bd7b1b
+  classDef saved fill:#bfefd9,color:#103528,stroke:#337958
+  class E,G,M,P decision
+  class L,O,Q saved
+```
+
+**Example**   A request to replace a bench press can yield push-ups and dumbbell bench presses if both are eligible alternatives. Choosing push-ups clears the barbell load. A dumbbell substitution asks the athlete to choose a load. Let Charlie decide applies the first valid recommended option, or the first valid option if no recommendation survived validation. It does not make a second model call.
+
+## The action interface
+
+| What the athlete wants | Tools and inputs | What is checked |
+|---|---|---|
+| Replace or skip a movement | swap(row, replacement), removeExercise(row) | Unfinished row, offered alternative and equipment. A skip records SKIP. |
+| Adjust a prescription | adjustWeight(row, pounds), adjustReps(row, sets, reps), addNote(row, text) | Numeric bounds, known caps and note length. Weight changes also scale unfinished future occurrences. |
+| Change conditioning | swapWod(block, workout), swapWodOnDate(date, workout), removeWodOnDate(date) | Available WOD, supported movements or eligible plan date |
+| Add an exercise | addExercise(block, exercise, sets, reps, weight), addExerciseOnDate(date, exercise, sets, reps, weight, blockPreference) | Exercise menu, target, prescription format |
+| Rearrange a day | swapDay(date1, date2), clearStrengthOnDate(date), clearWarmupOnDate(date) | Distinct swap dates, unfinished plan days and unambiguous date lookup |
+| Reset a lift | resetExerciseWeights(exercise, pounds) | Allowed exercise and load bound. Changes unfinished occurrences from selected date. |
+| Update injury context | flagInjury(bodyPart, severity), clearInjuries() | Text and severity or existing injuries. These are athlete reports. |
+
+**History**   Chat sessions use the plan and selected day. The phone restores the latest 20 messages in order. It sends up to eight turns and a schedule window extending 28 days either side of the selected day. Old date-only threads remain in SQLite. A pending choice can reopen against an unchanged workout. Undo receipts live in memory. Chat receipts record what was saved or undone.
+
+## Building a plan
+
+```mermaid
+flowchart LR
+  A["Goals, experience, days, time, gear"] --> B["Filter catalog and choose split"]
+  B --> C["Claude proposes exercise pools"]
+  C --> D["Discard unknown IDs"]
+  D --> E["Build phases, sets, reps, WOD loads and recovery"]
+  E --> F{"Validate schedule"}
+  F -->|Pass| G["Commit and activate"]
+  F -->|Fail| H["Roll back and keep existing plan"]
+  G --> I{"Ongoing and 14 days or less left?"}
+  I -->|Yes, when metadata loads| J["Reuse stored selections and current profile"]
+  J --> D
+```
+
+Fixed durations are 4, 8, 12 and 16 weeks. A race date sets a separate horizon. Ongoing extends by 12 weeks at a time with the same plan ID. Each extension restarts the phase and loading cycle. It does not learn new working weights from training logs. Changing duration in Settings regenerates the schedule after confirmation and archives completed days.
+
+## Regression and release checks
+
+Run `npm run eval:offline` with Node 24 and installed dependencies. The harness runs real plan, coach and store code with in-memory SQLite, seeded randomness and synthetic model and auth responses. It advances the clock to 12 successive extension dates with network disabled, loads twice at each boundary, then checks 1,092 distinct days. Expected malformed fixtures produce diagnostic warnings. Run `node scripts/eval-offline.cjs --media-report` to refresh [guide coverage](EXERCISE_MEDIA.md).
+
+The pre-push hook is installed in the original checkout. Other checkouts can copy scripts/pre-push into the local Git hooks folder if no hook is already configured. The CI template in this folder is inactive.
+
+### Before a public release
+
+- Verify a real sign-in and session restoration on the phone. The reported unexpected JSON response was not captured. Offline checks simulate gateway responses.
+- Check a real coach exchange, follow-up, dated workout swap, undo and relaunch. Offline checks evaluate the app's handling of responses, not live model quality.
+- Verify billing and restore purchases. Live proxy v9 has beta limits disabled. The repository function differs. Verify entitlements server-side and enforce usage independently of client flags and client-writable tables before deployment.
+- Review privacy, external search, telemetry, test-account overrides and bundled media credentials. Test sign-out and account switching with separate local histories.
+- Test upgrades with existing data, GPS, interruption recovery, background audio, permissions, accessibility, account deletion, and an offline workout. Verify image and video playback on device and review incomplete guides.

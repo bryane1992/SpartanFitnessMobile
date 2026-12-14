@@ -208,7 +208,26 @@ async function run() {
   }
   log('PASS WOD scaling across four levels, bodyweight and gear limits');
   const original=result.planId;
-  for(let i=1;i<13;i++) result=await generateAIPlan(profile,null,result);
+  const store=load('../src/store/useWorkoutStore').default;
+  const realNow=Date.now;
+  const online=global.fetch;
+  try {
+    global.fetch=async()=>{throw new Error('Unexpected network request during rollover')};
+    // Start just outside the extension window, then advance to each threshold.
+    Date.now=()=>Date.parse(result.eventDate)-15*86400000;
+    assert(await store.getState().loadPlanMeta());
+    assert.equal(store.getState().totalWeeks,12);
+    for(let i=1;i<13;i++){
+      const boundary=Date.parse(result.eventDate)-14*86400000;
+      Date.now=()=>boundary;
+      assert(await store.getState().loadPlanMeta());
+      assert(await store.getState().loadPlanMeta());
+      result=JSON.parse(storage.get('planMeta'));
+      assert.equal(result.planId,original);
+      assert.equal(result.totalWeeks,12*(i+1));
+      assert.equal(store.getState().totalWeeks,result.totalWeeks);
+    }
+  } finally { Date.now=realNow; global.fetch=online; }
   const rows=await data.getPlanOverview(original);
   assert.equal(rows.length,156*7);
   assert.equal(new Set(rows.map(r=>r.date)).size,rows.length);
