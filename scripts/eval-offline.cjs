@@ -19,6 +19,10 @@ const db = {
 const cache = new Map();
 const storage = new Map();
 const mocks = {
+  '@supabase/supabase-js': {createClient: (_url,_key,config)=>({
+    request:config.global.fetch,
+    auth:{getSession:async()=>({data:{session:{access_token:'fixture'}}})}
+  })},
   'expo-sqlite': {openDatabaseAsync: async () => db},
   'expo-constants': {},
   '@react-native-async-storage/async-storage': {
@@ -32,7 +36,7 @@ function load(file) {
   const filename = require.resolve(file);
   if (filename.endsWith('.jpg')) return filename;
   if (cache.has(filename)) return cache.get(filename);
-  if (filename.endsWith('supabase.js')) return {getAuthToken:async ()=>'fixture'};
+
   if (filename.endsWith('exerciseApi.js')) return {};
   const mod = {};
   cache.set(filename,mod);
@@ -55,6 +59,22 @@ global.fetch = async (url,options) => {
   return {ok:true,json:async()=>({content:[{text:malformed?'bad JSON':JSON.stringify({days,wodPool:[]})}]})};
 };
 async function run() {
+  const {supabase}=load('../src/data/supabase');
+  const endpoint='https://fixture.invalid/auth/v1/token';
+  const normalFetch=global.fetch;
+  for (const bad of ['', '<!DOCTYPE html>', '{', 'null']) {
+    global.fetch=async()=>new Response(bad,{status:503});
+    await assert.rejects(supabase.request(endpoint),/temporarily unavailable/);
+  }
+  for (const status of [200,400]) {
+    const payload=status===200?{access_token:'test'}:{message:'Invalid login credentials'};
+    global.fetch=async()=>new Response(JSON.stringify(payload),{status});
+    const response=await supabase.request(endpoint);
+    assert.equal(response.status,status);
+    assert.deepEqual(await response.json(),payload);
+  }
+  global.fetch=normalFetch;
+  log('PASS login gateway failures and readable Supabase responses');
   const data=load('../src/data/database');
   await data.initDatabase();
   const {generateAIPlan}=load('../src/core/aiPlanGenerator');
@@ -96,7 +116,8 @@ async function run() {
   const profile={...base,equipment:[...base.equipment,'wall_ball','medicine_ball'],planWeeks:0};
   for(let i=0;i<30;i++) await data.saveCoachMessage('test','user',String(i));
   assert.deepEqual((await data.getCoachMessages('test')).map(m=>m.content),Array.from({length:20},(_,i)=>String(i+10)));
-  log('PASS latest 20 messages in chronological order');
+  assert.deepEqual(await data.getCoachMessages('different-date'),[]);
+  log('PASS latest 20 messages in chronological order and session isolation');
   let result;
   for(const [name,item] of Object.entries(TEST_PROFILES)) {
     if(!item.profile) continue;
