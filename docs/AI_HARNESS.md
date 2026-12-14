@@ -63,6 +63,23 @@ flowchart LR
 
 Fixed durations are 4, 8, 12 and 16 weeks. A race date sets a separate horizon. Ongoing extends by 12 weeks at a time with the same plan ID. Each extension restarts the phase and loading cycle. It does not learn new working weights from training logs. Changing duration in Settings regenerates the schedule after confirmation and archives completed days.
 
+### Choosing a start day and a training mix
+
+Today uses the phone's local calendar. The picker also accepts tomorrow or a future date. Starting on a regular rest day moves the next session into that slot once. Subsequent weeks keep the selected weekdays. An unstarted non-race plan can move to today without another model call. The app rejects a move if the plan contains completed work or recorded exercise results.
+
+For a fresh schedule, use **Settings → New training plan → Generate hybrid plan**. Confirming replaces the schedule and archives completed days. The plan overview reads the WOD type from saved blocks.
+
+| Planner input | Decision |
+|---|---|
+| Hybrid or CrossFit preference, or notes requesting a mix | Reserve a non-running day for timed conditioning. If there are four or more training days and two non-running slots, reserve two. |
+| 30-minute mixed session | Keep one main lift and reserve eight minutes for conditioning. |
+| Empty AI pool or no suitable benchmark | Assemble a timed AMRAP or EMOM from menu-approved stations. Display it separately from named benchmarks. |
+| Deload or race preparation | Use a shorter circuit. |
+| Beginner profile | Use conditioning finishers in place of named WODs. |
+| Traditional-only profile or explicit request to avoid CrossFit | Do not schedule benchmark or mixed WOD slots. |
+
+The visual eval includes the first seven days from the real schedule builder using a synthetic five-day Spartan profile. Try each day to inspect its saved blocks and movements. The model fixture supplies no WOD IDs, so the test will fail if the app relies on model selection alone.
+
 ## Regression and release checks
 
 Run `npm run eval:offline -- --visual` for an interactive walkthrough in .expo/coach-report.html. Run `npm run eval:offline` with Node 24 and installed dependencies. The harness runs real plan, coach and store code with in-memory SQLite, seeded randomness and synthetic model and auth responses. It advances the clock to 12 successive extension dates with network disabled, loads twice at each boundary, then checks 1,092 distinct days. Expected malformed fixtures produce diagnostic warnings. Run `node scripts/eval-offline.cjs --media-report` to refresh [guide coverage](EXERCISE_MEDIA.md).

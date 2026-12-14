@@ -3,9 +3,16 @@
 <title>GritOS • Offline coach eval</title>
 <style>
 *{box-sizing:border-box}body{background:#111416;color:#f4f5f5;font:16px/1.5 system-ui;margin:auto;max-width:1040px;padding:5vw 4vw}header,section{padding:24px 0;border-bottom:1px solid #394045}b,small{color:#98e3bd;font:700 13px monospace;letter-spacing:1px}h1{font-size:clamp(34px,5vw,58px);letter-spacing:-2px;line-height:1.06;margin:18px 0}h2{line-height:1.2}p{color:#bec8cd;max-width:70ch}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:22px}article{border-radius:16px;background:#1c2226;padding:22px}button{display:block;width:100%;font:600 16px system-ui;background:#293238;border:1px solid #556269;margin:8px 0;color:white;border-radius:10px;text-align:left;padding:12px;cursor:pointer}button:hover,button:focus-visible,button[aria-pressed=true]{border-color:#ff795d;background:#482c25}button:nth-child(4){color:#ff9b85}meter{width:100%;height:17px}ol{padding-left:22px}li{margin-bottom:9px}strong{color:#ff997c}#receipt{white-space:pre-wrap;line-height:2}.track{background:#333b40;border-radius:5px;margin:6px 0 14px}.fill{height:9px;background:#ff906e;border-radius:5px}a{color:#98e3bd}
+#week{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(94px,1fr))}
+#week button{margin:0;padding:10px;font-size:14px}#week strong{display:block;color:#f5f5f5;margin-bottom:6px}
+#week .timed{border-color:#ffa28b;color:#ffa28b}#week button[aria-pressed=true]{background:#f7ded6;color:#221b1b}
+#week button[aria-pressed=true] strong{color:#221b1b}#session{margin-top:14px}#session p{white-space:pre-line;margin-top:4px}
 </style>
 <header><b>GRITOS　 /　 OFFLINE EVAL　 ✓ PASSED</b>
 <h1>Who decides what changes?</h1><p>Try the actual options from a simulated hybrid training day. The eval applied each replacement to a temporary database and verified that undo restored the original workout.</p></header>
+<section><small>HYBRID TRAINING　 /　 WEEK 1</small><h2>A week with two conditioning workouts</h2>
+<p>Choose a day to see what the planner saved for a five-day Spartan test profile with a home gym. The simulated coach returned no WODs. The app filled the reserved time from the available movements.</p>
+<div id="week"></div><article id="session" aria-live="polite"></article></section>
 <section class="grid"><article><small>01　 /　 BUILD THE MENU</small><h2>“Change this workout”</h2><p id="start"></p><div id="options"></div></article>
 <article><small>02　 /　 PREVIEW THE RESULT</small><h2 id="chosen"></h2><div id="receipt" aria-live="polite"></div><p>This example uses a local fallback with no model recommendation. Let Charlie decide picks the first valid option. No changes here affect your phone.</p></article></section>
 <section><h2>What the phone checks</h2><div class="grid">
@@ -17,6 +24,30 @@
 const r=/*RESULTS*/null;
 const el=id=>document.getElementById(id);
 if(r){
+function showDay(index){
+  const session=el('session'), day=r.sample[index];
+  Array.from(el('week').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+  session.replaceChildren();
+  const title=document.createElement('h2');
+  title.textContent=day.label+' · '+day.date;
+  session.append(title);
+  for(const block of day.blocks){
+    const heading=document.createElement('small'), details=document.createElement('p');
+    heading.textContent=[block.name,block.cap].filter(Boolean).join(' · ');
+    details.textContent=block.items.join('\n');
+    session.append(heading,details);
+  }
+  if(!day.blocks.length)session.append('Rest day');
+}
+r.sample.forEach((day,i)=>{
+  const button=document.createElement('button'), label=document.createElement('strong');
+  label.textContent=day.label;
+  button.append(label,day.format);
+  if(/AMRAP|EMOM|FOR TIME/.test(day.format))button.className='timed';
+  button.onclick=()=>showDay(i);
+  el('week').append(button);
+});
+showDay(Math.max(0,r.sample.findIndex(d=>/AMRAP|EMOM|FOR TIME/.test(d.format))));
 el('start').textContent='Starting with '+r.initial+'. Gear and movement checks left '+r.eligible+' eligible workouts. The phone offers three alternatives.';
 function show(i){
 const item=i===r.examples.length?r.examples[0]:r.examples[i];

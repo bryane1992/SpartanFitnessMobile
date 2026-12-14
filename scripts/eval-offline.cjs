@@ -379,7 +379,15 @@ async function run() {
   if(process.argv.includes('--visual')) {
     const output=path.join(__dirname,'../.expo/coach-report.html');
     fs.mkdirSync(path.dirname(output),{recursive:true});
-    const report={examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
+    const sample=[];
+    for(const day of rows.slice(0,7)) {
+      const {blocks}=await data.getWorkoutForDate(day.date,original);
+      const work=blocks.filter(b=>!(/warm|cool/i.test(b.name)));
+      sample.push({date:day.date,label:['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][day.day_of_week],
+        format:day.wod_type || (day.is_rest_day?'Rest':work.some(b=>b.has_gps)?'Run':'Strength'),
+        blocks:work.map(b=>({name:b.name,cap:b.time_cap,items:b.exercises.map(e=>[e.name,e.sets,e.weight].filter(Boolean).join(' · '))}))});
+    }
+    const report={sample,examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
       guides:Object.keys(offlineGuides).length, videos:Object.keys(demoPages).length, count:library.length,
       weeks:result.totalWeeks,days:rows.length,eligible:eligible.length,
       loads:['beginner','intermediate','advanced','elite'].map(level=>[level,scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:155}}, {},level)])};
