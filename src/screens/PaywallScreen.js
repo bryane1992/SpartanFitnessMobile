@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  ScrollView, ActivityIndicator, Alert, Platform, SafeAreaView, Linking,
+  ScrollView, ActivityIndicator, Alert, Platform, Linking,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Purchases from 'react-native-purchases';
 import useSubscriptionStore from '../store/useSubscriptionStore';
 

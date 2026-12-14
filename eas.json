@@ -8,6 +8,7 @@
       "developmentClient": true,
       "distribution": "internal",
       "ios": {
+        "image": "macos-tahoe-26.6-xcode-27.2",
         "resourceClass": "m-medium"
       }
     },
@@ -17,11 +18,13 @@
         "buildType": "apk"
       },
       "ios": {
+        "image": "macos-tahoe-26.6-xcode-27.2",
         "resourceClass": "m-medium"
       }
     },
     "production": {
       "ios": {
+        "image": "macos-tahoe-26.6-xcode-27.2",
         "resourceClass": "m-medium",
         "autoIncrement": true
       },

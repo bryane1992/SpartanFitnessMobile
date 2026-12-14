@@ -12,10 +12,10 @@ import {
   Linking,
 } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: false }),
+  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
 });
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
@@ -97,7 +97,18 @@ const NOTIFICATION_SOUNDS = {
   fartlek: 'HardInterval.m4a',
 };
 
-async function announceSegment(seg) {
+let activeCue = null;
+
+function releaseCue() {
+  const cue = activeCue;
+  activeCue = null;
+  if (!cue) return;
+  clearTimeout(cue.timeout);
+  cue.listener?.remove();
+  cue.player.release();
+}
+
+function announceSegment(seg) {
   if (!seg) return;
   try {
     const key = /warm/i.test(seg?.name || '') ? 'warmup'
@@ -105,12 +116,18 @@ async function announceSegment(seg) {
       : seg?.type || 'easy';
     const source = SEGMENT_SOUNDS[key] || SEGMENT_SOUNDS.easy;
     console.log(`[RunTracker] Playing sound: ${key} for segment "${seg?.name}" (type: ${seg?.type})`);
-    const { sound } = await Audio.Sound.createAsync(source, { volume: 1.0 });
-    await sound.playAsync();
-    sound.setOnPlaybackStatusUpdate((status) => {
-      if (status.didJustFinish) sound.unloadAsync();
+    releaseCue();
+    const player = createAudioPlayer(source, { updateInterval: 100 });
+    const cue = { player };
+    activeCue = cue;
+    const finish = () => { if (activeCue === cue) releaseCue(); };
+    cue.listener = player.addListener('playbackStatusUpdate', status => {
+      if (status.didJustFinish) finish();
     });
+    cue.timeout = setTimeout(finish, 30000);
+    player.play();
   } catch (e) {
+    releaseCue();
     console.warn('[RunTracker] Audio playback failed:', e.message);
   }
 }
@@ -284,13 +301,13 @@ export default function RunTracker({ route, navigation }) {
   };
 
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      interruptionModeIOS: 1,
+    setAudioModeAsync({
+      playsInSilentMode: true,
+      interruptionMode: 'duckOthers',
     }).catch(() => {});
 
     return () => {
+      releaseCue();
       cancelNotifications();
       stopGPS();
       if (timerRef.current) clearInterval(timerRef.current);

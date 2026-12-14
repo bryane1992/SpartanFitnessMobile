@@ -2,7 +2,7 @@
 
 ## Quick Context for New Agents
 
-This is a **React Native fitness app** (Expo SDK 54, Expo Go) with:
+This is a **React Native fitness app** (Expo SDK 58, Expo Go) with:
 - AI-powered plan generation (v5: Claude picks from filtered menus, code builds everything)
 - 196 curated seed exercises + 1500+ from ExerciseDB API with GIF demos
 - 261 verified CrossFit WODs (SugarWOD-sourced) with score tracking
@@ -19,7 +19,7 @@ This is a **React Native fitness app** (Expo SDK 54, Expo Go) with:
 
 ## Expo & Dependencies
 
-- **Expo SDK 54** — must remain **Expo Go** compatible (no custom dev builds)
+- **Expo SDK 58** — must remain **Expo Go** compatible (no custom dev builds)
 - Use `npx expo install <package>` — never `npm install`
 - Run `npx expo-doctor` after adding packages
 - No native modules outside Expo Go
@@ -58,7 +58,7 @@ src/
 
 ## Tech Stack
 
-- React Native via Expo (SDK 54)
+- React Native via Expo (SDK 58)
 - React Navigation (bottom tabs + stack)
 - Zustand for state management
 - AsyncStorage for local persistence

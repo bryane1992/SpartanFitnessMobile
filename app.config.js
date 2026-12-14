@@ -16,7 +16,6 @@ export default {
     ios: {
       supportsTablet: true,
       bundleIdentifier: 'com.gritos.app',
-      buildNumber: '1',
       infoPlist: {
         NSLocationAlwaysAndWhenInUseUsageDescription:
           'GritOS tracks your runs and workouts with GPS to measure distance, pace, and route - even when the app is in the background.',
@@ -52,10 +51,13 @@ export default {
         {
           locationAlwaysAndWhenInUsePermission:
             'GritOS tracks your runs with GPS to measure distance and pace.',
-          isBackgroundLocationEnabled: true,
+          isIosBackgroundLocationEnabled: true,
+          isAndroidBackgroundLocationEnabled: true,
         },
       ],
       'expo-sqlite',
+      'expo-asset',
+      ['expo-audio', { microphonePermission: false, recordAudioAndroid: false, enableBackgroundPlayback: false }],
       ['expo-notifications', {
         sounds: [
           './assets/sounds/HardInterval.m4a',
