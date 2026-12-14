@@ -122,7 +122,7 @@ export function calculatePhases(startDate, eventDate, hasRace = true) {
     const startWeek = currentWeek;
     const endWeek = currentWeek + p.weeks - 1;
 
-    currentDate.setDate(currentDate.getDate() + p.weeks * 7);
+    currentDate.setUTCDate(currentDate.getUTCDate() + p.weeks * 7);
     currentWeek += p.weeks;
 
     result.push({

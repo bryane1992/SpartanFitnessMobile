@@ -16,6 +16,30 @@ const storageAdapter = {
 };
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  global: {
+    fetch: async (url, options = {}) => {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const timeout = setTimeout(abort, 15000);
+      options.signal?.addEventListener('abort', abort);
+      try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        if (String(url).includes('/auth/v1/') && response.status !== 204) {
+          const body = await response.clone().text();
+          try {
+            const parsed = JSON.parse(body);
+            if (!parsed || typeof parsed !== 'object') throw new Error();
+          } catch {
+            throw new Error('Sign-in service temporarily unavailable. Please try again shortly.');
+          }
+        }
+        return response;
+      } finally {
+        clearTimeout(timeout);
+        options.signal?.removeEventListener('abort', abort);
+      }
+    },
+  },
   auth: {
     storage: storageAdapter,
     autoRefreshToken: true,

@@ -30,7 +30,7 @@ export function buildExerciseMenu(userProfile, archetype) {
 
   // Equipment mapping: user's onboarding selections → what exercise requires
   const equipMap = {
-    dumbbells: ['dumbbell'], barbell: ['barbell', 'bench'],
+    dumbbells: ['dumbbell'], barbell: ['barbell'],
     squat_rack: ['rack', 'barbell'], bench: ['bench'],
     pull_up_bar: ['pull_up_bar'], kettlebell: ['kettlebell'],
     cables: ['cable'], machines: ['machine'],
@@ -38,7 +38,7 @@ export function buildExerciseMenu(userProfile, archetype) {
   };
   const availableEquip = new Set();
   for (const eq of userEquip) {
-    const mapped = equipMap[eq] || [];
+    const mapped = equipMap[eq] || [eq];
     mapped.forEach(m => availableEquip.add(m));
   }
   // Bodyweight always available
@@ -154,13 +154,13 @@ export function buildWodMenu(userProfile, archetype) {
 
     // Movement ability
     if (meta.containsPullUps && !canPull) return false;
-    if (meta.containsRunning && cantRun) return false;
+    if (meta.containsRunning && (cantRun || userProfile.exclusions?.includes('running'))) return false;
     if (meta.containsOlympic && userProfile.experience === 'beginner') return false;
 
     // Equipment
     const wodEquip = wod.equipment || [];
     const hasEquip = wodEquip.length === 0 || wodEquip.every(eq =>
-      userEquip.has(eq) || eq === 'none' || eq === 'bodyweight' || eq === 'pull_up_bar'
+      userEquip.has(eq) || eq === 'none' || eq === 'bodyweight'
     );
     if (!hasEquip) return false;
 

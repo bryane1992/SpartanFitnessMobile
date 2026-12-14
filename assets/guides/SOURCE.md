@@ -1,0 +1,1 @@
+Exercise photos and form instructions from [Free Exercise DB](https://github.com/yuhonas/free-exercise-db), published under the [Unlicense](https://github.com/yuhonas/free-exercise-db/blob/main/LICENSE). Retrieved 2026-12-14. The source exercise IDs are in src/data/offlineGuides.js. Photos 0 and 1 show two positions from each entry.

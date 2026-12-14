@@ -45,6 +45,7 @@ const EQUIPMENT = [
   { id: 'outdoor', label: 'Outdoor Space', icon: '', desc: 'Park, yard, trail access' },
   { id: 'rings', label: 'Gymnastics Rings', icon: '', desc: 'Hanging rings for dips, muscle-ups' },
   { id: 'jump_rope', label: 'Jump Rope', icon: '', desc: 'Speed rope or weighted rope' },
+  { id: 'medicine_ball', label: 'Slam Ball', desc: 'Medicine ball rated for slams', icon: '' },
   { id: 'wall_ball', label: 'Wall Ball', icon: '', desc: 'Medicine ball for wall ball shots' },
   { id: 'tire', label: 'Tire', icon: '', desc: 'For tire flips' },
   { id: 'sled', label: 'Sled', icon: '', desc: 'Push/pull sled' },
@@ -148,6 +149,7 @@ export default function Onboarding({ navigation }) {
   const [exclusions, setExclusions] = useState([]);
   const [bodyCompGoals, setBodyCompGoals] = useState([]);
   // Race date
+  const [planWeeks, setPlanWeeks] = useState(16);
   const [hasRaceDate, setHasRaceDate] = useState(false);
   const [raceMonth, setRaceMonth] = useState('');
   const [raceDay, setRaceDay] = useState('');
@@ -261,17 +263,13 @@ export default function Onboarding({ navigation }) {
     setIsGenerating(true);
 
     try {
-      // Use race date if provided, otherwise default 16-week plan
-      let eventDate;
-      if (hasRaceDate && raceMonth && raceDay && raceYear) {
-        eventDate = new Date(parseInt(raceYear), parseInt(raceMonth) - 1, parseInt(raceDay));
-        // Ensure race date is in the future and at least 4 weeks out
-        const minDate = new Date();
-        minDate.setDate(minDate.getDate() + 28);
-        if (eventDate < minDate) eventDate = minDate;
-      } else {
-        eventDate = new Date();
-        eventDate.setDate(eventDate.getDate() + 16 * 7);
+      let eventDate = null;
+      if (hasRaceDate) {
+        eventDate = [raceYear, raceMonth.padStart(2,'0'), raceDay.padStart(2,'0')].join('-');
+        const timestamp = Date.parse(eventDate + 'T00:00:00Z');
+        if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0,10) !== eventDate) {
+          throw new Error('Enter a valid race date.');
+        }
       }
 
       // Calculate BMI
@@ -295,9 +293,9 @@ export default function Onboarding({ navigation }) {
         workingWeights: Object.fromEntries(
           Object.entries(workingWeights).filter(([, v]) => v && parseFloat(v) > 0)
         ),
-        eventDate: eventDate.toISOString().split('T')[0],
+        eventDate, planWeeks: hasRaceDate ? null : planWeeks,
         hasRaceDate: hasRaceDate,
-        raceType: raceType,
+        raceType: hasRaceDate ? raceType : null,
         trainingDaysPerWeek: daysPerWeek,
         trainingDays: trainingDays,
         sessionDuration: sessionDuration,
@@ -311,10 +309,6 @@ export default function Onboarding({ navigation }) {
         createdAt: new Date().toISOString(),
         onboardingVersion: 7,
       };
-
-      // Save profile
-      await AsyncStorage.setItem('userProfile', JSON.stringify(profile));
-      await AsyncStorage.setItem('onboardingComplete', 'true');
 
       // Init database and generate plan
       await initDatabase();
@@ -894,6 +888,20 @@ export default function Onboarding({ navigation }) {
           </TouchableOpacity>
         </View>
 
+        {!hasRaceDate && (
+          <View style={{marginVertical:16}}>
+            <Text style={styles.smallLabel}>Training duration</Text>
+            <View style={{flexDirection:'row', flexWrap:'wrap', gap:8, marginVertical:12}}>
+              {[4,8,12,16,0].map(n => (
+                <TouchableOpacity key={n} accessibilityRole="button" accessibilityState={{selected:planWeeks === n}}
+                  style={[styles.smallCard, {flexBasis:'30%'}, planWeeks === n && styles.smallCardSelected]} onPress={() => setPlanWeeks(n)}>
+                  <Text style={[styles.smallLabel, planWeeks === n && styles.smallLabelSelected]}>{n ? n + ' weeks' : 'Ongoing'}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={{color:'#bbb'}}>Ongoing adds a fresh 12-week block as you approach the end. Your history stays in place.</Text>
+          </View>
+        )}
         {hasRaceDate ? (
           <View>
             {/* Race Type */}
@@ -931,7 +939,7 @@ export default function Onboarding({ navigation }) {
             {raceMonth && raceDay && raceYear?.length === 4 ? (() => {
               const rd = new Date(parseInt(raceYear), parseInt(raceMonth) - 1, parseInt(raceDay));
               const weeksOut = Math.floor((rd - new Date()) / (1000 * 60 * 60 * 24 * 7));
-              if (weeksOut < 4) return <Text style={styles.raceDateWarning}>Race is less than 4 weeks away — plan will be compressed</Text>;
+              if (weeksOut < 4) return <Text style={styles.raceDateWarning}>Choose a race at least 4 weeks after your plan starts</Text>;
               return <Text style={styles.raceDateInfo}>{weeksOut} weeks until race day — plan will peak at the right time</Text>;
             })() : null}
           </View>

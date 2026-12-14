@@ -30,15 +30,20 @@ export default function Auth({ onAuth }) {
         if (data.user && !data.session) {
           Alert.alert('Check your email', 'We sent a confirmation link. Tap it to activate your account.');
         } else if (data.session) {
+          if (!data?.session?.access_token) throw new Error("Sign-in service temporarily unavailable. Please try again.");
           onAuth(data.session);
         }
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
+        if (!data?.session?.access_token) throw new Error("Sign-in service temporarily unavailable. Please try again.");
         onAuth(data.session);
       }
     } catch (e) {
-      Alert.alert('Error', e.message || 'Something went wrong');
+      const offline = /json|network|unexpected|abort|fetch|timeout/i.test(e.message || '');
+      Alert.alert('Authentication failed', offline
+        ? 'Could not reach the sign-in service. Check your connection and try again.'
+        : e.message || 'Please try again.');
     }
     setLoading(false);
   };

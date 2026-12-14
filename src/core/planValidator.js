@@ -170,9 +170,11 @@ export function validatePlan(planDays, userProfile) {
 
   // ── Check 3: Phase Structure ──
   const phasesPresent = new Set(planDays.filter(d => !d.isRestDay && !d.is_rest_day).map(d => (d.phase || '').toLowerCase()));
-  const hasRace = userProfile.hasRaceDate || userProfile.raceType;
+  const hasRace = userProfile.hasRaceDate ?? !!userProfile.raceType;
   if (hasRace) {
-    for (const req of ['foundation', 'build', 'peak', 'race_prep']) {
+    const expected = planDays.length < 42 ? ['peak','race_prep'] :
+      planDays.length < 56 ? ['foundation','peak','race_prep'] : ['foundation','build','peak','race_prep'];
+    for (const req of expected) {
       if (!phasesPresent.has(req)) {
         violations.push({ check: 'phase_structure', severity: 'needs_regen',
           details: `Missing ${req} phase in race plan` });

@@ -5,8 +5,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import Constants from 'expo-constants';
+import { supabase } from '../data/supabase';
 import {
   saveCustomSession, getCustomSessions, searchSeedExercises, searchWods,
   getWodsByCategory, getWeeklyActivitySummary,
@@ -562,21 +561,14 @@ function FreetextMode({ onSaved, navigation, recentSessions }) {
 // ═══════════════════════════════════════════════════════════════
 
 async function parseWithAI(text) {
-  const apiKey = Constants.expoConfig?.extra?.claudeApiKey
-    || Constants.manifest?.extra?.claudeApiKey
-    || await AsyncStorage.getItem('claudeApiKey');
-
-  if (!apiKey) return parseLocal(text);
-
   // Get seed exercise names for matching
   const { seedExercises } = require('../data/exerciseSeed');
   const seedList = seedExercises().map(e => `${e.id}|${e.name}|${e.muscle_group}`).join('\n');
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({
+    const {data:result,error} = await supabase.functions.invoke('claude-proxy', {
+      body: {
+        task: 'activity',
         model: 'claude-haiku-4-5-20251001',
         max_tokens: 500,
         system: `Parse activity into JSON array of entries. Return ONLY valid JSON: {"entries":[...]}.
@@ -586,11 +578,9 @@ Match to seed exercises when possible. For unmatched (soccer, hiking): exercise_
 SEED EXERCISES:
 ${seedList.substring(0, 3000)}`,
         messages: [{ role: 'user', content: text }],
-      }),
+      },
     });
-
-    if (!response.ok) throw new Error(`API ${response.status}`);
-    const result = await response.json();
+    if (error) throw error;
     const content = result.content?.[0]?.text || '';
     const jsonMatch = content.match(/\{[\s\S]*\}/);
     if (jsonMatch) {

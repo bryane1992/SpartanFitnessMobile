@@ -10,7 +10,7 @@ import {
   completeDay as dbCompleteDay,
   swapExercise as dbSwapExercise,
   adjustFutureWeights as dbAdjustFutureWeights,
-  deletePlan,
+  getDatabase,
 } from '../data/database';
 import { generateAIPlan } from '../core/aiPlanGenerator';
 
@@ -46,9 +46,25 @@ const useWorkoutStore = create((set, get) => ({
 
   loadPlanMeta: async () => {
     try {
-      const meta = await AsyncStorage.getItem('planMeta');
+      const db = await getDatabase();
+      const activation = await db.getFirstAsync('SELECT * FROM plan_activation WHERE id = 1');
+      let meta = activation?.metadata || await AsyncStorage.getItem('planMeta');
       if (meta) {
-        const parsed = JSON.parse(meta);
+        let parsed = JSON.parse(meta);
+        if (parsed.ongoing && parsed.selections && !get().isGenerating) {
+          const horizon = new Date(Date.now() + 14 * 86400000).toISOString().slice(0,10);
+          if (parsed.eventDate <= horizon) {
+            set({isGenerating:true});
+            try {
+              const profile = JSON.parse(await AsyncStorage.getItem('userProfile') || activation.profile);
+              while (parsed.eventDate <= horizon) {
+                parsed = await generateAIPlan({...profile, planWeeks:0, hasRaceDate:false}, null, parsed);
+                await AsyncStorage.setItem('planMeta', JSON.stringify(parsed));
+              }
+            } catch (e) { console.warn('Could not extend schedule', e.message); }
+            finally { set({isGenerating:false}); }
+          }
+        }
         set({
           currentPlanId: parsed.planId,
           planStartDate: parsed.startDate,
@@ -341,20 +357,12 @@ const useWorkoutStore = create((set, get) => ({
   },
 
   generateNewPlan: async (userProfile, onStatus) => {
+    if (get().isGenerating) throw new Error("Already generating a plan.");
     set({ isGenerating: true });
     try {
-      // Delete old plan if exists
-      const { currentPlanId } = get();
-      if (currentPlanId) {
-        await deletePlan(currentPlanId);
-      }
-
       if (onStatus) onStatus('Connecting to AI coach...');
-      const result = await generateAIPlan(userProfile, onStatus);
-      console.log('[Plan] AI generation succeeded:', result.planName);
-
-      // Save plan metadata
-      await AsyncStorage.setItem('planMeta', JSON.stringify(result));
+      const result = await generateAIPlan(userProfile, onStatus, null, get().currentPlanId);
+      await AsyncStorage.multiSet([['planMeta', JSON.stringify(result)], ['userProfile', JSON.stringify(userProfile)], ['onboardingComplete', 'true']]);
 
       set({
         currentPlanId: result.planId,

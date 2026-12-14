@@ -8,7 +8,6 @@ import { getAuthToken } from '../data/supabase';
 
 const SUPABASE_URL = Constants.expoConfig?.extra?.supabaseUrl || 'https://nyvanilszqnjdwmxnybd.supabase.co';
 const PROXY_URL = `${SUPABASE_URL}/functions/v1/claude-proxy`;
-const DIRECT_API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5-20251001';
 
 const REVIEWER_SYSTEM = `You are a professional fitness instructor and certified S&C coach with 15+ years of experience programming for athletes from beginners to competitors. You've trained bodybuilders, obstacle racers, powerlifters, endurance athletes, and general population clients.
@@ -47,20 +46,17 @@ export async function reviewPlan(planDays, userProfile, onProgress) {
 
   // Route through Supabase proxy — requires auth
   const authToken = await getAuthToken();
-  if (!authToken && !Constants.expoConfig?.extra?.claudeApiKey) {
+  if (!authToken) {
     throw new Error('Not authenticated — please sign in');
   }
-  const useProxy = !!authToken;
-  const url = useProxy ? PROXY_URL : DIRECT_API_URL;
-  const headers = useProxy
-    ? { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` }
-    : { 'Content-Type': 'application/json', 'x-api-key': Constants.expoConfig?.extra?.claudeApiKey, 'anthropic-version': '2023-06-01' };
+  const url = PROXY_URL;
+    const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken };
 
   const response = await fetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      model: MODEL,
+      task: 'review', model: MODEL,
       max_tokens: 2000,
       system: REVIEWER_SYSTEM,
       messages: [{ role: 'user', content: planSummary }],

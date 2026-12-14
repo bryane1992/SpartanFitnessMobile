@@ -18,7 +18,6 @@ import { getAuthToken } from '../data/supabase';
 
 const SUPABASE_URL = Constants.expoConfig?.extra?.supabaseUrl || 'https://nyvanilszqnjdwmxnybd.supabase.co';
 const PROXY_URL = `${SUPABASE_URL}/functions/v1/claude-proxy`;
-const DIRECT_API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5-20251001';
 
 // Warmup exercises — always safe
@@ -112,7 +111,23 @@ CRITICAL RULES:
 // Main generator
 // ═══════════════════════════════════════════════════════════════
 
-export async function generateAIPlan(userProfile, onStatus) {
+function filterSelections(parsed, exerciseMenu, wodMenu) {
+    // Validate all IDs exist in the menu
+    const validExIds = new Set(exerciseMenu.map(e => e.id));
+    const validWodIds = new Set(wodMenu.map(w => w.id));
+    for (const day of (parsed.days || [])) {
+      day.compounds = (day.compounds || []).filter(id => validExIds.has(id));
+      day.accessories = (day.accessories || []).filter(id => validExIds.has(id));
+      day.arms = (day.arms || []).filter(id => validExIds.has(id));
+      day.core = (day.core || []).filter(id => validExIds.has(id));
+      if (day.wod && !validWodIds.has(day.wod)) day.wod = null;
+    }
+    parsed.wodPool = (parsed.wodPool || []).filter(id => validWodIds.has(id));
+
+    return parsed;
+}
+
+export async function generateAIPlan(userProfile, onStatus, previous = null, replaceId = null) {
   if (onStatus) onStatus('Analyzing your goals...');
 
   // Step 1: Detect archetype (deterministic)
@@ -215,7 +230,7 @@ export async function generateAIPlan(userProfile, onStatus) {
   // Step 6: Claude picks exercises from menu — no fallback, fail fast
   let claudeSelections;
   try {
-    claudeSelections = await callClaudeV5(null, userProfile, archetype, exerciseMenu, wodMenu, dayConfigs, raceReqs);
+    claudeSelections = previous?.selections ? JSON.parse(JSON.stringify(previous.selections)) : await callClaudeV5(null, userProfile, archetype, exerciseMenu, wodMenu, dayConfigs, raceReqs);
   } catch (err) {
     console.error('[AI Plan] Claude call failed:', err.message);
     throw new Error('Plan generation failed — please try again. (' + err.message + ')');
@@ -225,7 +240,15 @@ export async function generateAIPlan(userProfile, onStatus) {
 
   // Step 7: Build the plan using Claude's picks + curated seed for rotation
   // Seed only — no ExerciseDB at generation time (ExerciseDB is for GIF display)
-  const result = await buildPlanV5(claudeSelections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus);
+  const { getDatabase, deletePlan } = require('../data/database');
+  const db = await getDatabase();
+  let result;
+  await db.withTransactionAsync(async () => {
+    filterSelections(claudeSelections, exerciseMenu, wodMenu);
+    result = await buildPlanV5(claudeSelections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous);
+    if (replaceId && replaceId !== result.planId) await deletePlan(replaceId);
+    await db.runAsync('INSERT OR REPLACE INTO plan_activation (id, metadata, profile) VALUES (1, ?, ?)', [JSON.stringify(result), JSON.stringify(userProfile)]);
+  });
   return result;
 }
 
@@ -241,19 +264,16 @@ async function callClaudeV5(unusedApiKey, userProfile, archetype, exerciseMenu, 
   try {
     // Route through Supabase proxy — requires auth
     const authToken = await getAuthToken();
-    if (!authToken && !Constants.expoConfig?.extra?.claudeApiKey) {
+    if (!authToken) {
       throw new Error('Not authenticated — please sign in to generate a plan');
     }
-    const useProxy = !!authToken;
-    const url = useProxy ? PROXY_URL : DIRECT_API_URL;
-    const headers = useProxy
-      ? { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` }
-      : { 'Content-Type': 'application/json', 'x-api-key': Constants.expoConfig?.extra?.claudeApiKey, 'anthropic-version': '2023-06-01' };
+    const url = PROXY_URL;
+    const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken };
 
     const res = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: MODEL, max_tokens: 4000, system: V5_SYSTEM, messages: [{ role: 'user', content: prompt }], skip_rate_limit: true }),
+      body: JSON.stringify({ task: 'plan', model: MODEL, max_tokens: 4000, system: V5_SYSTEM, messages: [{ role: 'user', content: prompt }], skip_rate_limit: true }),
       signal: ctrl.signal,
     });
     clearTimeout(timer);
@@ -267,18 +287,10 @@ async function callClaudeV5(unusedApiKey, userProfile, archetype, exerciseMenu, 
     text = text.split("").filter(c => { const code = c.charCodeAt(0); return code > 31 || code === 9 || code === 10 || code === 13; }).join("");
     const parsed = JSON.parse(text);
 
-    // Validate all IDs exist in the menu
-    const validExIds = new Set(exerciseMenu.map(e => e.id));
-    const validWodIds = new Set(wodMenu.map(w => w.id));
-    for (const day of (parsed.days || [])) {
-      day.compounds = (day.compounds || []).filter(id => validExIds.has(id));
-      day.accessories = (day.accessories || []).filter(id => validExIds.has(id));
-      day.arms = (day.arms || []).filter(id => validExIds.has(id));
-      day.core = (day.core || []).filter(id => validExIds.has(id));
-      if (day.wod && !validWodIds.has(day.wod)) day.wod = null;
+    if (!Array.isArray(parsed.days) || parsed.days.length !== dayConfigs.length ||
+        parsed.days.some(day => !day || !Array.isArray(day.compounds))) {
+      throw new Error('The coach returned an incomplete training week. Please retry.');
     }
-    parsed.wodPool = (parsed.wodPool || []).filter(id => validWodIds.has(id));
-
     console.log('[AI Plan] Claude selections:', JSON.stringify((parsed.days || []).map(d => ({ title: d.title, compounds: d.compounds, wod: d.wod, rationale: d.rationale?.slice(0, 80) }))));
     console.log('[AI Plan] WOD pool:', parsed.wodPool);
     if (parsed.excludedRationale) console.log('[AI Plan] Excluded:', parsed.excludedRationale.slice(0, 200));
@@ -322,11 +334,17 @@ function buildV5Prompt(userProfile, archetype, exerciseMenu, wodMenu, dayConfigs
 // Build the full plan from Claude's selections
 // ═══════════════════════════════════════════════════════════════
 
-async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus) {
-  const planId = generateUUID();
-  const startDate = getNextMonday();
-  const eventDate = userProfile.eventDate || addWeeks(startDate, 16);
-  const hasRace = !!(userProfile.hasRaceDate || userProfile.raceType);
+async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous) {
+  const planId = previous?.planId || generateUUID();
+  const offset = previous?.totalWeeks || 0;
+  const startDate = previous?.eventDate || getNextMonday();
+  const hasRace = !!userProfile.hasRaceDate;
+  const ongoing = !hasRace && userProfile.planWeeks === 0;
+  const duration = ongoing ? 12 : [4,8,12,16].includes(userProfile.planWeeks) ? userProfile.planWeeks : 16;
+  const eventDate = hasRace ? userProfile.eventDate : addWeeks(startDate, duration);
+  if (hasRace && (!eventDate || !Number.isFinite(Date.parse(eventDate)) || eventDate < addWeeks(startDate,4) || eventDate > addWeeks(startDate,52))) {
+    throw new Error('Choose a race 4 to 52 weeks from the start, or use ongoing training.');
+  }
   const { totalWeeks, phases } = calculatePhases(startDate, eventDate, hasRace);
   const trainingDays = userProfile.trainingDays || Array.from({ length: userProfile.trainingDaysPerWeek || 5 }, (_, i) => i);
   const sessionMinutes = parseInt(userProfile.sessionDuration) || 60;
@@ -366,13 +384,13 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
 
   // Expand pool from ALL available WODs that match user's equipment
   if (wodPool.length < 15) {
-    const equipMap = { dumbbells: 'dumbbell', barbell: 'barbell', kettlebell: 'kettlebell', pull_up_bar: 'pull_up_bar', bands: 'band', outdoor: 'outdoor', rings: 'rings', jump_rope: 'jump_rope', wall_ball: 'wall_ball', medicine_ball: 'wall_ball' };
+    const equipMap = { dumbbells: 'dumbbell', barbell: 'barbell', kettlebell: 'kettlebell', pull_up_bar: 'pull_up_bar', bands: 'band', outdoor: 'outdoor', rings: 'rings', jump_rope: 'jump_rope', wall_ball: 'wall_ball', medicine_ball: 'medicine_ball' };
     const mappedEquip = new Set();
     userEquipForWods.forEach(eq => { if (equipMap[eq]) mappedEquip.add(equipMap[eq]); });
     mappedEquip.add('bodyweight');
 
     for (const wod of allWods) {
-      if (wodPool.includes(wod.id)) continue;
+      if (wodPool.includes(wod.id) || !wodMenu.some(item => item.id === wod.id)) continue;
       // Check if WOD's equipment field is available
       let equipField = wod.equipment;
       if (typeof equipField === 'string') { try { equipField = JSON.parse(equipField); } catch { equipField = []; } }
@@ -390,7 +408,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       if (/back.?squat|front.?squat.*barbell|barbell.*squat/i.test(movText) && !userEquipForWods.has('barbell') && !userEquipForWods.has('squat_rack')) movementOk = false;
       if (/handstand.?push|hspu/i.test(movText)) { if (!userEquipForWods.has('wall') && !userEquipForWods.has('outdoor')) movementOk = false; }
       if (/row\s*\d+.*meter|rower|rowing/i.test(movText) && !userEquipForWods.has('cardio_machines')) movementOk = false;
-      if (/wall.?ball/i.test(movText) && !userEquipForWods.has('wall_ball') && !userEquipForWods.has('medicine_ball')) movementOk = false;
+      if (/wall.?ball/i.test(movText) && !userEquipForWods.has('wall_ball')) movementOk = false;
       if (/barbell|clean.?and.?jerk|snatch.*\d+.*lb|power.?clean/i.test(movText) && !userEquipForWods.has('barbell')) movementOk = false;
       if (!movementOk) continue;
 
@@ -426,6 +444,15 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
     console.log(`[PlanV5] Beginner WOD pre-filter: ${beforeCount} → ${wodPool.length} WODs`);
   }
 
+  // Apply the same equipment and ability constraints even to expanded and fallback pools.
+  const allowedIds = new Set(exerciseMenu.map(ex => ex.id));
+  wodPool = wodPool.filter(id => {
+    const w = wodById[id];
+    return Array.isArray(w?.movements) && w.movements.length && w.movements.every((m,i) => {
+      const movement = fuzzyMatchWodMovement(parseWodMovement(m,w.scheme,i).name);
+      return allowedIds.has(movement) && (shouldHaveRuns || movement !== 'easy_run');
+    });
+  });
   // Shuffle for variety
   wodPool = wodPool.sort(() => Math.random() - 0.5);
 
@@ -449,16 +476,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
     const stimulus = STIMULUS_TYPES[mesoPhase.defaultStimulus];
     const weeksFromEnd = totalWeeks - week;
 
-    // Phase display
-    let displayPhase;
-    if (archetype?.hasTaper && weeksFromEnd < 3 && totalWeeks > 12) {
-      displayPhase = 'race_prep';
-    } else if (phase.phase === 'race_prep' && !archetype?.hasTaper) {
-      // Non-race profiles: race_prep weeks become a second peak block (not regression to foundation)
-      displayPhase = 'peak';
-    } else {
-      displayPhase = phase.phase;
-    }
+    const displayPhase = phase.phase;
 
     const weekWodIdx = (week - 1) % Math.max(1, wodPool.length);
     const weekWodTypesUsed = []; // track WOD types used this week for variety
@@ -474,7 +492,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const tdi = trainingDays.indexOf(appDay);
 
       if (tdi === -1) {
-        await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: week, phase: displayPhase, title: 'REST DAY', focus: 'Recovery & mobility', color: '#333', emoji: '', isRestDay: true });
+        await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: offset + week, phase: displayPhase, title: 'REST DAY', focus: 'Recovery & mobility', color: '#333', emoji: '', isRestDay: true });
         continue;
       }
 
@@ -543,7 +561,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
         ? `TAPER \u2022 RACE PREP \u2022 Week ${week}`
         : `${mesoPhase.label} \u2022 ${stimulus.label} \u2022 Week ${week}`;
 
-      const dayId = await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: week, phase: displayPhase, title, focus: focusLabel, color: phase.color, emoji: '', isRestDay: false });
+      const dayId = await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: offset + week, phase: displayPhase, title, focus: focusLabel, color: phase.color, emoji: '', isRestDay: false });
 
       const usedToday = new Set();
       let blockOrder = 0;
@@ -711,7 +729,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           const ex = exerciseById[compoundIds[i]];
           if (!ex) continue;
           const { sets, reps } = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
-          const weight = calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
+          const weight = /^(wall_balls|ball_slams)$/.test(ex.id) ? 'Available ball' : calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
           const rest = getRestForPhase(displayPhase, true);
           // Near-cap strategy: if weight is close to equipment max, add tempo/AMRAP notes
           // Check equipment ceiling: barbell max for barbell exercises, DB max for dumbbell exercises
@@ -969,13 +987,24 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
         return !usedNiches.has(niche);
       });
       const accIds = rotateExercises(dedupedAccPool.length > 0 ? dedupedAccPool : accPool, week, recentlyUsed, usedToday, bt.accessoryCount, weeklyExerciseCount);
+      // Rotate specialty equipment through one existing slot, preserving the time budget.
+      const hybrid = userProfile.workoutStyles?.some(style => /hybrid|crossfit/.test(style)) || archetype.archetype === 'obstacle_racer';
+      if (hybrid && !deload && bt.accessoryCount > 0 && !weeklyExerciseCount.specialty && !willHaveFinisher &&
+          !isBeginnerProfile && !hasRunBlock && !/pull|back/i.test(dayConfig.type)) {
+        const pool = ['wall_balls','ball_slams','battle_ropes','tire_flip','sled_push']
+          .filter(id => exerciseMenu.some(ex => ex.id === id) && !usedToday.has(id));
+        if (pool.length) {
+          accIds[Math.max(0, accIds.length - 1)] = pool[(week - 1 + Math.floor(offset / 12)) % pool.length];
+          weeklyExerciseCount.specialty = 1;
+        }
+      }
       if (accIds.length > 0) {
         const accBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'ACCESSORIES', type: 'ISOLATION', timeCap: `${bt.accessories} min`, isAmrap: false, hasGps: false });
         for (let i = 0; i < accIds.length; i++) {
           const ex = exerciseById[accIds[i]];
           if (!ex) continue;
           const { sets, reps } = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
-          const weight = calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
+          const weight = /^(wall_balls|ball_slams)$/.test(ex.id) ? 'Available ball' : calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
           await savePlanExercise({ planBlockId: accBlockId, exerciseId: ex.id, sortOrder: i, sets: `${sets}x${reps}`, reps: `${reps}`, weight, rest: '45-60s', notes: null });
           usedToday.add(ex.id); recentlyUsed.add(ex.id);
         }
@@ -1013,7 +1042,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           const ex = exerciseById[armIds[i]];
           if (!ex) continue;
           const { sets, reps } = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
-          const weight = calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
+          const weight = /^(wall_balls|ball_slams)$/.test(ex.id) ? 'Available ball' : calculateWeight(ex, week, displayPhase, bodyCompGoal, userProfile.experience, sanitizedProfile.equipmentDetails, sanitizedProfile.workingWeights, userProfile.sex, totalWeeks);
           await savePlanExercise({ planBlockId: armBlockId, exerciseId: ex.id, sortOrder: i, sets: `${sets}x${reps}`, reps: `${reps}`, weight, rest: '30-45s', notes: null });
         }
       }
@@ -1151,7 +1180,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
     const db = await getDb();
     // Load the plan we just saved for validation
     const savedDays = await db.getAllAsync(
-      'SELECT * FROM plan_days WHERE plan_id = ? ORDER BY week_number, day_of_week', [planId]
+      'SELECT * FROM plan_days WHERE plan_id = ? AND week_number > ? ORDER BY date', [planId, offset]
     );
     for (const day of savedDays) {
       day.blocks = await db.getAllAsync('SELECT * FROM plan_blocks WHERE plan_day_id = ? ORDER BY sort_order', [day.id]);
@@ -1164,36 +1193,19 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
     if (validation.auto_fixes_applied > 0) {
       await applyAutoFixes(validation.violations, db);
     }
-    if (validation.needs_regeneration) {
-      console.warn('[AI Plan] Validator flagged structural issues — plan may need regeneration');
+    if (validation.needs_regeneration || savedDays.length !== totalWeeks * 7 ||
+        savedDays.some(day => !day.is_rest_day && !day.blocks.some(b => !/warm|cool/i.test(b.name) && b.exercises.length))) {
+      throw new Error('Incomplete training schedule. Check equipment and schedule, then retry.');
     }
-  } catch (e) {
-    console.warn('[AI Plan] Validator failed:', e.message);
+  } catch (error) {
+    throw new Error('Plan validation failed: ' + error.message);
   }
 
-  // ── AUTO-REVIEW (dev only — runs AI fitness expert on the rendered plan) ──
-  try {
-    const { getDatabase: getDb2 } = require('../data/database');
-    const db2 = await getDb2();
-    const reviewDays = await db2.getAllAsync('SELECT * FROM plan_days WHERE plan_id = ? ORDER BY week_number, day_of_week', [planId]);
-    for (const day of reviewDays) {
-      day.blocks = await db2.getAllAsync('SELECT * FROM plan_blocks WHERE plan_day_id = ? ORDER BY sort_order', [day.id]);
-      for (const block of day.blocks) {
-        block.exercises = await db2.getAllAsync(
-          "SELECT pe.*, COALESCE(e.name, pe.exercise_id) as name FROM plan_exercises pe LEFT JOIN exercises e ON e.id = pe.exercise_id WHERE pe.plan_block_id = ? ORDER BY pe.sort_order",
-          [block.id]
-        );
-      }
-    }
-    const { reviewPlan } = require('./planReviewer');
-    const review = await reviewPlan(reviewDays, userProfile);
-    console.log('\n[AI REVIEW]\n' + review);
-  } catch (e) {
-    console.log('[AI Review] Skipped:', e.message);
-  }
-
+  // The optional AI review is available in Settings. Never hold a DB transaction open for it.
   console.log('[AI Plan] Plan generated successfully');
-  return { planId, totalWeeks, phases, startDate, eventDate, planName: selections.planName || 'Training Program', programNotes: selections.progressionNotes || '' };
+  return { planId, totalWeeks: offset + totalWeeks, ongoing, selections: ongoing ? selections : undefined,
+    phases: [...(previous?.phases || []), ...phases.map(p => ({...p, startWeek:p.startWeek+offset, endWeek:p.endWeek+offset}))],
+    startDate: previous?.startDate || startDate, eventDate, planName: selections.planName || 'Training Program', programNotes: selections.progressionNotes || '' };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1465,7 +1477,7 @@ function expandPool(claudePicks, exerciseMenu, dayConfig, archetype, week) {
 // WOD exercise builder — from seed data
 // ═══════════════════════════════════════════════════════════════
 
-function buildWodExercises(wod, equipmentDetails, workingWeights, experience) {
+export function buildWodExercises(wod, equipmentDetails, workingWeights, experience) {
   if (!wod) return [];
   // Parse movements — could be JSON string from DB or array from seed
   let movements = wod.movements;
@@ -1474,7 +1486,7 @@ function buildWodExercises(wod, equipmentDetails, workingWeights, experience) {
   }
   if (!Array.isArray(movements) || movements.length === 0) {
     console.warn(`[WOD] ${wod.name} has no parseable movements:`, wod.movements);
-    return [{ id: 'burpees', sets: '1x10', reps: '10', weight: 'BW', notes: `${wod.name} — movements not found` }];
+    return [];
   }
 
   // Extract rounds from scheme
@@ -1486,17 +1498,11 @@ function buildWodExercises(wod, equipmentDetails, workingWeights, experience) {
   else if (/^\d+[-\/]/.test(scheme)) rounds = scheme; // "21-15-9"
 
   const exercises = [];
-  const usedIds = new Set();
   for (let i = 0; i < movements.length; i++) {
     const movement = movements[i];
     const parsed = parseWodMovement(movement, wod.scheme, i);
     const exerciseId = fuzzyMatchWodMovement(parsed.name);
-    // Skip duplicate exercise IDs in the same WOD
-    if (usedIds.has(exerciseId)) {
-      // skipping duplicate — silent
-      continue;
-    }
-    usedIds.add(exerciseId);
+    if (!exerciseId) throw new Error("Unrecognized WOD movement");
     // Individual WOD movement parsing — silent (use [PlanV5] WOD assigned log for tracking)
     let weight = parsed.weight || wod.rxWeight;
     // If no weight specified but it's a barbell exercise, estimate from working weights
@@ -1576,6 +1582,7 @@ function fuzzyMatchWodMovement(name) {
 
   // Ordered from most specific to least — first match wins
   const MAP = [
+    ['dumbbell thruster', 'db_thrusters'], ['dumbbell snatch','db_snatches'],
     // Gymnastics
     ['handstand push ups', 'handstand_push_ups'], ['handstand push up', 'handstand_push_ups'],
     ['hspu', 'handstand_push_ups'], // acronym
@@ -1602,7 +1609,7 @@ function fuzzyMatchWodMovement(name) {
     ['dips', 'dips'], ['step ups', 'step_ups'],
     ['bear crawl', 'bear_crawl'],
     ['broad jump', 'broad_jump'], ['standing broad', 'broad_jump'],
-    ['forward roll', 'burpees'], // closest
+
     ['walking lunge', 'db_walking_lunges'], ['lunge step', 'db_walking_lunges'], ['lunges', 'db_walking_lunges'],
     ['back extension', 'back_extension'],
     // Barbell — specific before general
@@ -1618,7 +1625,7 @@ function fuzzyMatchWodMovement(name) {
     ['overhead squat', 'front_squat'],
     ['sumo deadlift high pull', 'sumo_deadlift'], ['sumo deadlift', 'sumo_deadlift'],
     ['deadlift', 'deadlift'],
-    ['thruster', 'barbell_thrusters'], ['snatch', 'snatch'],
+    ['thruster', 'thrusters'], ['snatch', 'snatch'],
     ['clean', 'power_clean'], // generic clean — after specific cleans
     ['weighted lunge', 'db_walking_lunges'],
     // KB
@@ -1642,25 +1649,25 @@ function fuzzyMatchWodMovement(name) {
     // Cardio
     ['shuttle sprint', 'easy_run'], ['sprint', 'easy_run'],
     ['mile run', 'easy_run'], ['meter run', 'easy_run'], ['run', 'easy_run'],
-    ['swim', 'easy_run'], ['jog', 'easy_run'],
+    ['jog', 'easy_run'],
     ['row', 'rowing_machine'], ['bike', 'assault_bike'], ['ski erg', 'rowing_machine'],
   ];
 
   for (const [key, id] of MAP) { if (n.includes(key)) return id; }
 
-  // If nothing matched, log it and return burpees as last resort
-  console.warn(`[WOD] Unmatched movement: "${name}" → defaulting to burpees`);
-  return 'burpees';
+  return null;
 }
 
-function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, experience) {
-  if (!weight || weight === 'BW' || !equipmentDetails) return weight;
+export function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, experience) {
+  if (/^(air_squats|push_ups|pull_ups|sit_ups|burpees|easy_run|jump_rope|handstand_push_ups|muscle_ups|dips)$/.test(exerciseId)) return 'BW';
+  if (!weight || weight === 'BW') return weight;
+  equipmentDetails = equipmentDetails || {};
   const match = weight.match(/(\d+)(?:\/(\d+))?\s*(?:lb|lbs|#)?/i);
   if (!match) return weight;
   const rxWeight = parseInt(match[1]);
   if (!rxWeight) return weight;
 
-  const isBarbell = /deadlift|squat|clean|snatch|jerk|press|thruster/i.test(exerciseId);
+  const isBarbell = !/^db_|^kb_/.test(exerciseId) && /deadlift|squat|clean|snatch|jerk|press|thruster/i.test(exerciseId);
   const isKB = /kb|swing|kettlebell/i.test(exerciseId) || /kb|pood/i.test(weight.toLowerCase());
   const isDB = /dumbbell|db/i.test(exerciseId);
 
@@ -1690,8 +1697,8 @@ function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, ex
       scaled = Math.round(rxWeight * (EXP_SCALE[experience] || 0.65) / 5) * 5;
     }
 
-    if (max && scaled > max) scaled = Math.round(max / 5) * 5;
-    if (scaled < 45) scaled = 45; // barbell minimum is empty bar
+    if (max) scaled = Math.min(scaled, max);
+    if (scaled < 45) return 'Technique bar or lighter variation';
     const isScaled = scaled !== rxWeight;
     return `${scaled} lb${isScaled ? ' (scaled)' : ' (Rx)'}`;
   }
@@ -1707,7 +1714,7 @@ function scaleWodWeight(weight, exerciseId, equipmentDetails, workingWeights, ex
 
   if (isDB && equipmentDetails.dumbbells?.maxWeight) {
     const dbMax = parseFloat(equipmentDetails.dumbbells.maxWeight);
-    if (rxWeight > dbMax) return `${Math.round(dbMax / 5) * 5} lb (scaled)`;
+    if (rxWeight > dbMax) return `${Math.floor(dbMax / 5) * 5} lb (scaled)`;
     return `${rxWeight} lb (Rx)`;
   }
 

@@ -1,3 +1,4 @@
+import { offlineGuides } from '../data/offlineGuides';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -13,6 +14,13 @@ import {
 import { getExerciseFullById, getDatabase } from '../data/database';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
+
+function list(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try { const items=JSON.parse(value); return Array.isArray(items) ? items.filter(item=>typeof item==='string') : []; }
+  catch { return value.startsWith('[') ? [] : [value]; }
+}
 
 const GIF_CACHE_DIR = `${FileSystem.documentDirectory}exercise_gifs/`;
 
@@ -32,7 +40,7 @@ const SEED_TO_EXDB_ID = {
   tricep_kickback: '0373', concentration_curl: '0297', db_arnold_press: '2137',
   bulgarian_split_squat: '1757', step_ups: '0809',
   db_reverse_fly: '0383', preacher_curl: '0372', db_push_press: '1700',
-  db_romanian_deadlift: '1459', db_single_leg_deadlift: '1757',
+  db_romanian_deadlift: '1459',
   split_squat: '0410',
   // Barbell extra
   back_extension: '0573', hip_thrust: '3562',
@@ -56,7 +64,7 @@ const SEED_TO_EXDB_ID = {
   cable_lateral_raise: '0178', cable_pull_through: '0196',
   cable_curl: '0868', cable_row: '0862',
   tricep_pushdown: '1723', machine_shoulder_press: '0603', machine_row: '1350',
-  back_extension: '0573', straight_arm_pulldown: '0237',
+
   // Kettlebell
   kb_swing: '0549', kb_swings: '0549', kb_goblet_squat: '0534',
   farmer_walk: '2133', turkish_getup: '0551', kb_thruster: '0550',
@@ -89,7 +97,10 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
     if (visible && exerciseId) {
       setGifLoading(true);
       setGifError(false);
-      loadExercise();
+      let active=true;
+      setExercise(null);
+      loadExercise(ex=>{if(active) setExercise(ex);});
+      return ()=>{active=false;};
     }
     if (!visible) {
       setExercise(null);
@@ -98,10 +109,12 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
     }
   }, [visible, exerciseId]);
 
-  const loadExercise = async () => {
+  const loadExercise = async (publish) => {
     try {
       let ex = await getExerciseFullById(exerciseId);
       if (!ex) return;
+      publish(ex);
+      if (offlineGuides[ex.id]) return;
 
       const exdbId = SEED_TO_EXDB_ID[ex.id] || ex.api_id || null;
       const apiKey = getRapidApiKey();
@@ -138,7 +151,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
             { headers: { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': 'exercisedb.p.rapidapi.com' } }
           );
           console.log(`[GIF] Download result: status=${dl.status} mimeType=${dl.mimeType}`);
-          if (dl.status === 200) {
+          if (dl.status === 200 && /^image\//i.test(dl.mimeType || dl.headers?.['Content-Type'] || '')) {
             // Verify we got actual image data, not a JSON error response
             const info = await FileSystem.getInfoAsync(localPath);
             if ((info.size || 0) > 2000) {
@@ -191,7 +204,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
         } catch {}
       }
 
-      setExercise(ex);
+      publish(ex);
       setGifLoading(true);
     } catch (e) {
       console.error('Error loading exercise detail:', e);
@@ -200,10 +213,11 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
   if (!visible) return null;
 
-  const instructions = exercise?.instructions ? JSON.parse(exercise.instructions) : [];
-  const targetMuscles = exercise?.target_muscles ? JSON.parse(exercise.target_muscles) : [];
-  const secondaryMuscles = exercise?.secondary_muscles ? JSON.parse(exercise.secondary_muscles) : [];
-  const equipmentRequired = exercise?.equipment_required ? JSON.parse(exercise.equipment_required) : [];
+  const guide = offlineGuides[exercise?.id];
+  const instructions = guide?.instructions || list(exercise?.instructions);
+  const targetMuscles = list(exercise?.target_muscles);
+  const secondaryMuscles = list(exercise?.secondary_muscles);
+  const equipmentRequired = list(exercise?.equipment_required);
 
   return (
     <Modal visible={visible} animationType="slide" transparent>
@@ -221,7 +235,13 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
           <ScrollView showsVerticalScrollIndicator={false}>
             {/* GIF Demo */}
-            {exercise?.gif_url && !gifError ? (
+            {guide ? (
+              <View style={{flexDirection:'row', backgroundColor:'#fff'}}>
+                {guide.photos.map((photo,index)=><Image key={index} source={photo}
+                  accessibilityLabel={exercise.name+' position '+(index+1)}
+                  style={{width:'50%',height:210}} resizeMode="contain" />)}
+              </View>
+            ) : exercise?.gif_url && !gifError ? (
               <View style={styles.gifContainer}>
                 {gifLoading ? (
                   <View style={styles.gifLoaderWrap}>

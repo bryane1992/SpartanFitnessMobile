@@ -8,7 +8,7 @@ import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, Image } fr
 
 const COACH_IMAGE = require('./assets/coaches/Charlie.png');
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { initDatabase, syncExerciseDb } from './src/data/database';
+import { initDatabase } from './src/data/database';
 import useWorkoutStore from './src/store/useWorkoutStore';
 import useSubscriptionStore from './src/store/useSubscriptionStore';
 import CoachChat from './src/components/CoachChat';
@@ -60,7 +60,8 @@ function MainTabsWithCoach() {
         visible={coachVisible}
         onClose={() => setCoachVisible(false)}
         workout={workout}
-        sessionId={`coach-${new Date().toISOString().split('T')[0]}`}
+        key={workout?.plan_id + '-' + workout?.date}
+        sessionId={['coach',workout?.plan_id || 'none',workout?.date || new Date().toISOString().slice(0,10)].join('-')}
       />
     </View>
   );
@@ -157,7 +158,7 @@ export default Sentry.wrap(function App() {
   const [session, setSession] = useState(null);
   const authSubRef = React.useRef(null);
   const [hasOnboarded, setHasOnboarded] = useState(false);
-  const [syncStatus, setSyncStatus] = useState(null);
+
   const loadPlanMeta = useWorkoutStore(s => s.loadPlanMeta);
   const loadTodayWorkout = useWorkoutStore(s => s.loadTodayWorkout);
   const initSubscription = useSubscriptionStore(s => s.initialize);
@@ -202,27 +203,9 @@ export default Sentry.wrap(function App() {
       } catch {}
 
       await initDatabase();
-      await initSubscription();
+      initSubscription().catch(() => console.warn('Subscription unavailable'));
 
-      const { getDatabase: getDb } = require('./src/data/database');
-      const db = await getDb();
-      const apiCount = await db.getFirstAsync("SELECT COUNT(*) as count FROM exercises WHERE source = 'exercisedb'");
-      const needsSync = !apiCount || apiCount.count < 1000;
-
-      if (needsSync) {
-        try {
-          setSyncStatus('Downloading exercise library...');
-          const synced = await syncExerciseDb((fetched, total) => {
-            setSyncStatus(`Downloading exercises... ${fetched}/${total}`);
-          });
-          console.log(`ExerciseDB sync complete: ${synced} exercises`);
-          setSyncStatus(null);
-        } catch (e) {
-          console.log('Exercise sync failed:', e.message);
-          setSyncStatus(null);
-        }
-      }
-
+      // Library sync is available in Settings. Sign-in must not wait for the media provider.
       const onboardingComplete = await AsyncStorage.getItem('onboardingComplete');
       const onboarded = onboardingComplete === 'true';
       setHasOnboarded(onboarded);
@@ -243,9 +226,6 @@ export default Sentry.wrap(function App() {
       <View style={styles.loadingContainer}>
         <Text style={styles.loadingTitle}>GRITOS</Text>
         <ActivityIndicator size="large" color="#FF4136" style={{ marginTop: 20 }} />
-        {syncStatus ? (
-          <Text style={styles.syncText}>{syncStatus}</Text>
-        ) : null}
       </View>
     );
   }

@@ -1,0 +1,193 @@
+import * as data from '../data/database';
+
+const rowCommands = ['swap','adjustWeight','adjustReps','addNote','removeExercise'];
+const dateCommands = ['swapWodOnDate','removeWodOnDate','clearStrengthOnDate','clearWarmupOnDate','addExerciseOnDate'];
+const positive = (v, max) => /^\d+(?:\.\d+)?$/.test(String(v)) && Number(v)>0 && Number(v)<=max;
+const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 300;
+
+export function validAction(a, ctx) {
+  if (!a || typeof a.type !== 'string') return false;
+  const blocks = ctx.workout?.blocks || [];
+  const row = blocks.flatMap(b=>b.exercises || []).find(e=>e.id===Number(a.planExerciseId) && !e.is_completed);
+  const block = blocks.find(b=>b.id===Number(a.planBlockId));
+  if (rowCommands.includes(a.type) && !row) return false;
+  const day = date => ctx.fullPlanContext?.some(d=>d.date===date && !d.is_completed && date>=ctx.today);
+  if (dateCommands.includes(a.type) && !day(a.date)) return false;
+  const wod = ctx.availableWods?.some(w=>w.id===a.newWodId);
+  const add = ctx.allowedIds?.includes(a.exerciseId) &&
+    (!a.sets || /^([1-9]|10)(x[0-9]{1,3}(s|sec)?)?$/.test(String(a.sets))) &&
+    (!a.reps || /^[1-9][0-9]{0,2}(s|sec)?$/.test(String(a.reps))) &&
+    (!a.weight || a.weight==='BW' || positive(a.weight,ctx.weightCaps?.[a.exerciseId] || 500));
+  switch (a.type) {
+    case 'swap': return !!ctx.alternatives?.[row.id]?.some(e=>e.id===a.newExerciseId);
+    case 'adjustWeight': return parseFloat(row.weight)>0 && positive(a.newWeight,ctx.weightCaps?.[row.exercise_id] || 1000);
+    case 'adjustReps': return positive(a.newSets,10) && positive(a.newReps,200) && Number.isInteger(+a.newSets) && Number.isInteger(+a.newReps);
+    case 'addNote': return text(a.note);
+    case 'removeExercise': return true;
+    case 'addExercise': return !!block && !block.is_amrap && add;
+    case 'addExerciseOnDate': return add && ['main','warmup',undefined].includes(a.blockPreference);
+    case 'swapWod': return !!block?.is_amrap && !!wod;
+    case 'swapWodOnDate': return !!wod;
+    case 'swapDay': return a.date1!==a.date2 && day(a.date1) && day(a.date2);
+    case 'clearStrengthOnDate': case 'clearWarmupOnDate': case 'removeWodOnDate': return true;
+    case 'flagInjury': return text(a.bodyPart) && ['mild','moderate','severe',undefined].includes(a.severity);
+    case 'clearInjuries': return !!ctx.injuries?.length;
+    case 'resetExerciseWeights': return ctx.allowedIds?.includes(a.exerciseId) && positive(a.baseWeight,ctx.weightCaps?.[a.exerciseId] || 500);
+    default: return false;
+  }
+}
+
+export function describe(a,ctx) {
+  const row=ctx.workout?.blocks?.flatMap(b=>b.exercises||[]).find(e=>e.id===+a.planExerciseId);
+  const name=row?.name || a.exerciseId?.replace(/_/g,' ') || '';
+  const wod=ctx.availableWods?.find(w=>w.id===a.newWodId)?.name;
+  const date=a.date ? ' on '+a.date : '';
+  switch(a.type) {
+    case 'swap': return 'Replace '+name+' with '+ctx.alternatives[row.id].find(e=>e.id===a.newExerciseId).name;
+    case 'adjustWeight': return 'Scale unfinished '+name+' from '+row.weight+' to '+a.newWeight+' lb and adjust future loads';
+    case 'adjustReps': return name+' · '+a.newSets+' × '+a.newReps;
+    case 'addNote': return name+' · '+a.note;
+    case 'removeExercise': return 'Skip '+name;
+    case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
+    case 'swapDay': return 'Exchange '+a.date1+' and '+a.date2;
+    case 'addExercise': case 'addExerciseOnDate': return 'Add '+name+date+' · '+(a.sets||2)+' sets, '+(a.reps||15)+' reps, '+(a.weight||'BW');
+    case 'clearStrengthOnDate': return 'Remove strength exercises'+date;
+    case 'clearWarmupOnDate': return 'Clear warmup'+date;
+    case 'removeWodOnDate': return 'Remove conditioning'+date;
+    case 'flagInjury': return 'Record '+a.bodyPart+' injury';
+    case 'clearInjuries': return 'Mark all injuries recovered';
+    case 'resetExerciseWeights': return 'Reset all unfinished '+name+' to '+a.baseWeight+' lb';
+  }
+}
+
+export function coachChoices(response,ctx,request) {
+  const options=[];
+  const injury=/hurt|pain|sore|injur|strain|ache|tweak|swollen/i.test(request);
+  function add(actions, recommended=false) {
+    if (!Array.isArray(actions) || !actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) return;
+    if (injury && actions.some(a=>!['flagInjury','removeExercise','swap','adjustReps','adjustWeight'].includes(a.type))) return;
+    const label=actions.map(a=>describe(a,ctx)).join(' · ');
+    if (!options.some(o=>o.label===label)) options.push({label,actions,recommended:!!recommended});
+  }
+  for (const o of response.options || []) if(o) add(o.actions || [o.action], o.recommended);
+  add(response.actions);
+  const wantsSwap=/swap|replace|different|change|switch/i.test(request);
+  if (!injury && wantsSwap && options.length<2) {
+    const blocks=ctx.workout?.blocks || [];
+    const w=blocks.find(b=>b.is_amrap);
+    if (w && ctx.availableWods?.length && /wod|workout|conditioning/i.test(request)) {
+      for (const alt of ctx.availableWods || []) {
+        if (!w.name.toLowerCase().includes(alt.name.toLowerCase())) add([{type:'swapWod',planBlockId:w.id,newWodId:alt.id}]);
+        if(options.length>=3) break;
+      }
+    } else {
+      const rows=blocks.flatMap(b=>b.exercises || []).filter(e=>ctx.alternatives?.[e.id]?.length && !e.is_completed);
+      const target=rows.find(e=>request.toLowerCase().includes((e.name || e.exercise_id).toLowerCase())) || rows.find(e=>e.id===+options[0]?.actions[0]?.planExerciseId) || (rows.length===1 ? rows[0] : null);
+      if (!target && !options.length) {
+        for (const row of rows.slice(0,3)) {
+          add([{type:'swap',planExerciseId:row.id,newExerciseId:ctx.alternatives[row.id][0].id}]);
+        }
+      }
+      if(target) for(const alt of ctx.alternatives[target.id]) add([{type:'swap',planExerciseId:target.id,newExerciseId:alt.id}]);
+    }
+  }
+  if (!options.length) return [];
+  const best=options.find(o=>o.recommended)||options[0];
+  best.recommended=true;
+  return [...options, {label:'Let Charlie decide',description:best.label,actions:best.actions}, {label:'Keep my workout',actions:[]}];
+}
+
+async function apply(a,ctx,db) {
+  const id=Number(a.planExerciseId);
+  const row=ctx.workout?.blocks?.flatMap(b=>b.exercises||[]).find(e=>e.id===id);
+  const sets=String(a.sets||2);
+  const args=[a.exerciseId,sets.includes('x')?sets:sets+'x'+(a.reps||15),String(a.reps||15),a.weight||'BW',a.note||null];
+  switch(a.type) {
+    case 'swap': return data.swapExercise(id,a.newExerciseId,row.exercise_id);
+    case 'adjustWeight': return data.adjustFutureWeights(row.exercise_id,Number(a.newWeight)/parseFloat(row.weight),ctx.workout.date,ctx.workout.plan_id,ctx.weightCaps?.[row.exercise_id]);
+    case 'adjustReps': return db.runAsync('UPDATE plan_exercises SET sets=?, reps=? WHERE id=?',[a.newSets+'x'+a.newReps,String(a.newReps),id]);
+    case 'addNote': return db.runAsync('UPDATE plan_exercises SET notes=? WHERE id=?',[a.note,id]);
+    case 'removeExercise': return db.runAsync("UPDATE plan_exercises SET actual_reps='SKIP' WHERE id=?",[id]);
+    case 'addExercise': return data.addExerciseToBlock(Number(a.planBlockId),...args);
+    case 'addExerciseOnDate': return data.addExerciseOnDate(a.date,...args,a.blockPreference||'main');
+    case 'swapWod': return data.swapWodBlock(Number(a.planBlockId),a.newWodId);
+    case 'swapWodOnDate': return data.swapWodOnDate(a.date,a.newWodId);
+    case 'swapDay': return data.swapWorkoutDays(a.date1,a.date2);
+    case 'clearStrengthOnDate': return data.clearStrengthOnDate(a.date);
+    case 'clearWarmupOnDate': return data.clearWarmupOnDate(a.date);
+    case 'removeWodOnDate': return data.removeWodOnDate(a.date,'Active Recovery');
+    case 'flagInjury': await data.saveInjury(a.bodyPart,a.severity||'mild',null); return true;
+    case 'clearInjuries': return data.clearAllInjuries();
+    case 'resetExerciseWeights': return data.resetExerciseWeightsFromBase(a.exerciseId,Number(a.baseWeight),ctx.workout.date,ctx.workout.plan_id);
+    default: throw new Error('Unsupported proposal');
+  }
+}
+
+// Keep only changed rows in the undo receipt. Never overwrite a subsequent athlete edit.
+const tables=['plan_days','plan_blocks','plan_exercises','injuries'];
+async function snapshot(db) {
+  const result={};
+  for(const table of tables) {
+    const rows=await db.getAllAsync('SELECT * FROM '+table);
+    result[table]=new Map(rows.map(row=>[row.id,row]));
+  }
+  return result;
+}
+function changes(before,after) {
+  const diff=[];
+  for(const table of tables) {
+    for(const id of new Set([...before[table].keys(),...after[table].keys()])) {
+      const old=before[table].get(id), current=after[table].get(id);
+      if(JSON.stringify(old)!==JSON.stringify(current)) {
+        if(old?.is_completed) throw new Error('Completed workout');
+        diff.push({table,id,old,current});
+      }
+    }
+  }
+  return diff;
+}
+export async function commitChoice(actions,ctx,sessionId) {
+  if(!actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) throw new Error('Invalid proposal');
+  const db=await data.getDatabase();
+  let receipt;
+  await db.withTransactionAsync(async()=>{
+    const fresh=await data.getWorkoutForDate(ctx.workout.date,ctx.workout.plan_id);
+    if(!fresh || fresh.date < ctx.today || fresh.is_completed || JSON.stringify(fresh)!==JSON.stringify(ctx.workout)) throw new Error('Stale workout');
+    const profile=JSON.parse(await require('@react-native-async-storage/async-storage').default.getItem('userProfile') || '{}');
+    const { buildExerciseMenu }=require('./menuBuilder');
+    const { detectArchetype }=require('./archetypes');
+    const ids=new Set(buildExerciseMenu(profile,detectArchetype(profile)).map(e=>e.id));
+    for (const a of actions) {
+      if ((a.newExerciseId && !ids.has(a.newExerciseId)) || (a.exerciseId && !ids.has(a.exerciseId))) throw new Error('Equipment changed');
+    }
+    const before=await snapshot(db);
+    for(const action of actions) {
+      if(!await apply(action,ctx,db)) throw new Error('Missing target');
+    }
+    const diff=changes(before,await snapshot(db));
+    if(!diff.length) throw new Error('No change');
+    const content='Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
+    await data.saveCoachMessage(sessionId,'assistant',content,actions);
+    receipt={diff,content};
+  });
+  return receipt;
+}
+export async function undoChoice(receipt,sessionId) {
+  const db=await data.getDatabase();
+  await db.withTransactionAsync(async()=>{
+    for(const {table,id,current} of receipt.diff) {
+      const row=await db.getFirstAsync('SELECT * FROM '+table+' WHERE id=?',[id]);
+      if(JSON.stringify(row||null)!==JSON.stringify(current||null)) throw new Error('Subsequent edit');
+    }
+    for(const {table,id,old} of [...receipt.diff].reverse()) {
+      if(!old) await db.runAsync('DELETE FROM '+table+' WHERE id=?',[id]);
+    }
+    for(const {table,id,old,current} of receipt.diff) {
+      if(!old) continue;
+      const cols=Object.keys(old);
+      if(!current) await db.runAsync('INSERT INTO '+table+' ('+cols.join(',')+') VALUES ('+cols.map(()=>'?').join(',')+')',Object.values(old));
+      else await db.runAsync('UPDATE '+table+' SET '+cols.map(k=>k+'=?').join(',')+' WHERE id=?',[...Object.values(old),id]);
+    }
+    await data.saveCoachMessage(sessionId,'assistant','Undone · '+receipt.content.slice(8),null);
+  });
+}

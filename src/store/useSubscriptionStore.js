@@ -50,7 +50,7 @@ async function syncTierToSupabase(tier) {
     await supabase
       .from('user_profiles')
       .update({ subscription_tier: tier })
-      .eq('id', user.id);
+      .eq('user_id', user.id);
   } catch (e) {
     console.warn('[RevenueCat] Supabase tier sync failed:', e.message);
   }
@@ -92,8 +92,10 @@ const useSubscriptionStore = create((set, get) => ({
       set({ tier, isPro: tier !== 'free', isElite: tier === 'elite', customerInfo, isLoading: false });
       syncTierToSupabase(tier);
 
-      Purchases.addCustomerInfoUpdateListener((info) => {
-        const t = getTier(info, userEmail);
+      Purchases.addCustomerInfoUpdateListener(async (info) => {
+        const { data } = await supabase.auth.getSession();
+        if (!data.session) return;
+        const t = getTier(info, data.session.user.email);
         set({ tier: t, isPro: t !== 'free', isElite: t === 'elite', customerInfo: info });
         syncTierToSupabase(t);
       });
@@ -105,7 +107,7 @@ const useSubscriptionStore = create((set, get) => ({
 
   identifyUser: async (userId) => {
     try {
-      const { loggedInCustomerInfo } = await Purchases.logIn(userId);
+      const { customerInfo: loggedInCustomerInfo } = await Purchases.logIn(userId);
       const { data: { user } } = await supabase.auth.getUser();
       const tier = getTier(loggedInCustomerInfo, user?.email);
       set({ tier, isPro: tier !== 'free', isElite: tier === 'elite', customerInfo: loggedInCustomerInfo });

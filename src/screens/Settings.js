@@ -62,6 +62,7 @@ const EQUIPMENT_LIST = [
   { id: 'outdoor', label: 'Outdoor Space' },
   { id: 'rings', label: 'Gymnastics Rings' },
   { id: 'jump_rope', label: 'Jump Rope' },
+  { id: 'medicine_ball', label: 'Slam Ball', desc: 'Medicine ball rated for slams', icon: '' },
   { id: 'wall_ball', label: 'Wall Ball' },
   { id: 'tire', label: 'Tire' },
   { id: 'sled', label: 'Sled' },
@@ -270,7 +271,10 @@ export default function Settings({ navigation }) {
     );
   };
 
-  const handleRegenerate = () => {
+  const handleRegenerate = (weeks) => {
+    const next = typeof weeks === 'number'
+      ? { ...profile, planWeeks: weeks, hasRaceDate: false, raceType: null, eventDate: null }
+      : profile;
     Alert.alert(
       'Regenerate Plan',
       'This will rebuild your entire workout plan. Completed workouts are saved to history. Continue?',
@@ -283,7 +287,8 @@ export default function Settings({ navigation }) {
             setIsRegenerating(true);
             try {
               await initDatabase();
-              await generateNewPlan(profile);
+              await generateNewPlan(next);
+              setProfile(next);
             } catch (e) {
               console.error('Error regenerating:', e);
               Alert.alert('Plan Generation Failed', e.message || 'Please try again.');
@@ -547,7 +552,19 @@ export default function Settings({ navigation }) {
             </View>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.actionButton} onPress={handleRegenerate}>
+          <View style={styles.actionButton}>
+            <View style={styles.actionContent}>
+              <Text style={styles.actionLabel}>Change training duration</Text>
+              <Text style={styles.actionDesc}>Choose a new plan without a race date. Confirm before replacing your schedule.</Text>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10}}>
+                {[4,8,12,16,0].map(n => <TouchableOpacity key={n} disabled={!profile || isRegenerating}
+                  onPress={() => handleRegenerate(n)} style={{padding:12,backgroundColor:'#292929',borderRadius:8}}>
+                  <Text style={{color:'#fff'}}>{n ? n + ' wk' : 'Ongoing'}</Text>
+                </TouchableOpacity>)}
+              </View>
+            </View>
+          </View>
+          <TouchableOpacity style={styles.actionButton} disabled={!profile || isRegenerating} onPress={() => handleRegenerate()}>
             <View style={styles.actionContent}>
               <Text style={styles.actionLabel}>Regenerate Plan</Text>
               <Text style={styles.actionDesc}>Rebuild plan with current preferences</Text>

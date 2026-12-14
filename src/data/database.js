@@ -19,6 +19,7 @@ export async function initDatabase() {
   const database = await getDatabase();
 
   await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS plan_activation (id INTEGER PRIMARY KEY, metadata TEXT, profile TEXT);
     CREATE TABLE IF NOT EXISTS exercises (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -822,7 +823,7 @@ export async function updateExerciseLog(planExerciseId, actualReps, actualWeight
 // Scale prescribed weight for an exercise in all future unfinished weeks
 // Uses a ratio so progressive overload is maintained (not flat replacement)
 // e.g., prescribed 50 lb, actual 125 lb → ratio 2.5x → week 5 at 60 lb becomes 150 lb
-export async function adjustFutureWeights(exerciseId, ratio, currentDate) {
+export async function adjustFutureWeights(exerciseId, ratio, currentDate, planId = null, cap = null) {
   const database = await getDatabase();
   const today = currentDate || new Date().toISOString().split('T')[0];
 
@@ -849,9 +850,9 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate) {
      JOIN plan_days pd ON pd.id = pb.plan_day_id
      WHERE pe.exercise_id = ?
        AND pe.is_completed = 0
-       AND pd.date >= ?
+       AND pd.date >= ? AND (? IS NULL OR pd.plan_id = ?)
      ORDER BY pd.date ASC`,
-    [exerciseId, today]
+    [exerciseId, today, planId, planId]
   );
 
   let updated = 0;
@@ -860,7 +861,9 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate) {
     if (isNaN(currentWeight) || currentWeight <= 0) continue;
     let newWeight = Math.round(currentWeight * ratio / 5) * 5;
     // Hard ceiling: never exceed equipment max
-    if (equipMax && newWeight > equipMax) newWeight = Math.round(equipMax / 5) * 5;
+    newWeight = Math.max(1,newWeight);
+    if (equipMax) newWeight = Math.min(newWeight,equipMax);
+    if (cap) newWeight = Math.min(newWeight,cap);
     await database.runAsync('UPDATE plan_exercises SET weight = ? WHERE id = ?', [`${newWeight} lb`, ex.id]);
     updated++;
   }
@@ -872,7 +875,7 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate) {
 // Reset all future unfinished instances of an exercise to a specific target weight,
 // then re-apply the plan's weekly progression from that base.
 // Used to recover from autoregulation that was based on a wrong prescription.
-export async function resetExerciseWeightsFromBase(exerciseId, baseWeight, today) {
+export async function resetExerciseWeightsFromBase(exerciseId, baseWeight, today, planId = null) {
   const database = await getDatabase();
   const cutoff = today || new Date().toISOString().split('T')[0];
   const futures = await database.getAllAsync(
@@ -880,15 +883,15 @@ export async function resetExerciseWeightsFromBase(exerciseId, baseWeight, today
      FROM plan_exercises pe
      JOIN plan_blocks pb ON pb.id = pe.plan_block_id
      JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pe.exercise_id = ? AND pe.is_completed = 0 AND pd.date >= ?
+     WHERE pe.exercise_id = ? AND pe.is_completed = 0 AND pd.date >= ? AND (? IS NULL OR pd.plan_id = ?)
      ORDER BY pd.date ASC`,
-    [exerciseId, cutoff]
+    [exerciseId, cutoff, planId, planId]
   );
   if (futures.length === 0) return 0;
   // Use the base weight directly for all future instances (Coach Charlie provides the correct value)
   let updated = 0;
   for (const ex of futures) {
-    const rounded = Math.round(baseWeight / 5) * 5;
+    const rounded = baseWeight;
     await database.runAsync('UPDATE plan_exercises SET weight = ? WHERE id = ?', [`${rounded} lb`, ex.id]);
     updated++;
   }
@@ -1078,6 +1081,7 @@ export async function clearStrengthOnDate(date) {
        JOIN plan_days pd ON pd.id = pb.plan_day_id
        WHERE pd.date = ?
          AND pb.is_amrap = 0
+         AND LOWER(pb.name) IN ('main lifts','accessories','arm blaster','core')
          AND LOWER(pb.name) NOT LIKE '%warm%'
          AND LOWER(pb.name) NOT LIKE '%cool%'
          AND LOWER(pb.name) NOT LIKE '%stretch%'
@@ -1164,36 +1168,18 @@ export async function swapWodBlock(planBlockId, newWodId) {
   const wod = await database.getFirstAsync('SELECT * FROM wods WHERE id = ?', [newWodId]);
   if (!wod) return false;
 
-  // Delete existing exercises in this block
-  await database.runAsync('DELETE FROM plan_exercises WHERE plan_block_id = ?', [planBlockId]);
-
-  // Parse movements and insert exercises — allow intentional duplicates (e.g. Murph's 2 mile runs)
+  const profile = JSON.parse(await AsyncStorage.getItem('userProfile') || '{}');
+  const { buildWodExercises } = require('../core/aiPlanGenerator');
   const movements = JSON.parse(wod.movements || '[]');
-  let sortOrder = 0;
-  for (let i = 0; i < movements.length; i++) {
-    const movement = movements[i];
-    // Detect distance movements: "1 mile Run", "400m Run", etc.
-    const distMatch = movement.match(/^(\d+(?:\.\d+)?)\s*(mile|km|m\b|meter|yard)s?\s*(run|row|swim)?/i);
-    let reps, name;
-    if (distMatch) {
-      // Normalize to standard abbreviations so convertDistanceText handles unit switching
-      const unit = /mile/i.test(distMatch[2]) ? 'mi' : /km/i.test(distMatch[2]) ? 'km' : distMatch[2].toLowerCase();
-      reps = `${distMatch[1]} ${unit}`;
-      name = distMatch[3] ? `${distMatch[3]} (${reps})` : movement;
-    } else {
-      const repMatch = movement.match(/^(\d+)\s+(.+)$/);
-      reps = repMatch ? repMatch[1] : '10';
-      name = repMatch ? repMatch[2].replace(/\s*\([^)]+\)/, '').trim() : movement;
-    }
-
-    const exerciseId = mapWodMovementToId(name);
-    await database.runAsync(
-      `INSERT INTO plan_exercises (plan_block_id, exercise_id, sort_order, sets, reps, weight, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [planBlockId, exerciseId, sortOrder, `1x${reps}`, reps, wod.rx_weight || 'BW',
-       sortOrder === 0 ? `${wod.name} — ${wod.type}${wod.time_cap ? ` (${wod.time_cap})` : ''}: ${wod.description || ''}` : null]
-    );
-    sortOrder++;
+  if (!movements.length) return false;
+  const items=buildWodExercises({...wod, movements, rxWeight:wod.rx_weight},profile.equipmentDetails,profile.workingWeights,profile.experience);
+  const {buildExerciseMenu}=require('../core/menuBuilder');
+  const {detectArchetype}=require('../core/archetypes');
+  const allowed=new Set(buildExerciseMenu(profile,detectArchetype(profile)).map(e=>e.id));
+  if (!items.length || items.some(e=>!allowed.has(e.id))) return false;
+  await database.runAsync('DELETE FROM plan_exercises WHERE plan_block_id = ?', [planBlockId]);
+  for (const [i,item] of items.entries()) {
+    await savePlanExercise({planBlockId,exerciseId:item.id,sortOrder:i,sets:item.sets,reps:item.reps,weight:item.weight,notes:item.notes,rest:null});
   }
 
   // Update block name, type, and time cap to match new WOD
@@ -1206,28 +1192,6 @@ export async function swapWodBlock(planBlockId, newWodId) {
 
   console.log(`[WOD Swap] Block ${planBlockId} → ${wod.name} (${movements.length} movements)`);
   return true;
-}
-
-function mapWodMovementToId(name) {
-  const n = name.toLowerCase().replace(/[-_]/g, ' ');
-  if (n.includes('pull up') || n.includes('pullup')) return 'pull_ups';
-  if (n.includes('push up') || n.includes('pushup')) return 'push_ups';
-  if (n.includes('sit up') || n.includes('situp')) return 'sit_ups';
-  if (n.includes('air squat') || n.includes('squat')) return 'air_squats';
-  if (n.includes('burpee')) return 'burpees';
-  if (n.includes('sit up') || n.includes('situp')) return 'sit_ups';
-  if (n.includes('kb swing') || n.includes('kettlebell')) return 'kb_swings';
-  if (n.includes('goblet')) return 'db_goblet_squat';
-  if (n.includes('mountain')) return 'mountain_climbers';
-  if (n.includes('step')) return 'step_ups';
-  if (n.includes('lunge')) return 'db_walking_lunges';
-  if (n.includes('deadlift')) return 'deadlift';
-  if (n.includes('thruster')) return 'barbell_thrusters';
-  if (n.includes('clean')) return 'power_clean';
-  if (n.includes('press')) return 'push_ups';
-  if (n.includes('row')) return 'easy_run';
-  if (n.includes('run')) return 'easy_run';
-  return 'burpees';
 }
 
 export async function saveAmrapRounds(planBlockId, rounds, elapsed = null) {
@@ -2229,12 +2193,10 @@ export async function swapWorkoutDays(date1, date2) {
     [day1.title, day1.focus, day1.phase, day1.color, day1.emoji, day1.is_rest_day, day2.id]
   );
 
-  // Swap blocks by reassigning plan_day_id
-  // Use a temp id to avoid unique constraint issues
-  const TEMP_ID = -999;
-  await database.runAsync('UPDATE plan_blocks SET plan_day_id = ? WHERE plan_day_id = ?', [TEMP_ID, day1.id]);
-  await database.runAsync('UPDATE plan_blocks SET plan_day_id = ? WHERE plan_day_id = ?', [day1.id, day2.id]);
-  await database.runAsync('UPDATE plan_blocks SET plan_day_id = ? WHERE plan_day_id = ?', [day2.id, TEMP_ID]);
+  await database.runAsync(
+    'UPDATE plan_blocks SET plan_day_id = CASE WHEN plan_day_id = ? THEN ? ELSE ? END WHERE plan_day_id IN (?, ?)',
+    [day1.id,day2.id,day1.id,day1.id,day2.id]
+  );
 
   return true;
 }
@@ -2254,7 +2216,7 @@ export async function saveCoachMessage(sessionId, role, content, actions) {
 export async function getCoachMessages(sessionId, limit = 20) {
   const database = await getDatabase();
   return database.getAllAsync(
-    'SELECT * FROM coach_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?',
+    'SELECT * FROM (SELECT * FROM coach_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id',
     [sessionId, limit]
   );
 }
@@ -2420,6 +2382,7 @@ export async function getMaxWeightForEquipment(equipmentType) {
 
 export async function deleteAllPlanData() {
   const database = await getDatabase();
+  await database.runAsync('DELETE FROM plan_activation');
   await database.runAsync('DELETE FROM plan_exercises');
   await database.runAsync('DELETE FROM plan_blocks');
   await database.runAsync('DELETE FROM plan_days');
@@ -2439,7 +2402,7 @@ export async function deletePlan(planId) {
     );
 
     for (const day of completedDays) {
-      const workout = await getWorkoutForDate(day.date);
+      const workout = await getWorkoutForDate(day.date, planId);
       await database.runAsync(
         `INSERT INTO workout_history (date, plan_day_id, title, phase, exercises_completed, exercises_total, snapshot)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,

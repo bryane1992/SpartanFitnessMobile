@@ -60,7 +60,7 @@ Deno.serve(async (req) => {
       const { data: profile } = await supabase
         .from('user_profiles')
         .select('subscription_tier')
-        .eq('id', user.id)
+        .eq('user_id', user.id)
         .single()
 
       const tier = profile?.subscription_tier || 'free'
