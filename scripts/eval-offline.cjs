@@ -139,7 +139,8 @@ async function run() {
   storage.set('userProfile',JSON.stringify(profile));
   const {coachChoices,commitChoice,undoChoice,validAction}=load('../src/core/coachHarness');
   const {scaleWodWeight}=load('../src/core/aiPlanGenerator');
-  const date=(await data.getPlanOverview(result.planId)).find(d=>!d.is_rest_day).date;
+  // Tomorrow can be conditioning or recovery depending on the local calendar.
+  const {date}=sql.prepare("SELECT d.date FROM plan_days d JOIN plan_blocks b ON d.id=b.plan_day_id WHERE d.plan_id=? AND b.name='MAIN LIFTS' ORDER BY d.date LIMIT 1").get(result.planId);
   const workout=await data.getWorkoutForDate(date,result.planId);
   const row=workout.blocks.find(b=>b.name==='MAIN LIFTS').exercises[0];
   const ctx={workout,today:date,alternatives:{[row.id]:[{id:'push_ups',name:'Push-ups'},{id:'db_bench_press',name:'DB Bench Press'}]},weightCaps:{[row.exercise_id]:155}};
