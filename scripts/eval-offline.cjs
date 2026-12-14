@@ -30,6 +30,7 @@ function load(file) {
   if (mocks[file]) return mocks[file];
   if (file==='zustand') return require(file);
   const filename = require.resolve(file);
+  if (filename.endsWith('.jpg')) return filename;
   if (cache.has(filename)) return cache.get(filename);
   if (filename.endsWith('supabase.js')) return {getAuthToken:async ()=>'fixture'};
   if (filename.endsWith('exerciseApi.js')) return {};
@@ -58,7 +59,40 @@ async function run() {
   await data.initDatabase();
   const {generateAIPlan}=load('../src/core/aiPlanGenerator');
   const {TEST_PROFILES}=load('../src/core/testProfiles');
+  const {offlineGuides,demoPages}=load('../src/data/offlineGuides');
+  const library=load('../src/data/exerciseSeed').seedExercises();
+  const missing=library.filter(e=>!offlineGuides[e.id]);
+  for (const [id,guide] of Object.entries(offlineGuides)) {
+    assert(library.some(e=>e.id===id),id);
+    assert(guide.source && guide.instructions.length && guide.instructions.every(x=>x.trim()),id);
+    assert.equal(guide.photos.length,2);
+    const photos=guide.photos.map(p=>fs.readFileSync(p));
+    assert(!photos[0].equals(photos[1]),id);
+    for (const photo of photos) {
+      assert(photo.length>1500 && photo.readUInt16BE(0)===0xffd8 && photo.readUInt16BE(photo.length-2)===0xffd9,id);
+    }
+  }
+  assert(Object.keys(offlineGuides).length>=103);
+  for(const [id,url] of Object.entries(demoPages)){
+    assert(library.some(e=>e.id===id),id);
+    assert.equal(new URL(url).origin,'https://www.crossfit.com');
+  }
+  log('PASS',Object.keys(demoPages).length,'demo page mappings');
+  log('PASS',library.length-missing.length,'offline photo pairs and instructions of',library.length);
+  if(process.argv.includes('--media-report')) fs.writeFileSync(path.join(__dirname,'../docs/EXERCISE_MEDIA.md'),
+    ['# Exercise media audit','','Run node scripts/eval-offline.cjs --media-report to refresh.','',
+     (library.length-missing.length)+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
+     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. No exercise has a verified offline video. Remote GIFs depend on provider availability.','',
+     '## Missing offline guides ('+missing.length+')','',...missing.map(e=>'- '+e.name+' ('+e.id+')'+(demoPages[e.id]?' · [Demo]('+demoPages[e.id]+')':'')),''].join('\n'));
   const base=TEST_PROFILES.spartan_intermediate.profile;
+  const {buildExerciseMenu}=load('../src/core/menuBuilder');
+  const {detectArchetype}=load('../src/core/archetypes');
+  const bare={...base,equipment:[]};
+  const menu=buildExerciseMenu(bare,detectArchetype(bare));
+  for(const id of ['wall_balls','ball_slams','pull_ups','box_jumps','farmer_walk','sandbag_carry','plate_pinch','bucket_carry']){
+    assert(!menu.some(ex=>ex.id===id),id);
+  }
+  log('PASS unavailable gear excluded');
   const profile={...base,equipment:[...base.equipment,'wall_ball','medicine_ball'],planWeeks:0};
   for(let i=0;i<30;i++) await data.saveCoachMessage('test','user',String(i));
   assert.deepEqual((await data.getCoachMessages('test')).map(m=>m.content),Array.from({length:20},(_,i)=>String(i+10)));
@@ -66,11 +100,16 @@ async function run() {
   let result;
   for(const [name,item] of Object.entries(TEST_PROFILES)) {
     if(!item.profile) continue;
-    const p={...item.profile,hasRaceDate:false,planWeeks:4};
+    const weeks=item.profile._shortPlanWeeks || [4,8,12,16][Object.keys(TEST_PROFILES).indexOf(name)%4];
+    const race=!!item.profile.hasRaceDate || weeks===6;
+    const event=new Date();
+    event.setDate(event.getDate()+1+7*weeks);
+    const eventDate=new Date(event.getTime()-event.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    const p={...item.profile,hasRaceDate:race,eventDate,planWeeks:weeks};
     result=await generateAIPlan(p,null,null,result?.planId);
-    assert.equal((await data.getPlanOverview(result.planId)).length,28);
+    assert.equal((await data.getPlanOverview(result.planId)).length,7*weeks);
     assert.equal(sql.prepare("SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id='invalid_id'").get().n,0);
-    log('PASS',name);
+    log('PASS',name,weeks,race?'race':'fixed');
   }
   result=await generateAIPlan(profile,null,null,result.planId);
   const count=id=>sql.prepare('SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id=?').get(id).n;
@@ -84,6 +123,33 @@ async function run() {
   const row=workout.blocks.find(b=>b.name==='MAIN LIFTS').exercises[0];
   const ctx={workout,today:date,alternatives:{[row.id]:[{id:'push_ups',name:'Push-ups'},{id:'db_bench_press',name:'DB Bench Press'}]},weightCaps:{[row.exercise_id]:155}};
   const swap={type:'swap',planExerciseId:row.id,newExerciseId:'push_ups'};
+  const {sendCoachMessage}=load('../src/data/coachApi');
+  const planFetch=global.fetch;
+  let raw,body;
+  global.fetch=async (url,opts)=>{
+    assert.match(url,/claude-proxy$/);
+    body=JSON.parse(opts.body);
+    return {ok:true,json:async()=>({content:[{text:raw}]})};
+  };
+  const history=Array.from({length:11},(_,i)=>({role:i%2?'assistant':'user',content:'swap exercise '+i}));
+  const ask=()=>sendCoachMessage(null,history,{...ctx,profile},'elite');
+  raw=JSON.stringify({message:'Choose a swap',options:[{recommended:true,action:swap}]});
+  const answer=await ask();
+  assert.equal(body.task,'coach');
+  assert.equal(body.messages.length,8);
+  assert(body.messages.some(m=>m.content.includes('SELECTED WORKOUT '+date)));
+  assert.equal(body.messages.at(-1).content,'swap exercise 10');
+  assert.equal(coachChoices(answer,ctx,'swap exercise')[0].actions[0].newExerciseId,'push_ups');
+  for (raw of ['{"message":"Truncated","actions":[', '{"message":5,"actions":[]}', '']) {
+    const response=await ask();
+    assert.deepEqual(response.actions,[]);
+    assert(!response.message.includes('{'));
+    assert.equal(coachChoices(response,ctx,'change workout').at(-2).label,'Let Charlie decide');
+  }
+  const wodCtx={...ctx,workout:{blocks:[{id:1,is_amrap:1,name:'WOD: FRAN'}]},availableWods:[{name:'FRAN',id:'fran'},{name:'CINDY',id:'cindy'},{name:'HELEN',id:'helen'}]};
+  assert.deepEqual(coachChoices({},wodCtx,'change workout').slice(0,2).map(o=>o.actions[0].newWodId),['cindy','helen']);
+  global.fetch=planFetch;
+  log('PASS coach prompt, history window, truncated output and workout options');
   const opts=coachChoices({actions:[swap]},ctx,'Swap this exercise');
   assert.equal(opts.length,4);
   assert.equal(opts.at(-2).label,'Let Charlie decide');
@@ -95,14 +161,24 @@ async function run() {
   assert(!validAction({type:'clearStrengthOnDate',date:'1900-01-01'},ctx));
   assert(!coachChoices({actions:[{type:'clearInjuries'}]},ctx,'Shoulder pain').length);
   const receipt=await commitChoice(opts[0].actions,ctx,'fixture');
+  assert.equal(sql.prepare('SELECT weight FROM plan_exercises WHERE id=?').get(row.id).weight,'BW');
   await assert.rejects(commitChoice([swap],ctx,'fixture'),/Stale/);
   await undoChoice(receipt,'fixture');
   assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   const note={type:'addNote',planExerciseId:row.id,note:'test'};
+  await assert.rejects(commitChoice([note,note],{...ctx,workout:{...workout,is_completed:1}},'fixture'));
   await assert.rejects(commitChoice([note,{type:'swapDay',date1:date,date2:'2099-02-03'}],
     {...ctx,fullPlanContext:[{date},{date:'2099-02-03'}]},'fixture'));
   assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   assert.equal((await data.getCoachMessages('fixture')).length,2);
+  sql.exec("CREATE TRIGGER fail_second BEFORE UPDATE ON plan_exercises WHEN NEW.notes='rollback' BEGIN SELECT RAISE(ABORT,'rollback'); END");
+  await assert.rejects(commitChoice([note,{...note,note:'rollback'}],ctx,'fixture'),/rollback/);
+  assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
+  const next=(await data.getPlanOverview(result.planId)).find(d=>d.date>date && !d.is_rest_day);
+  const calendar={...ctx,fullPlanContext:[{date},next]};
+  const moved=await commitChoice([{type:'swapDay',date1:date,date2:next.date}],calendar,'fixture');
+  await undoChoice(moved,'fixture');
+  assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   log('PASS coach buttons, IDs, limits, injury routing, stale edits, receipt, undo and batch rollback');
   for(const level of ['beginner','intermediate','advanced','elite']) {
     assert(parseFloat(scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:103}}, {},level))<=103);

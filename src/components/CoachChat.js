@@ -220,11 +220,17 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         mentionedWod,
       };
 
-      const response = await sendCoachMessage(null, newMessages.slice(-8).map(({role,content})=>({role,content})), context, tier);
+      let response;
+      try {
+        response = await sendCoachMessage(null, newMessages.slice(-8).map(({role,content})=>({role,content})), context, tier);
+      } catch (error) {
+        if (!/swap|change|different|replace|switch/i.test(text) || /401|403|429|authenticated/.test(error.message)) throw error;
+        response={message:'Charlie is offline. Try again in a moment.',local:true};
+      }
       if (!mountedRef.current) return;
       const options=coachChoices(response,context,text);
       const invalid = response.actions?.length || response.options?.length || /i.ve (added|changed|swapped|adjusted)|done mate/i.test(response.message);
-      const content = options.length ? 'Choose a change for '+(workout?.date || todayStr)+'. Nothing has been saved yet.'
+      const content = options.length ? (response.local ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || todayStr)+'. Nothing has been saved yet.'
         : invalid ? 'I couldn’t verify that change. Which exercise and day should I update?' : response.message;
       const compact = {workout, today:todayStr, alternatives, allowedIds:context.allowedIds, weightCaps:caps,
         availableWods:availableWods.map(({id,name})=>({id,name})), injuries: injuries.map(({id})=>({id})),

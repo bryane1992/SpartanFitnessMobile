@@ -61,6 +61,7 @@ export function describe(a,ctx) {
 }
 
 export function coachChoices(response,ctx,request) {
+  if (ctx.workout?.is_completed || ctx.workout?.date < ctx.today) return [];
   const options=[];
   const injury=/hurt|pain|sore|injur|strain|ache|tweak|swollen/i.test(request);
   function add(actions, recommended=false) {
@@ -91,6 +92,14 @@ export function coachChoices(response,ctx,request) {
       if(target) for(const alt of ctx.alternatives[target.id]) add([{type:'swap',planExerciseId:target.id,newExerciseId:alt.id}]);
     }
   }
+  if (!injury && wantsSwap && !options.length && /workout|training day/i.test(request)) {
+    for (const day of ctx.fullPlanContext || []) {
+      if (!day.is_rest_day && day.date>ctx.workout?.date) {
+        add([{type:'swapDay',date1:ctx.workout.date,date2:day.date}]);
+        if (options.length===3) break;
+      }
+    }
+  }
   if (!options.length) return [];
   const best=options.find(o=>o.recommended)||options[0];
   best.recommended=true;
@@ -103,7 +112,14 @@ async function apply(a,ctx,db) {
   const sets=String(a.sets||2);
   const args=[a.exerciseId,sets.includes('x')?sets:sets+'x'+(a.reps||15),String(a.reps||15),a.weight||'BW',a.note||null];
   switch(a.type) {
-    case 'swap': return data.swapExercise(id,a.newExerciseId,row.exercise_id);
+    case 'swap': {
+      const replacement=await data.swapExercise(id,a.newExerciseId,row.exercise_id);
+      if (!replacement) return false;
+      // A load for a barbell exercise cannot safely transfer to dumbbells or bodyweight.
+      const weight=['bodyweight','plyometric','cardio'].includes(replacement.category) ? 'BW' : 'Choose load';
+      await db.runAsync('UPDATE plan_exercises SET weight=?, notes=NULL WHERE id=?',[weight,id]);
+      return true;
+    }
     case 'adjustWeight': return data.adjustFutureWeights(row.exercise_id,Number(a.newWeight)/parseFloat(row.weight),ctx.workout.date,ctx.workout.plan_id,ctx.weightCaps?.[row.exercise_id]);
     case 'adjustReps': return db.runAsync('UPDATE plan_exercises SET sets=?, reps=? WHERE id=?',[a.newSets+'x'+a.newReps,String(a.newReps),id]);
     case 'addNote': return db.runAsync('UPDATE plan_exercises SET notes=? WHERE id=?',[a.note,id]);
@@ -159,6 +175,10 @@ export async function commitChoice(actions,ctx,sessionId) {
     const ids=new Set(buildExerciseMenu(profile,detectArchetype(profile)).map(e=>e.id));
     for (const a of actions) {
       if ((a.newExerciseId && !ids.has(a.newExerciseId)) || (a.exerciseId && !ids.has(a.exerciseId))) throw new Error('Equipment changed');
+    }
+    for (const date of new Set(actions.flatMap(a=>[a.date,a.date1,a.date2]).filter(Boolean))) {
+      const targets=await db.getAllAsync('SELECT plan_id,is_completed FROM plan_days WHERE date=?',[date]);
+      if (targets.length!==1 || targets[0].plan_id!==fresh.plan_id || targets[0].is_completed) throw new Error('Stale target');
     }
     const before=await snapshot(db);
     for(const action of actions) {

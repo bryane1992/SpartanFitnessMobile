@@ -1,4 +1,4 @@
-import { offlineGuides } from '../data/offlineGuides';
+import { offlineGuides, demoPages } from '../data/offlineGuides';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -9,7 +9,7 @@ import {
   ScrollView,
   Image,
   ActivityIndicator,
-  Dimensions,
+  Dimensions, Linking, Alert,
 } from 'react-native';
 import { getExerciseFullById, getDatabase } from '../data/database';
 import Constants from 'expo-constants';
@@ -214,6 +214,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
   if (!visible) return null;
 
   const guide = offlineGuides[exercise?.id];
+  const demo = demoPages[exercise?.id];
   const instructions = guide?.instructions || list(exercise?.instructions);
   const targetMuscles = list(exercise?.target_muscles);
   const secondaryMuscles = list(exercise?.secondary_muscles);
@@ -262,7 +263,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
                 <Text style={styles.placeholderText}>{String(exercise.name).toUpperCase()}</Text>
                 <Text style={styles.placeholderSub}>{exercise.category || ''}</Text>
                 {!exercise.gif_url ? (
-                  <Text style={styles.placeholderHint}>No demo image available for this exercise</Text>
+                  <Text style={styles.placeholderHint}>{demo ? 'Video demonstration below' : 'No demo image available for this exercise'}</Text>
                 ) : null}
               </View>
             ) : (
@@ -273,6 +274,12 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
             {exercise ? (
               <>
+                {demo ? (
+                  <TouchableOpacity accessibilityRole="link" style={{padding:16,backgroundColor:'#242425'}}
+                    onPress={()=>Linking.openURL(demo).catch(()=>Alert.alert('Could not open video','Check your connection and try again.'))}>
+                    <Text style={{color:'white',fontWeight:'700',textAlign:'center'}}>▶  Watch demo on CrossFit.com  ↗</Text>
+                  </TouchableOpacity>
+                ) : null}
                 {/* Metadata Chips */}
                 <View style={styles.chipsRow}>
                   <View style={[styles.chip, styles.chipAccent]}>

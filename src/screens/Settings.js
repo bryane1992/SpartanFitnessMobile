@@ -45,7 +45,8 @@ const EQUIP_ICONS = {
   dumbbells: 'DB', barbell: 'BB', squat_rack: 'RK', bench: 'BN',
   pull_up_bar: 'PU', kettlebell: 'KB', cables: 'CB', machines: 'MC',
   bands: 'BD', cardio_machines: 'CM', outdoor: 'OD', rings: 'RG', jump_rope: 'JR',
-  wall_ball: 'WB', tire: 'TR', sled: 'SL',
+  box: 'BX', battle_ropes: 'BR', sandbag: 'SB', bucket: 'BK', rope: 'CR', ab_wheel: 'AW', dip_bars: 'DP', monkey_bars: 'MB',
+  medicine_ball: 'MB', wall_ball: 'WB', tire: 'TR', sled: 'SL',
 };
 
 const EQUIPMENT_LIST = [
@@ -66,6 +67,14 @@ const EQUIPMENT_LIST = [
   { id: 'wall_ball', label: 'Wall Ball' },
   { id: 'tire', label: 'Tire' },
   { id: 'sled', label: 'Sled' },
+  { id: 'box', label: 'Plyo Box', desc: '', icon: '' },
+  { id: 'battle_ropes', label: 'Battle Ropes', desc: '', icon: '' },
+  { id: 'sandbag', label: 'Sandbag', desc: '', icon: '' },
+  { id: 'bucket', label: 'Weighted Bucket', desc: '', icon: '' },
+  { id: 'rope', label: 'Climbing Rope', desc: '', icon: '' },
+  { id: 'ab_wheel', label: 'Ab Wheel', desc: '', icon: '' },
+  { id: 'dip_bars', label: 'Dip Bars', desc: '', icon: '' },
+  { id: 'monkey_bars', label: 'Monkey Bars', desc: '', icon: '' },
 ];
 
 export default function Settings({ navigation }) {

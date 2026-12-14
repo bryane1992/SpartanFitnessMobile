@@ -49,6 +49,14 @@ const EQUIPMENT = [
   { id: 'wall_ball', label: 'Wall Ball', icon: '', desc: 'Medicine ball for wall ball shots' },
   { id: 'tire', label: 'Tire', icon: '', desc: 'For tire flips' },
   { id: 'sled', label: 'Sled', icon: '', desc: 'Push/pull sled' },
+  { id: 'box', label: 'Plyo Box', desc: '', icon: '' },
+  { id: 'battle_ropes', label: 'Battle Ropes', desc: '', icon: '' },
+  { id: 'sandbag', label: 'Sandbag', desc: '', icon: '' },
+  { id: 'bucket', label: 'Weighted Bucket', desc: '', icon: '' },
+  { id: 'rope', label: 'Climbing Rope', desc: '', icon: '' },
+  { id: 'ab_wheel', label: 'Ab Wheel', desc: '', icon: '' },
+  { id: 'dip_bars', label: 'Dip Bars', desc: '', icon: '' },
+  { id: 'monkey_bars', label: 'Monkey Bars', desc: '', icon: '' },
 ];
 
 const EXPERIENCE = [

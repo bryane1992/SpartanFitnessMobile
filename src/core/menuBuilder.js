@@ -31,7 +31,7 @@ export function buildExerciseMenu(userProfile, archetype) {
   // Equipment mapping: user's onboarding selections → what exercise requires
   const equipMap = {
     dumbbells: ['dumbbell'], barbell: ['barbell'],
-    squat_rack: ['rack', 'barbell'], bench: ['bench'],
+    squat_rack: ['rack'], bench: ['bench'],
     pull_up_bar: ['pull_up_bar'], kettlebell: ['kettlebell'],
     cables: ['cable'], machines: ['machine'],
     bands: ['band'], outdoor: ['outdoor'],
@@ -39,6 +39,7 @@ export function buildExerciseMenu(userProfile, archetype) {
   const availableEquip = new Set();
   for (const eq of userEquip) {
     const mapped = equipMap[eq] || [eq];
+    availableEquip.add(eq);
     mapped.forEach(m => availableEquip.add(m));
   }
   // Bodyweight always available
@@ -46,10 +47,21 @@ export function buildExerciseMenu(userProfile, archetype) {
 
   console.log(`[MenuBuilder] Exercise source check: count=${exercises.length}, first has difficulty=${typeof exercises[0]?.difficulty}`);
 
+  // Some legacy seed rows omit gear or describe several possible implements.
+  const gearOptions = {
+    pull_ups:['pull_up_bar','rings'], chin_ups:['pull_up_bar','rings'],
+    hanging_knee_raise:['pull_up_bar','rings'], toes_to_bar:['pull_up_bar'],
+    dips:['dip_bars','rings'], bench_dips:['bench'], box_jumps:['box'], box_step_ups:['box'],
+    burpee_box_jumps:['box'], step_ups:['box','bench'], farmer_walk:['kettlebell','dumbbell'],
+    sandbag_carry:['sandbag'], bucket_carry:['bucket'], plate_pinch:['barbell'], plate_carry:['barbell'],
+    monkey_bars:['monkey_bars'], rowing_machine:['cardio_machines'], assault_bike:['cardio_machines'],
+  };
   const filtered = exercises.filter(ex => {
     try {
     // Equipment check
-    const required = ex.equipment_required || [];
+    const options = gearOptions[ex.id];
+    if (options && !options.some(eq=>availableEquip.has(eq))) return false;
+    const required = ['rowing_machine','assault_bike','monkey_bars'].includes(ex.id) ? [] : ex.equipment_required || [];
     if (required.length > 0 && !required.every(r => availableEquip.has(r))) return false;
 
     // Exclusion tags

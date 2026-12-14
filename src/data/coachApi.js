@@ -346,9 +346,9 @@ function buildContextInner(context) {
     if (todayEntry) {
       parts.push(`\nCURRENT PLAN POSITION: Week ${todayEntry.week_number} (${todayEntry.phase} phase). Use week_number from plan data — never calculate weeks from calendar dates.`);
     }
-    parts.push('\nFULL PLAN (use date field for swapWodOnDate/addExerciseOnDate actions):');
+    parts.push('\nPLAN WINDOW (use date field for swapWodOnDate/addExerciseOnDate actions):');
     for (const d of context.fullPlanContext.filter(d=>Math.abs(Date.parse(d.date)-Date.parse(context.workout?.date || today)) <= 28*86400000)) {
-      const status = d.is_rest_day ? 'REST' : d.is_completed ? 'DONE' : d.date === today ? 'TODAY' : 'UPCOMING';
+      const status = d.is_rest_day ? 'REST' : d.is_completed ? 'DONE' : d.date === today ? 'TODAY' : d.date < today ? 'PAST, INCOMPLETE' : 'UPCOMING';
       const summary = d.summary ? ` — ${sanitizeInput(d.summary, 120)}` : '';
       parts.push(`  W${d.week_number} ${d.date} [${status}] ${d.title || ''}${summary}`);
     }

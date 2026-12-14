@@ -991,7 +991,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const hybrid = userProfile.workoutStyles?.some(style => /hybrid|crossfit/.test(style)) || archetype.archetype === 'obstacle_racer';
       if (hybrid && !deload && bt.accessoryCount > 0 && !weeklyExerciseCount.specialty && !willHaveFinisher &&
           !isBeginnerProfile && !hasRunBlock && !/pull|back/i.test(dayConfig.type)) {
-        const pool = ['wall_balls','ball_slams','battle_ropes','tire_flip','sled_push']
+        const pool = ['wall_balls','ball_slams','battle_ropes','tire_flip','sled_push','sandbag_carry','bucket_carry']
           .filter(id => exerciseMenu.some(ex => ex.id === id) && !usedToday.has(id));
         if (pool.length) {
           accIds[Math.max(0, accIds.length - 1)] = pool[(week - 1 + Math.floor(offset / 12)) % pool.length];
