@@ -4,9 +4,22 @@ Run node scripts/eval-offline.cjs --media-report to refresh.
 
 103 of 189 seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
 
-27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. No exercise has a verified offline video. Remote GIFs depend on provider availability.
+27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 1 original offline GIF with a still frame and written instructions. Animation checks cover file structure. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
 
-## Missing offline guides (86)
+## Dumbbell hip thrust
+
+[Looping GIF](../assets/demos/db-hip-thrust.gif) · [MP4](db-hip-thrust.mp4). The red region indicates the main target. It does not measure muscle activation. The still frame shows the top position.
+
+Form references include the [ACE hip thrust overview](https://www.acefitness.org/continuing-education/certified/november-2019/7403/understanding-the-barbell-hip-thrust/), [StrengthLog technique guide](https://www.strengthlog.com/hip-thrust/) and [Verywell Fit muscle overview](https://www.verywellfit.com/how-to-do-a-hip-thrust-techniques-benefits-variations-5076783).
+
+To regenerate the sample from PowerShell on Windows, run Blender 3.4 in background mode with scripts/render-hip-thrust.py and frames 0 through 32, then run scripts/encode-hip-thrust.py with FFmpeg available.
+
+~~~powershell
+blender --background --factory-startup --python-exit-code 1 --python scripts/render-hip-thrust.py -- (0..32)
+python scripts/encode-hip-thrust.py
+~~~
+
+## Missing offline guides (85)
 
 - Push Jerk (push_jerk) · [Demo](https://www.crossfit.com/essentials/the-push-jerk)
 - DB Thrusters (db_thrusters) · [Demo](https://www.crossfit.com/essentials/the-dumbbell-thruster)
@@ -71,7 +84,6 @@ Run node scripts/eval-offline.cjs --media-report to refresh.
 - Bird Dog (bird_dog)
 - DB Romanian Deadlift (db_romanian_deadlift)
 - DB Single-Leg Deadlift (db_single_leg_deadlift)
-- DB Hip Thrust (db_hip_thrust)
 - DB Swing (db_swing)
 - DB Good Morning (db_good_morning)
 - DB Seal Row (db_seal_row)

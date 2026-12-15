@@ -34,7 +34,7 @@ function load(file) {
   if (mocks[file]) return mocks[file];
   if (file==='zustand') return require(file);
   const filename = require.resolve(file);
-  if (filename.endsWith('.jpg')) return filename;
+  if (/\.(jpg|gif)$/.test(filename)) return filename;
   if (cache.has(filename)) return cache.get(filename);
 
   if (filename.endsWith('exerciseApi.js')) return {};
@@ -81,7 +81,19 @@ async function run() {
   const {TEST_PROFILES}=load('../src/core/testProfiles');
   const {offlineGuides,demoPages}=load('../src/data/offlineGuides');
   const library=load('../src/data/exerciseSeed').seedExercises();
-  const missing=library.filter(e=>!offlineGuides[e.id]);
+  const {animatedGuides}=load('../src/data/animatedGuides');
+  assert(animatedGuides.db_hip_thrust);
+  for (const [id,demo] of Object.entries(animatedGuides)) {
+    assert(library.some(e=>e.id===id),id);
+    const gif=fs.readFileSync(demo.gif);
+    assert.equal(gif.toString('ascii',0,6),'GIF89a');
+    assert(gif.includes(Buffer.from('NETSCAPE2.0')));
+    assert(gif.toString('latin1').split('\x21\xf9\x04').length>20);
+    assert(fs.readFileSync(demo.still).readUInt16BE(0)===0xffd8);
+    assert(demo.instructions.length && demo.targets.length && demo.description);
+  }
+  log('PASS',Object.keys(animatedGuides).length,'bundled animation, still frame and muscle labels');
+  const missing=library.filter(e=>!offlineGuides[e.id] && !animatedGuides[e.id]);
   for (const [id,guide] of Object.entries(offlineGuides)) {
     assert(library.some(e=>e.id===id),id);
     assert(guide.source && guide.instructions.length && guide.instructions.every(x=>x.trim()),id);
@@ -98,11 +110,16 @@ async function run() {
     assert.equal(new URL(url).origin,'https://www.crossfit.com');
   }
   log('PASS',Object.keys(demoPages).length,'demo page mappings');
-  log('PASS',library.length-missing.length,'offline photo pairs and instructions of',library.length);
+  log('PASS',Object.keys(offlineGuides).length,'offline photo pairs and instructions of',library.length);
   if(process.argv.includes('--media-report')) fs.writeFileSync(path.join(__dirname,'../docs/EXERCISE_MEDIA.md'),
     ['# Exercise media audit','','Run node scripts/eval-offline.cjs --media-report to refresh.','',
-     (library.length-missing.length)+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
-     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. No exercise has a verified offline video. Remote GIFs depend on provider availability.','',
+     Object.keys(offlineGuides).length+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
+     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' original offline GIF with a still frame and written instructions. Animation checks cover file structure. Movement quality and device playback need human review. Remote GIFs depend on provider availability.','',
+     '## Dumbbell hip thrust','',
+     '[Looping GIF](../assets/demos/db-hip-thrust.gif) · [MP4](db-hip-thrust.mp4). The red region indicates the main target. It does not measure muscle activation. The still frame shows the top position.','',
+     'Form references include the [ACE hip thrust overview](https://www.acefitness.org/continuing-education/certified/november-2019/7403/understanding-the-barbell-hip-thrust/), [StrengthLog technique guide](https://www.strengthlog.com/hip-thrust/) and [Verywell Fit muscle overview](https://www.verywellfit.com/how-to-do-a-hip-thrust-techniques-benefits-variations-5076783).','',
+     'To regenerate the sample from PowerShell on Windows, run Blender 3.4 in background mode with scripts/render-hip-thrust.py and frames 0 through 32, then run scripts/encode-hip-thrust.py with FFmpeg available.','',
+     '~~~powershell','blender --background --factory-startup --python-exit-code 1 --python scripts/render-hip-thrust.py -- (0..32)','python scripts/encode-hip-thrust.py','~~~','',
      '## Missing offline guides ('+missing.length+')','',...missing.map(e=>'- '+e.name+' ('+e.id+')'+(demoPages[e.id]?' · [Demo]('+demoPages[e.id]+')':'')),''].join('\n'));
   const base=TEST_PROFILES.spartan_intermediate.profile;
   const {buildExerciseMenu}=load('../src/core/menuBuilder');

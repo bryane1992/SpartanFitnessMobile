@@ -1,4 +1,5 @@
 import { offlineGuides, demoPages } from '../data/offlineGuides';
+import { animatedGuides } from '../data/animatedGuides';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -8,12 +9,44 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
+  AccessibilityInfo,
   ActivityIndicator,
   Dimensions, Linking, Alert,
 } from 'react-native';
 import { getExerciseFullById, getDatabase } from '../data/database';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
+
+function AnimatedGuide({demo}) {
+  const [playing,setPlaying]=useState(false);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    AccessibilityInfo.isReduceMotionEnabled().then(reduced=>{
+      if (active) setPlaying(!reduced);
+    }).catch(()=>{});
+    const listener=AccessibilityInfo.addEventListener('reduceMotionChanged',reduced=>setPlaying(!reduced));
+    return ()=>{active=false; listener.remove();};
+  },[]);
+  const animated=playing && !failed;
+  return (
+    <View style={{backgroundColor:'#101722'}}>
+      <Image
+        source={animated ? demo.gif : demo.still}
+        accessibilityLabel={demo.description}
+        style={{width:'100%',aspectRatio:648/460}}
+        resizeMode="contain"
+        onError={()=>setFailed(true)}
+      />
+      {!failed && (
+        <TouchableOpacity accessibilityRole="button" onPress={()=>setPlaying(v=>!v)}
+          style={{paddingVertical:14,alignItems:'center'}}>
+          <Text style={{color:'white',fontWeight:'700'}}>{animated?'Pause at the top':'Play movement'}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
 
 function list(value) {
   if (Array.isArray(value)) return value;
@@ -114,7 +147,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
       let ex = await getExerciseFullById(exerciseId);
       if (!ex) return;
       publish(ex);
-      if (offlineGuides[ex.id]) return;
+      if (animatedGuides[ex.id] || offlineGuides[ex.id]) return;
 
       const exdbId = SEED_TO_EXDB_ID[ex.id] || ex.api_id || null;
       const apiKey = getRapidApiKey();
@@ -213,11 +246,12 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
   if (!visible) return null;
 
+  const animation = animatedGuides[exercise?.id];
   const guide = offlineGuides[exercise?.id];
   const demo = demoPages[exercise?.id];
-  const instructions = guide?.instructions || list(exercise?.instructions);
-  const targetMuscles = list(exercise?.target_muscles);
-  const secondaryMuscles = list(exercise?.secondary_muscles);
+  const instructions = animation?.instructions || guide?.instructions || list(exercise?.instructions);
+  const targetMuscles = animation?.targets || list(exercise?.target_muscles);
+  const secondaryMuscles = animation?.secondary || list(exercise?.secondary_muscles);
   const equipmentRequired = list(exercise?.equipment_required);
 
   return (
@@ -236,7 +270,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
           <ScrollView showsVerticalScrollIndicator={false}>
             {/* GIF Demo */}
-            {guide ? (
+            {animation ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
               <View style={{flexDirection:'row', backgroundColor:'#fff'}}>
                 {guide.photos.map((photo,index)=><Image key={index} source={photo}
                   accessibilityLabel={exercise.name+' position '+(index+1)}
