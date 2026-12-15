@@ -1,3 +1,4 @@
+import { getBenchmarks, standaloneWod } from './benchmarkPlan';
 import { conditioningMode, scheduleConditioning, mixedCircuit } from './conditioning';
 import { localDay, addDays, validateStart, weekSlots, weekday } from './planDates';
 // AI Plan Generator v5 — Constrained AI Selection + Feedback Loop
@@ -475,6 +476,10 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
   console.log(`[PlanV5] WOD pool: ${wodPool.length} WODs — ${wodPool.slice(0, 8).join(', ')}`);
 
   // Warmup pool — no jog if can't run
+  const benchmarks=isBeginnerProfile || !dayConfigs.some(d=>d.wod?.mixed) ? [] : getBenchmarks({
+    profile:sanitizedProfile,catalog:wodById,menu:wodMenu,allowed:allowedIds,runs:shouldHaveRuns,
+    build:buildWodExercises,minutes:sessionMinutes,
+  });
   const warmupPool = shouldHaveRuns ? WARMUP_IDS_WITH_JOG : WARMUP_IDS;
 
   const recentlyUsed = new Set();
@@ -567,7 +572,11 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const baseTitle = runLabel && primaryPatterns.length === 0
         ? (DAY_NAME_POOLS.run[(week * dayConfigs.length + tdi) % DAY_NAME_POOLS.run.length])
         : pool[(week * dayConfigs.length + tdi) % pool.length];
-      const sessionTitle=dayConfig.wod?.mixed
+      const standalone=dayConfig.wod?.mixed && dayConfig.wod.index===0 && !dayConfig.run &&
+        !deload && displayPhase!=='race_prep' && !isBeginnerProfile ? standaloneWod({
+          week,totalWeeks,offset,minutes:sessionMinutes,experience:userProfile.experience,allowed:allowedIds,benchmarks,
+        }) : null;
+      const sessionTitle=standalone ? standalone.title : dayConfig.wod?.mixed
         ? (isBeginnerProfile ? 'STRENGTH + CIRCUIT' : 'STRENGTH + WOD')
         : baseTitle;
       const title = deload
@@ -588,6 +597,11 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
 
       // Calculate time-scaled block parameters
       const bt = calculateBlockTimes(sessionMinutes, dayConfig, archetype?.archetype);
+
+      if (standalone) {
+        bt.warmup=5;
+        bt.warmupCount=3;
+      }
 
       // ── WARMUP — matched to day's movement patterns ──
       const hasJumpRope = (userProfile.equipment || []).includes('jump_rope');
@@ -628,7 +642,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           ...WARMUP_BY_FOCUS.lower.filter(id => !hingeFirst.includes(id)),
         ];
       }
-      let dayWarmupPool = WARMUP_BY_FOCUS[warmupFocus];
+      let dayWarmupPool = WARMUP_BY_FOCUS[standalone?'full':warmupFocus];
       if (!shouldHaveRuns) dayWarmupPool = dayWarmupPool.filter(id => id !== 'easy_jog' && id !== 'strides');
 
       const warmupBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'WARM-UP', type: 'MOVEMENT PREP', timeCap: `${bt.warmup} min`, isAmrap: false, hasGps: false });
@@ -636,6 +650,23 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       for (let i = 0; i < shuffledWarmup.length; i++) {
         const ex = exerciseById[shuffledWarmup[i]];
         if (ex) await savePlanExercise({ planBlockId: warmupBlockId, exerciseId: ex.id, sortOrder: i, sets: `1x${ex.default_reps || '10'}`, reps: ex.default_reps || '10', weight: ex.default_weight || 'BW', rest: null, notes: null });
+      }
+
+      if (standalone) {
+        if (standalone.minutes+bt.warmup+5>sessionMinutes) throw new Error('WOD over session budget');
+        const block=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:standalone.label,
+          type:standalone.type,timeCap:standalone.cap,isAmrap:true,hasGps:false});
+        for (const [i,move] of standalone.moves.entries()) {
+          await savePlanExercise({planBlockId:block,exerciseId:move.id,sortOrder:i,sets:move.reps,reps:move.reps,
+            weight:move.weight,rest:null,notes:i===0?standalone.guide:null});
+        }
+        const cool=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:'COOLDOWN',
+          type:'MOBILITY',timeCap:'5 min',isAmrap:false,hasGps:false});
+        for (const [i,id] of ['hip_flexor_stretch','thoracic_rotation','shoulder_stretch'].entries()) {
+          if (exerciseById[id]) await savePlanExercise({planBlockId:cool,exerciseId:id,sortOrder:i,
+            sets:'1x30s',reps:'30s',weight:'BW',rest:null,notes:null});
+        }
+        continue;
       }
 
       // ── COMPOUNDS — expand pool, filter out non-compound exercises ──
@@ -780,7 +811,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       const mixed = dayConfig.wod?.mixed;
       const reduced = deload || displayPhase==='race_prep';
       let savedWod=false;
-      // Rotate an eligible benchmark into the first mixed session every third week.
+      // Other eligible catalog workouts can still fill a short conditioning slot.
       const benchmarkWeek = !reduced && dayConfig.wod?.index===0 && (week+offset)%3===2;
       if (!isBeginnerProfile && dayConfig.wod && wodPool.length && bt.wod>0 && !hasRunBlock &&
           (!mixed || benchmarkWeek)) {
@@ -800,6 +831,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
 
         // Filter pool: tier + repeat cap + recency + no same WOD twice in one week + equipment + duration
         let eligibleWods = wodPool.filter(id => {
+          if (mixed && benchmarks.some(b=>b.id===id)) return false;
           if ((wodUsageCount[id] || 0) >= MAX_WOD_REPEATS) return false;
           if (weekWodIdsUsed.includes(id)) return false;
           if (wodRecentWindow.includes(id)) return false;
@@ -948,7 +980,9 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           const wodTimeCap = selectedWod.time_cap || selectedWod.timeCap;
           const wodScheme = selectedWod.scheme || null; // e.g. "10 rounds", "21-15-9"
           // AMRAP/EMOM: use time cap or default 10 min. FOR TIME: store scheme (e.g. "10 rounds") so UI can show target.
-          const effectiveTimeCap = wodTimeCap || (isAmrap || isEmom ? '10 min' : null) || (isForTime && wodScheme ? wodScheme : null);
+          const effectiveTimeCap = isForTime
+            ? (wodScheme?wodScheme+' · ':'')+bt.wod+' min cap'
+            : wodTimeCap || (isAmrap || isEmom ? '10 min' : null);
           // All timed WODs (AMRAP, EMOM, FOR TIME) get is_amrap:1 so the timer shows
           const isTimedBlock = isAmrap || isEmom || isForTime;
           const wodBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'WOD · '+selectedWod.name, type: wodBlockType, timeCap: effectiveTimeCap, isAmrap: isTimedBlock ? 1 : 0, hasGps: false });
@@ -1204,7 +1238,7 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
       for (let w=1;w<=totalWeeks;w++) {
         const workouts=savedDays.filter(day=>day.week_number===offset+w && day.blocks.some(block=>
           block.is_amrap && /AMRAP|EMOM|FOR.?TIME/i.test(block.type) &&
-          new Set(block.exercises.map(e=>e.exercise_id)).size>=2));
+          (new Set(block.exercises.map(e=>e.exercise_id)).size>=2 || (/^(BENCHMARK|RETEST) · KAREN/.test(block.name) && block.exercises[0]?.exercise_id==='wall_balls' && block.exercises[0].reps==='150'))));
         if(workouts.length<expected) throw new Error('Missing mixed conditioning in week '+w);
       }
     }

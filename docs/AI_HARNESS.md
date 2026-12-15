@@ -104,3 +104,13 @@ The pre-push hook is installed in the original checkout. Other checkouts can cop
 - Verify billing and restore purchases. Live proxy v9 has beta limits disabled. The repository function differs. Verify entitlements server-side and enforce usage independently of client flags and client-writable tables before deployment.
 - Review privacy, telemetry, test-account overrides and bundled media credentials. Test sign-out and account switching with separate local histories.
 - Test upgrades with existing data, GPS, interruption recovery, background audio, permissions, accessibility, account deletion, and an offline workout. Verify image and video playback on device and review incomplete guides.
+
+## Conditioning and benchmarks
+
+The on-device SQLite catalog is populated from sugarWodData. The prompt menu is a separate, smaller list in wodSeed. A benchmark needs an eligible ID in both, the expected rep pattern, compatible gear, movement access and enough time. The model can suggest IDs for short conditioning blocks. Benchmark selection and retests run locally even if its suggestions are empty.
+
+In a 12-week intermediate or higher mixed plan, the first eligible conditioning slot can be dedicated to [Cindy](https://www.crossfit.com/cindy), [Helen](https://www.crossfit.com/helen), [Annie](https://www.crossfit.com/annie) or [Karen](https://www.crossfit.com/benchmark/karen), in that priority order. The first two compatible choices occupy weeks 2 and 5 and repeat in weeks 9 and 11. Helen and Karen are marked scaled. Karen requires advanced or elite experience. No extra benchmark is forced if the roster is too short. Deloads, taper, beginner protections and run days take precedence.
+
+Weeks 3, 7 and 10 can have a standalone endurance EMOM. A station takes one minute and every cycle ends with a recovery minute. The app subtracts ten minutes for preparation and cooldown, limits conditioning to 30, 45 or 60 minutes for intermediate, advanced or elite profiles and rounds down to whole cycles. These limits are programming defaults. The timer measures the conditioning portion. Transitions, setup and pauses can extend actual elapsed time.
+
+A repeat shows a previous logged score for the same plan, benchmark, movement order, prescribed loads, reps and time limit. Changed loads in the actual log, movement quality and target height still need athlete judgment. A capped for-time attempt does not count as a finish. Standalone library scores are separate from in-plan history. Existing scheduled sessions stay intact when the app updates.

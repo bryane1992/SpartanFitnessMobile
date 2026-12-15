@@ -2,6 +2,7 @@
 // Catches equipment mismatches, weight issues, structural problems
 // Auto-fixes what it can, flags what it can't
 
+import { wodMinutes } from './benchmarkPlan';
 import { seedExercises, getMovementPattern } from '../data/exerciseSeed';
 
 const allSeedExercises = seedExercises();
@@ -47,7 +48,7 @@ export function validatePlan(planDays, userProfile) {
       const isMainLift = /main|compound/i.test(blockName);
       const isAccessory = /accessor/i.test(blockName);
       const isArmBlaster = /arm/i.test(blockName) && !/warm/i.test(blockName);
-      const isWod = /wod|circuit|amrap|emom/i.test(blockName);
+      const isWod = !!block.is_amrap || /wod|circuit|amrap|emom/i.test(blockName);
 
       if (isWod) {
         const wodKey = exercises.map(e => e.exercise_id).sort().join(',') || block.name;
@@ -58,7 +59,7 @@ export function validatePlan(planDays, userProfile) {
 
         // ── Check: Fake WOD (single exercise, not a real WOD) ──
         const uniqueMovements = new Set(exercises.map(e => e.exercise_id));
-        if (uniqueMovements.size < 2) {
+        if (uniqueMovements.size < 2 && !(/^(BENCHMARK|RETEST) · KAREN/.test(block.name) && exercises[0]?.exercise_id==='wall_balls' && exercises[0].reps==='150')) {
           violations.push({ check: 'fake_wod', severity: 'auto_fixed',
             details: `WOD "${block.name}" on wk${day.week_number} has only ${uniqueMovements.size} movement(s)`,
             fix_applied: 'Single-exercise WOD flagged' });
@@ -75,10 +76,11 @@ export function validatePlan(planDays, userProfile) {
         weekWodNames[weekKey2].push(wodName);
 
         // ── Check: WOD duration fits time budget ──
-        const wodDuration = parseInt(block.time_cap) || 10;
-        if (wodDuration > 20) {
+        const wodDuration = wodMinutes(block.time_cap) || 10;
+        const otherMinutes=blocks.filter(b=>b!==block).reduce((sum,b)=>sum+wodMinutes(b.time_cap),0);
+        if (wodDuration+otherMinutes > (parseInt(userProfile.sessionDuration)||60)) {
           violations.push({ check: 'wod_duration', severity: 'warning',
-            details: `WOD "${block.name}" is ${wodDuration} min — too long for a day with other blocks` });
+            details: `WOD "${block.name}" is ${wodDuration} min plus other blocks exceeds session duration` });
         }
       }
 

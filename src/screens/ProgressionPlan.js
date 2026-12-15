@@ -240,11 +240,14 @@ export default function ProgressionPlan({ navigation }) {
 
               <View style={styles.dayCardCenter}>
                 <Text style={styles.dayTitle} numberOfLines={1}>
-                  {day.title}
+                  {day.wod_name && /^(BENCHMARK|RETEST) · /.test(day.wod_name) ? day.wod_name : day.title}
                 </Text>
                 {!day.is_rest_day ? (
                   <Text style={[styles.dayPhase,day.wod_type && {color:'#FF756B',fontWeight:'800'}]}>
-                    {day.wod_type ? 'WOD · '+day.wod_type : day.focus}
+                    {day.wod_type ? [
+                      day.wod_name && !/^(BENCHMARK|RETEST) · /.test(day.wod_name) && !day.wod_name.includes(day.wod_type) ? day.wod_name : null,
+                      day.wod_type,day.wod_cap,
+                    ].filter(Boolean).join(' · ') : day.focus}
                   </Text>
                 ) : null}
               </View>

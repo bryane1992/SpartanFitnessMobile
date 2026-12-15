@@ -38,7 +38,7 @@ const stations=[
   [['dead_bug',8],['sit_ups',6],['plank','20s'],['bird_dog',8],['russian_twists',8]],
 ];
 
-export function mixedCircuit({allowed, used, week, index, minutes, reduced, beginner}) {
+export function mixedCircuit({allowed, used, week, index, minutes, reduced, beginner, standalone=false}) {
   const rotation=week-1+index;
   const type=beginner ? 'CIRCUIT' : rotation%2 ? 'EMOM' : 'AMRAP';
   const chosen=[];
@@ -51,7 +51,7 @@ export function mixedCircuit({allowed, used, week, index, minutes, reduced, begi
     if (!pool.length) continue;
     const [id,reps,weight='BW']=pool[rotation%pool.length];
     chosen.push({id,weight,reps:String((reduced||beginner) && typeof reps==='number' ? Math.ceil(reps*0.6) : reps)});
-    if (chosen.length===3) break;
+    if (!standalone && chosen.length===3) break;
   }
   if (chosen.length<2) throw new Error('Not enough compatible movements for a mixed workout. Check equipment and exclusions.');
   const budget=Math.min(minutes, reduced || beginner ? 6 : 10);

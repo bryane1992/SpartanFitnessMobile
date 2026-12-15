@@ -58,7 +58,46 @@ global.fetch = async (url,options) => {
   const days = Array.from({length:count},(_,dayIndex)=>({dayIndex,compounds:['bench_press','back_squat','invalid_id','barbell_row'],accessories:[],arms:[],core:[]}));
   return {ok:true,json:async()=>({content:[{text:malformed?'bad JSON':JSON.stringify({days,wodPool:[]})}]})};
 };
+// Run the real timer callbacks with a simulated clock and lightweight hook state.
+function testTimer() {
+  const source=babel.transformFileSync(path.resolve(__dirname,'../src/components/WodTimer.js'),{
+    configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
+  }).code;
+  const native={StyleSheet:{create:x=>x},Vibration:{vibrate(){}},TouchableOpacity:'button',Text:'text',View:'view'};
+  let slots=[],index=0,clock=0,tick;
+  const react={
+    createElement:(type,props,...children)=>({type,props,children}),
+    useRef(value){const i=index++;return slots[i]??={current:value};},
+    useState(value){const i=index++;slots[i]??=value;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
+    useEffect(){}
+  };
+  const mod={};
+  new Function('require','exports','Date','setInterval','clearInterval',source)(
+    id=>id==='react'?react:native,mod,{now:()=>clock},f=>{tick=f;return 1;},()=>{tick=null;});
+  for(const [type,timeCap,targetRounds,seconds,rounds] of [['AMRAP','20 min',0,1200,8],['FOR TIME','3 rounds · 20 min cap',3,1200,2],['EMOM','45 min',0,2700,0]]) {
+    slots=[];clock=0;
+    const scores=[];
+    const press=label=>{
+      index=0;
+      const root=mod.default({type,timeCap,targetRounds,onComplete:r=>scores.push(r)});
+      function visit(node) {
+        if (node?.type==='button' && JSON.stringify(node.children).includes(label)) {
+          node.props.onPress();return true;
+        }
+        return node?.children?.some(visit);
+      }
+      assert(visit(root),label);
+    };
+    press('START');
+    for(let i=0;i<rounds;i++){clock+=10000;tick();press(type==='AMRAP'?'ROUND':'COMPLETE ROUND');}
+    clock=seconds*1000+6000;tick();
+    assert.deepEqual(scores,[{elapsed:seconds,rounds}]);
+    assert.equal(tick,null);
+  }
+  log('PASS timer captures live rounds, clamps delayed ticks and stops at AMRAP, EMOM and for-time limits');
+}
 async function run() {
+  testTimer();
   const {supabase}=load('../src/data/supabase');
   const endpoint='https://fixture.invalid/auth/v1/token';
   const normalFetch=global.fetch;
@@ -191,10 +230,18 @@ async function run() {
         const {blocks}=await data.getWorkoutForDate(day.date,plan.planId);
         const wod=blocks.find(b=>b.is_amrap && b.type===day.wod_type);
         assert(!blocks.some(b=>b.has_gps),'Stacked WOD and dedicated run');
-        assert(new Set(wod.exercises.map(e=>e.exercise_id)).size>=2);
+        const dedicated=/^(BENCHMARK|RETEST) · |^WOD · ENDURANCE/.test(wod.name);
+        assert(new Set(wod.exercises.map(e=>e.exercise_id)).size>=2 || /KAREN/.test(wod.name));
+        if (dedicated) {
+          assert.equal(day.wod_name,wod.name);
+          assert.equal(day.wod_cap,wod.time_cap);
+          assert.deepEqual(blocks.map(b=>b.name),['WARM-UP',wod.name,'COOLDOWN']);
+          const limits=blocks.map(b=>load('../src/core/benchmarkPlan').wodMinutes(b.time_cap));
+          assert(limits.every(v=>v>0) && limits.reduce((a,b)=>a+b,0)<=minutes);
+        }
         assert(wod.exercises.every(e=>e.reps && e.weight));
         if (['AMRAP','EMOM'].includes(wod.type)) {
-          assert(parseInt(wod.time_cap)>0 && parseInt(wod.time_cap)<=(minutes===30?8:10));
+          assert(parseInt(wod.time_cap)>0 && parseInt(wod.time_cap)<=(dedicated?minutes-10:minutes===30?8:10));
           if (wod.name.startsWith('WOD · '+wod.type)) assert(wod.exercises[0].notes);
         }
         formats.add(wod.type);
@@ -250,6 +297,51 @@ async function run() {
   await inspectMix(result,2,60);
   assert(sql.prepare("SELECT count(*) n FROM plan_blocks WHERE has_gps=1").get().n>0);
   assert(sql.prepare("SELECT count(*) n FROM plan_blocks WHERE name='MAIN LIFTS'").get().n>0);
+  {
+    const {standaloneWod,getBenchmarks}=load('../src/core/benchmarkPlan');
+    const overview=await data.getPlanOverview(result.planId);
+    const named=overview.filter(d=>/^(BENCHMARK|RETEST) · /.test(d.wod_name));
+    assert.deepEqual(named.map(d=>[d.week_number,d.wod_name]),[
+      [2,'BENCHMARK · CINDY'],[5,'BENCHMARK · HELEN · SCALED'],
+      [9,'RETEST · CINDY'],[11,'RETEST · HELEN · SCALED']]);
+    const days=await Promise.all(named.map(d=>data.getWorkoutForDate(d.date,result.planId)));
+    const [c,h,c2,h2]=days.map(day=>day.blocks.find(b=>b.is_amrap));
+    const prescription=b=>b.exercises.map(e=>[e.exercise_id,e.reps,e.weight]);
+    assert.deepEqual(prescription(c),[['pull_ups','5','BW'],['push_ups','10','BW'],['air_squats','15','BW']]);
+    assert.equal(c.time_cap,'20 min');
+    assert.deepEqual(prescription(c),prescription(c2));
+    assert.deepEqual(prescription(h),prescription(h2));
+    assert.equal(h.time_cap,'3 rounds · 20 min cap');
+    assert.deepEqual(h.exercises.map(e=>e.reps),['400m','21','12']);
+    await data.saveAmrapRounds(c.id,'8+3',1200);
+    assert.match(await data.previousBenchmark(days[2],c2),/8 rounds \+ 3 reps/);
+    await data.saveAmrapRounds(h.id,'2',1200);
+    assert.equal(await data.previousBenchmark(days[3],h2),null);
+    await data.saveAmrapRounds(h.id,'3',687);
+    assert.match(await data.previousBenchmark(days[3],h2),/11:27/);
+    h2.exercises[1].weight='different';
+    assert.equal(await data.previousBenchmark(days[3],h2),null);
+    sql.prepare('UPDATE plan_blocks SET amrap_rounds=NULL,wod_elapsed=NULL WHERE id IN (?,?)').run(c.id,h.id);
+    const allowed=new Set(library.map(e=>e.id));
+    const catalog=Object.fromEntries((await data.getWodsFromDb()).map(w=>[w.id,w]));
+    const options={profile:{...profile,experience:'advanced',equipment:['jump_rope','wall_ball']},catalog,
+      allowed,runs:false,menu:Object.values(catalog),minutes:45,build:load('../src/core/aiPlanGenerator').buildWodExercises};
+    const variants=getBenchmarks(options);
+    assert.deepEqual(variants.map(b=>b.id),['annie','karen']);
+    assert.equal(variants[0].moves[0].reps,'50-40-30-20-10');
+    assert.equal(variants[1].moves[0].reps,'150');
+    assert.deepEqual(getBenchmarks({...options,menu:[]}),[]);
+    assert.deepEqual(getBenchmarks({...options,profile:{...profile,experience:'beginner'}}),[]);
+    log('PASS Cindy and Helen repeat identical prescriptions, cap vs finish, prior score, Annie and Karen standards');
+    for (const [minutes,experience,expected] of [[30,'intermediate',20],[45,'intermediate',30],
+      [60,'advanced',45],[90,'elite',60],[120,'elite',60]]) {
+      const b=standaloneWod({minutes,experience,allowed,week:3,totalWeeks:12,offset:0,benchmarks:[]});
+      assert.equal(b.minutes,expected);
+      assert.equal(b.minutes%(b.moves.length+1),0);
+      assert(b.minutes+10<=minutes);
+    }
+    log('PASS standalone WOD session budgets at 30, 45, 60, 90 and 120 minutes including preparation and cooldown');
+  }
   log('PASS Spartan mix with two timed workouts weekly plus runs and strength');
   const count=id=>sql.prepare('SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id=?').get(id).n;
   for(const id of ['wall_balls','ball_slams']) assert(count(id)>0,id);
@@ -464,7 +556,10 @@ async function run() {
   const timed=sql.prepare('SELECT d.date FROM plan_days d JOIN plan_blocks b ON b.plan_day_id=d.id WHERE b.is_amrap=1 ORDER BY d.date LIMIT 1').get();
   assert(timed,'Expected a conditioning day');
   const conditioning=await data.getWorkoutForDate(timed.date,result.planId);
-  const timedContext={workout:conditioning,today:timed.date,availableWods:eligible};
+  const {catalogSlot}=load('../src/core/benchmarkPlan');
+  const fits=w=>catalogSlot(w,conditioning.blocks,conditioning.blocks.find(b=>b.is_amrap).id,profile.sessionDuration);
+  assert(!fits({type:'AMRAP',time_cap:'60 min'}));
+  const timedContext={workout:conditioning,today:timed.date,availableWods:eligible.filter(fits)};
   const proposals=coachChoices({},timedContext,'change this workout');
   assert(proposals.length>=4);
   const examples=[];
@@ -506,6 +601,8 @@ async function run() {
   assert.equal(new Set(rows.map(r=>r.date)).size,rows.length);
   assert.equal(result.phases.at(-1).endWeek,156);
   assert(!rows.some(r=>r.phase==='race_prep'));
+  assert.equal(rows.filter(d=>/^BENCHMARK · CINDY/.test(d.wod_name)).length,13);
+  assert.equal(rows.filter(d=>/^RETEST · HELEN/.test(d.wod_name)).length,13);
   log('PASS 156 weeks, unique dates, no artificial race taper');
   malformed=true;
   await assert.rejects(generateAIPlan(profile,null,null,original));
@@ -526,7 +623,9 @@ async function run() {
         format:day.wod_type || (day.is_rest_day?'Rest':work.some(b=>b.has_gps)?'Run':'Strength'),
         blocks:work.map(b=>({name:b.name,cap:b.time_cap,items:b.exercises.map(e=>[e.name,e.sets,e.weight].filter(Boolean).join(' · '))}))});
     }
-    const report={swapReport,sample,examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
+    const sessions=rows.slice(0,84).filter(d=>/^(BENCHMARK|RETEST|WOD · ENDURANCE)/.test(d.wod_name))
+      .map(d=>[d.week_number,d.wod_name,d.wod_cap]);
+    const report={sessions,swapReport,sample,examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
       guides:Object.keys(offlineGuides).length, videos:Object.keys(demoPages).length, count:library.length,
       weeks:result.totalWeeks,days:rows.length,eligible:eligible.length,
       loads:['beginner','intermediate','advanced','elite'].map(level=>[level,scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:155}}, {},level)])};

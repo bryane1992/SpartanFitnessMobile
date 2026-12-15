@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Vibration } from 'react-native';
 
-export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRoundsChange }) {
+export default function WodTimer({ type, timeCap, targetRounds, stations, onComplete, onRoundsChange }) {
   const [seconds, setSeconds] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [rounds, setRounds] = useState(0);
   const [currentMinute, setCurrentMinute] = useState(0);
   const [isFinished, setIsFinished] = useState(false);
+  const roundsRef=useRef(0);
   const timerRef = useRef(null);
   const startTime = useRef(null);
   const pausedAt = useRef(0);
@@ -23,6 +24,8 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
   const isEMOM = /EMOM/i.test(wodType);
   const isCountdown = isAMRAP || isEMOM;
   const isForTime = !isCountdown;
+  const capSeconds=Number(String(timeCap||'').match(/(\d+) min cap/i)?.[1]||0)*60;
+  const limit=isCountdown?totalSeconds:capSeconds;
   // FOR TIME with a rounds target (e.g. Ingrid: 10 rounds) shows round-by-round tracking
   const hasRoundTarget = isForTime && targetRounds > 0;
 
@@ -36,7 +39,7 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
     setIsFinished(false);
     timerRef.current = setInterval(() => {
       const elapsed = Math.floor((Date.now() - startTime.current) / 1000);
-      setSeconds(elapsed);
+      setSeconds(limit ? Math.min(limit,elapsed) : elapsed);
 
       // EMOM minute beep
       if (isEMOM) {
@@ -51,12 +54,12 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
       }
 
       // Time's up
-      if (isCountdown && elapsed >= totalSeconds) {
+      if (limit && elapsed >= limit) {
         clearInterval(timerRef.current);
         setIsRunning(false);
         setIsFinished(true);
         Vibration.vibrate([200, 100, 200, 100, 200]);
-        if (onComplete) onComplete({ elapsed, rounds });
+        if (onComplete) onComplete({elapsed:limit,rounds:roundsRef.current});
       }
     }, 1000);
   };
@@ -70,6 +73,7 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
   const reset = () => {
     clearInterval(timerRef.current);
     setSeconds(0);
+    roundsRef.current=0;
     setRounds(0);
     setCurrentMinute(0);
     setIsFinished(false);
@@ -86,10 +90,10 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
   };
 
   const logRound = () => {
-    const newRounds = rounds + 1;
+    const newRounds = ++roundsRef.current;
     setRounds(newRounds);
     Vibration.vibrate(100);
-    if (onRoundsChange) onRoundsChange(newRounds);
+    if (onRoundsChange && !(hasRoundTarget && newRounds>=targetRounds)) onRoundsChange(newRounds);
     // Auto-finish when all rounds complete for FOR TIME
     if (hasRoundTarget && newRounds >= targetRounds) {
       clearInterval(timerRef.current);
@@ -126,6 +130,10 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
       {/* EMOM minute indicator */}
       {isEMOM && isRunning ? (
         <Text style={styles.minuteLabel}>MINUTE {currentMinute + 1} of {Math.ceil(totalSeconds / 60)}</Text>
+      ) : null}
+
+      {isEMOM && stations?.length && !isFinished ? (
+        <Text style={styles.minuteLabel}>{stations[currentMinute%(stations.length+1)] || 'RECOVERY MINUTE'}</Text>
       ) : null}
 
       {/* Round counter — AMRAP and FOR TIME with round target */}
@@ -174,7 +182,7 @@ export default function WodTimer({ type, timeCap, targetRounds, onComplete, onRo
           // Finished
           <View style={styles.finishedRow}>
             <Text style={styles.finishedText}>
-              {isAMRAP ? `${rounds} rounds in ${Math.ceil(totalSeconds / 60)} min` : hasRoundTarget ? `${rounds} rounds in ${mins}:${String(secs).padStart(2, '0')}` : `Finished in ${mins}:${String(secs).padStart(2, '0')}`}
+              {isForTime && capSeconds>0 && seconds>=capSeconds ? 'Time cap reached' : isEMOM ? 'Intervals complete' : isAMRAP ? `${rounds} rounds in ${Math.ceil(totalSeconds / 60)} min` : hasRoundTarget ? `${rounds} rounds in ${mins}:${String(secs).padStart(2, '0')}` : `Finished in ${mins}:${String(secs).padStart(2, '0')}`}
             </Text>
             <TouchableOpacity style={styles.resetBtn} onPress={reset}>
               <Text style={styles.smallBtnText}>RESET</Text>

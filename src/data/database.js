@@ -793,6 +793,8 @@ export async function getPlanOverview(planId) {
   const database = await getDatabase();
   return database.getAllAsync(
     'SELECT d.id,d.date,d.day_of_week,d.week_number,d.phase,d.title,d.focus,d.emoji,d.is_rest_day,d.is_completed, '+
+    "(SELECT b.name FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_name, "+
+    "(SELECT b.time_cap FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_cap, "+
     "(SELECT b.type FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
     'FROM plan_days d WHERE d.plan_id = ? ORDER BY d.date',
     [planId]
@@ -1175,6 +1177,11 @@ export async function swapWodBlock(planBlockId, newWodId) {
   const { buildWodExercises } = require('../core/aiPlanGenerator');
   const movements = JSON.parse(wod.movements || '[]');
   if (!movements.length) return false;
+  const {catalogSlot}=require('../core/benchmarkPlan');
+  const siblings=await database.getAllAsync(
+    'SELECT * FROM plan_blocks WHERE plan_day_id=(SELECT plan_day_id FROM plan_blocks WHERE id=?)',[planBlockId]);
+  const slot=catalogSlot(wod,siblings,planBlockId,profile.sessionDuration);
+  if (!slot) return false;
   const items=buildWodExercises({...wod, movements, rxWeight:wod.rx_weight},profile.equipmentDetails,profile.workingWeights,profile.experience);
   const {buildExerciseMenu}=require('../core/menuBuilder');
   const {detectArchetype}=require('../core/archetypes');
@@ -1190,7 +1197,7 @@ export async function swapWodBlock(planBlockId, newWodId) {
   const isAmrap = /amrap|emom|for time|for reps/i.test(wodType) ? 1 : 0;
   await database.runAsync(
     'UPDATE plan_blocks SET name = ?, type = ?, is_amrap = ?, time_cap = ? WHERE id = ?',
-    [`WOD: ${wod.name}`, wodType, isAmrap, wod.time_cap || wod.estimated_time || '10 min', planBlockId]
+    [`WOD: ${wod.name}`, wodType, isAmrap, slot, planBlockId]
   );
 
   console.log(`[WOD Swap] Block ${planBlockId} → ${wod.name} (${movements.length} movements)`);
@@ -1494,6 +1501,31 @@ export async function getWeeklyProgress() {
 }
 
 // WOD progression — AMRAP rounds from plan_blocks over time
+// Compare matching prescriptions within the same plan, including across ongoing blocks.
+export async function previousBenchmark(workout,block) {
+  if (!block || !/^(BENCHMARK|RETEST) · /.test(block.name)) return null;
+  const db=await getDatabase();
+  const suffix=block.name.split(' · ').slice(1).join(' · ');
+  const rows=await db.getAllAsync(
+    'SELECT b.id,d.date,b.amrap_rounds,b.wod_elapsed FROM plan_blocks b JOIN plan_days d ON d.id=b.plan_day_id '+
+    'WHERE d.plan_id=? AND d.date<? AND b.name IN (?,?) AND b.type=? AND b.time_cap=? '+
+    'AND (b.wod_elapsed>0 OR b.amrap_rounds IS NOT NULL) ORDER BY d.date DESC',
+    [workout.plan_id,workout.date,'BENCHMARK · '+suffix,'RETEST · '+suffix,block.type,block.time_cap]);
+  const signature=items=>JSON.stringify(items.map(e=>[e.exercise_id,e.reps,e.weight]));
+  for(const row of rows) {
+    const items=await db.getAllAsync('SELECT * FROM plan_exercises WHERE plan_block_id=? ORDER BY sort_order',[row.id]);
+    if (items.some(e=>e.actual_reps==='SKIP') || signature(items)!==signature(block.exercises)) continue;
+    if (block.type==='AMRAP' && /^\d+(\+\d+)?$/.test(row.amrap_rounds||'') &&
+        (row.wod_elapsed>=1200 || (!row.wod_elapsed && row.amrap_rounds.includes('+'))))
+      return row.date+' · '+row.amrap_rounds.replace('+',' rounds + ')+(row.amrap_rounds.includes('+')?' reps':' rounds');
+    const cap=Number(block.time_cap.match(/(\d+) min cap/)?.[1])*60;
+    if (block.type==='FOR TIME' && row.wod_elapsed>0 && row.wod_elapsed<cap &&
+        (!/^3 rounds/.test(block.time_cap) || Number(row.amrap_rounds)===3))
+      return row.date+' · '+Math.floor(row.wod_elapsed/60)+':'+String(row.wod_elapsed%60).padStart(2,'0');
+  }
+  return null;
+}
+
 export async function getWodProgression() {
   const database = await getDatabase();
   return database.getAllAsync(

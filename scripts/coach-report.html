@@ -13,6 +13,10 @@
 <section><small>HYBRID TRAINING　 /　 WEEK 1</small><h2>A week with two conditioning workouts</h2>
 <p>Choose a day to see what the planner saved for a five-day Spartan test profile with a home gym. The simulated coach returned no WODs. The app filled the reserved time from the available movements.</p>
 <div id="week"></div><article id="session" aria-live="polite"></article></section>
+<section><small>12 WEEKS　 /　 60-MINUTE SESSION LIMIT</small>
+<h2>Benchmarks and WOD-only days</h2>
+<p>In this intermediate plan, each session below has five minutes to warm up and five to cool down. The listed times are for the workout itself. No lifting block is added.</p>
+<article id="standalone"></article></section>
 <section class="grid"><article><small>01　 /　 BUILD THE MENU</small><h2>“Change this workout”</h2><p id="start"></p><div id="options"></div></article>
 <article><small>02　 /　 PREVIEW THE RESULT</small><h2 id="chosen"></h2><div id="receipt" aria-live="polite"></div><p>This example uses a local fallback with no model recommendation. Let Charlie decide picks the first valid option. No changes here affect your phone.</p></article></section>
 <section><small>FULL DAYS　 /　 SCHEDULE CHECK</small><h2>“Swap Tuesday and Friday”</h2>
@@ -28,6 +32,11 @@
 const r=/*RESULTS*/null;
 const el=id=>document.getElementById(id);
 if(r){
+for(const [week,name,cap] of r.sessions){
+  const line=document.createElement('p');
+  line.textContent='Week '+week+'　 /　 '+name+'　 /　 '+cap;
+  el('standalone').append(line);
+}
 el('conflicts').textContent=r.swapReport.reason;
 for(const label of r.swapReport.alternatives){
   const item=document.createElement('li');

@@ -17,6 +17,7 @@ import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives,
 import { coachChoices, commitChoice, undoChoice } from '../core/coachHarness';
 import { resolveChoice, historyText, loadChoices, soreness } from '../core/coachFollowup';
 import { dayRequest, dayOptions, inspectSwap, recoveryChoices } from '../core/daySwaps';
+import { catalogSlot } from '../core/benchmarkPlan';
 import { localDay } from '../core/planDates';
 import useWorkoutStore from '../store/useWorkoutStore';
 import { buildExerciseMenu } from '../core/menuBuilder';
@@ -177,6 +178,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         availableWods = buildWodMenu(parsedProfile || {}, arch).filter(({id})=>{
           const wod=stored.get(id);
           if (!wod?.movements?.length) return false;
+          const current=workout?.blocks?.find(b=>b.is_amrap);
+          if (current && !catalogSlot(wod,workout.blocks,current.id,parsedProfile?.sessionDuration)) return false;
           try {
             const items=buildWodExercises(wod,parsedProfile?.equipmentDetails,parsedProfile?.workingWeights,parsedProfile?.experience);
             return items.length && items.every(e=>allowedSwapIds?.has(e.id));

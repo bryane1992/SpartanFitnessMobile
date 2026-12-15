@@ -16,6 +16,7 @@ import useWorkoutStore from '../store/useWorkoutStore';
 import { displayWeight, convertDistanceText, contentWidth } from '../utils/units';
 import ExerciseSwapModal from './ExerciseSwapModal';
 import ExerciseDetailModal from '../components/ExerciseDetailModal';
+import { previousBenchmark } from '../data/database';
 import WodTimer from '../components/WodTimer';
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -41,6 +42,17 @@ export default function TodayWorkout({ navigation }) {
     planStartDate, startPlanToday, isGenerating,
   } = useWorkoutStore();
 
+  const blockRounds=useRef({});
+  const [previousScore,setPreviousScore]=useState(null);
+  const benchmark=workout?.blocks?.find(b=>/^(BENCHMARK|RETEST) · /.test(b.name));
+  useEffect(()=>{
+    let active=true;
+    setPreviousScore(null);
+    if (benchmark) previousBenchmark(workout,benchmark).then(score=>{
+      if(active && score) setPreviousScore({id:benchmark.id,score});
+    }).catch(()=>{});
+    return ()=>{active=false;};
+  },[benchmark,workout?.date]);
   const [expandedBlocks, setExpandedBlocks] = useState({});
   const [swapModal, setSwapModal] = useState(null);
 
@@ -336,6 +348,9 @@ export default function TodayWorkout({ navigation }) {
               {/* Exercises */}
               {isOpen ? (
                 <View style={styles.exerciseList}>
+                  {isAmrap && exercises[0]?.notes && /^(WOD · ENDURANCE|BENCHMARK|RETEST)/.test(block.name) ? (
+                    <Text style={{color:'#E2E3EA',fontSize:14,lineHeight:20,marginVertical:8}}>{exercises[0].notes}</Text>
+                  ) : null}
                   {exercises.map((exercise, exIndex) => (
                     <ExerciseRow
                       key={exercise.id || exIndex}
@@ -388,6 +403,11 @@ export default function TodayWorkout({ navigation }) {
                     />
                   ))}
 
+                  {previousScore && previousScore.id===block.id ? (
+                    <Text style={[styles.blockType,{color:'#01FF70',marginVertical:8}]}>
+                      Previous attempt · {previousScore.score}
+                    </Text>
+                  ) : null}
                   {/* WOD Timer */}
                   {isAmrap ? (() => {
                     const blockType = /emom/i.test(block.name || '') || /emom/i.test(block.type || '') ? 'EMOM' : /amrap/i.test(block.type || '') ? 'AMRAP' : 'FOR TIME';
@@ -397,21 +417,25 @@ export default function TodayWorkout({ navigation }) {
                     const targetRounds = roundsMatch ? parseInt(roundsMatch[1]) : 0;
                     return (
                       <WodTimer
+                        key={block.name+'-'+block.id}
+                        stations={block.name==='WOD · ENDURANCE EMOM'?exercises.map(e=>e.name):null}
                         type={blockType}
-                        timeCap={isForTimeBlock ? null : block.time_cap}
+                        timeCap={block.time_cap}
                         targetRounds={targetRounds}
                         onRoundsChange={(roundCount) => {
+                          blockRounds.current[block.id]=String(roundCount);
                           saveAmrapRounds(block.id, `${roundCount}`);
                         }}
                         onComplete={({ elapsed, rounds: roundCount }) => {
+                          blockRounds.current[block.id]=String(roundCount);
                           saveAmrapRounds(block.id, `${roundCount}`, elapsed);
                         }}
                       />
                     );
                   })() : null}
 
-                  {/* Rounds log — AMRAP: rounds+reps, FOR TIME: just rounds completed */}
-                  {isAmrap ? (() => {
+                  {/* Rounds and optional extra reps */}
+                  {isAmrap && !/emom/i.test(block.type) ? (() => {
                     const isForTimeBlock = /for.?time/i.test(block.type || '');
                     const label = isForTimeBlock ? 'ROUNDS COMPLETED' : 'AMRAP ROUNDS';
                     return (
@@ -425,9 +449,11 @@ export default function TodayWorkout({ navigation }) {
                             keyboardType="numeric"
                             defaultValue={block.amrap_rounds ? String(block.amrap_rounds).split('+')[0] : ''}
                             onEndEditing={(e) => {
-                              const existing = block.amrap_rounds ? String(block.amrap_rounds) : '';
+                              const existing = blockRounds.current[block.id] ?? String(block.amrap_rounds || '');
                               const reps = existing.includes('+') ? existing.split('+')[1] : '';
-                              saveAmrapRounds(block.id, `${e.nativeEvent.text}${reps ? '+' + reps : ''}`);
+                              const value=e.nativeEvent.text+(reps?'+'+reps:'');
+                              blockRounds.current[block.id]=value;
+                              saveAmrapRounds(block.id,value);
                             }}
                           />
                           {!isForTimeBlock ? (
@@ -440,9 +466,11 @@ export default function TodayWorkout({ navigation }) {
                                 keyboardType="numeric"
                                 defaultValue={block.amrap_rounds && String(block.amrap_rounds).includes('+') ? String(block.amrap_rounds).split('+')[1] : ''}
                                 onEndEditing={(e) => {
-                                  const existing = block.amrap_rounds ? String(block.amrap_rounds) : '';
+                                  const existing = blockRounds.current[block.id] ?? String(block.amrap_rounds || '');
                                   const rounds = existing.includes('+') ? existing.split('+')[0] : existing;
-                                  saveAmrapRounds(block.id, `${rounds}+${e.nativeEvent.text}`);
+                                  const value=(rounds||'0')+(e.nativeEvent.text?'+'+e.nativeEvent.text:'');
+                                  blockRounds.current[block.id]=value;
+                                  saveAmrapRounds(block.id,value);
                                 }}
                               />
                             </>

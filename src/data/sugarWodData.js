@@ -139,7 +139,7 @@ export function getSugarWods() {
       "Double-Unders",
       "Sit-ups"
     ],
-    "scheme": "30-20-10",
+    "scheme": "50-40-30-20-10",
     "timeCap": null,
     "rxWeight": null,
     "difficulty": "beginner",
@@ -220,7 +220,7 @@ export function getSugarWods() {
     "movements": [
       "150 Wall Ball shots 20/14#"
     ],
-    "scheme": "",
+    "scheme": "150 reps",
     "timeCap": null,
     "rxWeight": "20/14 lb",
     "difficulty": "beginner",

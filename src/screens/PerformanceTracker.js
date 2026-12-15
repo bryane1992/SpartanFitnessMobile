@@ -527,17 +527,23 @@ export default function PerformanceTracker() {
                   const isForTime = /for.?time|chipper|couplet|triplet/i.test(wodType) || (!entry.amrap_rounds && entry.wod_elapsed > 0);
                   const isAmrap = /amrap|emom/i.test(wodType);
                   let scoreStr = '';
-                  if (entry.wod_elapsed > 0 && isForTime) {
+                  const cap=Number(entry.time_cap?.match(/(\d+) min cap/i)?.[1]||0)*60;
+                  if (isForTime && cap && entry.wod_elapsed>=cap) {
+                    scoreStr='Time cap reached';
+                  } else if (/emom/i.test(wodType)) {
+                    scoreStr=fmtSecs(entry.wod_elapsed);
+                  } else if (entry.wod_elapsed > 0 && isForTime) {
                     scoreStr = fmtSecs(entry.wod_elapsed);
                   } else if (entry.amrap_rounds) {
                     scoreStr = entry.wod_elapsed > 0
                       ? `${entry.amrap_rounds} rds + ${fmtSecs(entry.wod_elapsed)}`
                       : `${entry.amrap_rounds} rounds`;
                   }
-                  const typeLabel = isForTime ? 'FOR TIME' : isAmrap ? 'AMRAP' : 'WOD';
-                  const [expanded, setExpanded] = React.useState(false);
+                  const typeLabel = isForTime ? 'FOR TIME' : /emom/i.test(wodType) ? 'EMOM' : isAmrap ? 'AMRAP' : 'WOD';
+                  const section='wod-'+entry.date+'-'+i;
+                  const expanded=expandedSection===section;
                   return (
-                    <TouchableOpacity key={i} onPress={() => setExpanded(e => !e)} activeOpacity={0.75}>
+                    <TouchableOpacity key={i} onPress={() => setExpandedSection(expanded?null:section)} activeOpacity={0.75}>
                       <View style={styles.wodScoreRow}>
                         <View style={[styles.accentBar, { backgroundColor: '#01FF70' }]} />
                         <View style={{ flex: 1 }}>
