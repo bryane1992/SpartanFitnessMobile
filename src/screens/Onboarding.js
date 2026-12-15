@@ -1224,7 +1224,7 @@ export default function Onboarding({ navigation }) {
               Weeks 1-4: Accumulation — building work capacity{'\n\n'}
               Weeks 5-8: Intensification — heavier loads, lower volume{'\n\n'}
               Weeks 9-12: Realization — peak performance{'\n\n'}
-              Every 4th week is a deload for recovery.
+              Plans of six weeks or longer include a recovery week every fourth week.
             </Text>
           </View>
 

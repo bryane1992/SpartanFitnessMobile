@@ -158,3 +158,23 @@ export function isDeloadWeek(weekNumber, totalWeeks) {
   if (totalWeeks && totalWeeks <= 5) return false;
   return weekNumber > 1 && weekNumber % 4 === 0;
 }
+
+// The phase spans several weeks. Determine the recovery label from the saved
+// sessions so a rest day or a cross-week swap cannot mislabel the whole week.
+export function weekPhaseLabel(phaseName, days) {
+  const training = days.filter(day => !day.is_rest_day);
+  const deload = training.length > 0 && training.every(day => /\bDELOAD\b/i.test(day.title || ''));
+  return [phaseName, deload ? 'DELOAD' : ''].filter(Boolean).join(' · ');
+}
+
+export function deloadFocus(phase, weekNumber) {
+  return [PHASE_NAMES[phase], 'DELOAD', 'Week ' + weekNumber].filter(Boolean).join(' • ');
+}
+
+// Older plans advertised a single set count and load percentage for every
+// movement, even when the saved prescription used a different load or duration.
+export function workoutFocus(day) {
+  return /^DELOAD WEEK\b/i.test(day.focus || '') && day.week_number
+    ? deloadFocus(day.phase, day.week_number)
+    : day.focus || '';
+}

@@ -8,7 +8,7 @@ import { localDay, addDays, validateStart, weekSlots, weekday } from './planDate
 // Pipeline: detectArchetype → buildMenu → Claude picks → builder constructs
 
 import Constants from 'expo-constants';
-import { calculatePhases, getPhaseForWeek, isDeloadWeek } from './phaseCalculator';
+import { calculatePhases, getPhaseForWeek, isDeloadWeek, deloadFocus } from './phaseCalculator';
 import { calculateWeight, calculateSetsReps, calculateRunParams, getBodyCompParams, getMesocyclePhase, getRestForPhase, getNearCapStrategy, STIMULUS_TYPES } from './progressionRules';
 import { savePlanDay, savePlanBlock, savePlanExercise, getExercisesByFilter, getWodsFromDb, updateBlockRunType, savePlanRationales } from '../data/database';
 import { getRaceRequirements, getRaceExerciseRequirements, getRaceDistance } from './raceRequirements';
@@ -583,10 +583,10 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
         ? `${sessionTitle} — DELOAD`
         : sessionTitle;
       const focusLabel = deload
-        ? `DELOAD WEEK \u2022 2 sets \u2022 70% weight \u2022 Week ${week}`
+        ? deloadFocus(displayPhase, offset + week)
         : displayPhase === 'race_prep'
-        ? `TAPER \u2022 RACE PREP \u2022 Week ${week}`
-        : `${mesoPhase.label} \u2022 ${stimulus.label} \u2022 Week ${week}`;
+        ? `TAPER \u2022 RACE PREP \u2022 Week ${offset + week}`
+        : `${mesoPhase.label} \u2022 ${stimulus.label} \u2022 Week ${offset + week}`;
 
       const dayId = await savePlanDay({ planId, date, dayOfWeek: appDay, weekNumber: offset + week, phase: displayPhase, title, focus: focusLabel, color: phase.color, emoji: '', isRestDay: false });
 
@@ -642,7 +642,9 @@ async function buildPlanV5(selections, dayConfigs, userProfile, exerciseMenu, wo
           ...WARMUP_BY_FOCUS.lower.filter(id => !hingeFirst.includes(id)),
         ];
       }
-      let dayWarmupPool = WARMUP_BY_FOCUS[standalone?'full':warmupFocus];
+      let dayWarmupPool = WARMUP_BY_FOCUS[standalone?'full':warmupFocus].filter(id =>
+        exerciseById[id] && (hasBands || !exerciseById[id].equipment_required?.includes('band'))
+      );
       if (!shouldHaveRuns) dayWarmupPool = dayWarmupPool.filter(id => id !== 'easy_jog' && id !== 'strides');
 
       const warmupBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'WARM-UP', type: 'MOVEMENT PREP', timeCap: `${bt.warmup} min`, isAmrap: false, hasGps: false });

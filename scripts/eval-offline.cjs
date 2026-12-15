@@ -96,6 +96,65 @@ function testTimer() {
   }
   log('PASS timer captures live rounds, clamps delayed ticks and stops at AMRAP, EMOM and for-time limits');
 }
+// Render the workout screen and its exercise rows with simulated hooks. A plan
+// row's numeric ID is distinct from the exercise ID used by the media player.
+function testWorkoutDemos(library, animatedGuides) {
+  const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/screens/TodayWorkout.js'),{
+    configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
+  });
+  const exercises=library.map((e,i)=>({ ...e, id:i+1, exercise_id:e.id }));
+  exercises.push({id:1000,exercise_id:'remote',name:'Imported',gif_url:'https://fixture.invalid/demo.gif'});
+  const workout={id:1,blocks:[
+    {id:1,name:'WARM-UP',exercises:exercises.filter(e=>['inchworm','wall_angels','arm_circles'].includes(e.exercise_id))},
+    {id:2,name:'Strength',exercises:exercises.slice(0,70)},
+    {id:3,name:'WOD',is_amrap:1,exercises:exercises.slice(70)},
+    {id:4,name:'COOLDOWN',exercises:exercises.filter(e=>['pigeon_pose','thoracic_rotation','shoulder_stretch'].includes(e.exercise_id))},
+  ]};
+  const slots=[];
+  let index=0;
+  const react={
+    createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)}),
+    useState(start){
+      const i=index++;
+      if (!(i in slots)) slots[i]=typeof start==='function'?start():start;
+      return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];
+    },
+    useRef:current=>({current}),useEffect:fn=>fn(),useCallback:fn=>fn,
+  };
+  const imports={
+    react,'react-native':{StyleSheet:{create:x=>x},PanResponder:{create:()=>({})},TouchableOpacity:'button',Text:'text'},
+    '@react-navigation/native':{useFocusEffect(){}},
+    '../store/useWorkoutStore':()=>({todayWorkout:workout,selectedDate:'2026-12-14'}),
+    '../utils/units':{contentWidth:()=>390,displayWeight:x=>x,convertDistanceText:x=>x},
+    '../core/planDates':{localDay:()=> '2026-12-14'},
+    '../core/phaseCalculator':load('../src/core/phaseCalculator'),
+    '../data/animatedGuides':{animatedGuides},'../components/ExerciseDetailModal':'detail',
+  };
+  const mod={};
+  new Function('require','exports',code)(id=>imports[id]||{},mod);
+  function nodes(node){
+    return node?.children ? [node,...node.children.flatMap(nodes)] : [];
+  }
+  function screen(){
+    index=0;
+    return nodes(mod.default({}));
+  }
+  screen(); // expand workout blocks
+  const rows=screen().filter(node=>node.props?.exercise);
+  assert.equal(rows.length,exercises.length+6);
+  for(const row of rows){
+    const {exercise}=row.props;
+    const id=exercise.exercise_id;
+    const button=nodes(row.type(row.props)).find(n=>n.type==='button'&&n.children.some(c=>c?.children?.includes('GIF')));
+    assert.equal(!!button,!!animatedGuides[id]||!!exercise.gif_url,id);
+    if(!button)continue;
+    button.props.onPress();
+    const detail=screen().find(node=>node.type==='detail');
+    assert(detail.props.visible && detail.props.exerciseId===id,id);
+    detail.props.onClose();
+  }
+  log('PASS warm-up, workout, WOD and cooldown GIF buttons open matching exercise IDs, including imported media');
+}
 async function run() {
   testTimer();
   const {supabase}=load('../src/data/supabase');
@@ -121,6 +180,7 @@ async function run() {
   const {offlineGuides,demoPages}=load('../src/data/offlineGuides');
   const library=load('../src/data/exerciseSeed').seedExercises();
   const {animatedGuides}=load('../src/data/animatedGuides');
+  testWorkoutDemos(library,animatedGuides);
   const {setupGuide,controlGuide}=load('../src/core/guidePlayback');
   const player={playing:false,currentTime:1,playbackRate:1,play(){this.playing=true;},pause(){this.playing=false;}};
   setupGuide(player);
@@ -200,6 +260,26 @@ async function run() {
   assert.deepEqual((await data.getCoachMessages('test')).map(m=>m.content),Array.from({length:20},(_,i)=>String(i+10)));
   assert.deepEqual(await data.getCoachMessages('different-date'),[]);
   log('PASS latest 20 messages in chronological order and session isolation');
+  const {isDeloadWeek,weekPhaseLabel,workoutFocus}=load('../src/core/phaseCalculator');
+  const {calculateWeight,calculateSetsReps,calculateRunParams}=load('../src/core/progressionRules');
+  const bench=library.find(e=>e.id==='bench_press');
+  const oldDay={week_number:4,phase:'build',title:'Lift — DELOAD',focus:'DELOAD WEEK • 2 sets • 70% weight • Week 4'};
+  assert.equal(workoutFocus(oldDay),'BUILD • DELOAD • Week 4');
+  assert.equal(weekPhaseLabel('BUILD',[oldDay,{is_rest_day:1}]),'BUILD · DELOAD');
+  assert.equal(weekPhaseLabel('BUILD',[oldDay,{title:'Regular day'}]),'BUILD');
+  assert.equal(weekPhaseLabel('BUILD',[{is_rest_day:1}]),'BUILD');
+  for(const weeks of [4,5,6,7,8,9,12,16]){
+    const deload=weeks>=6;
+    assert.equal(isDeloadWeek(4,weeks),deload);
+    const weight=week=>parseFloat(calculateWeight(bench,week,'build','maintain','intermediate',{}, {bench:'110'},'male',weeks));
+    assert.equal(weight(4)<weight(3),deload);
+    const sets=calculateSetsReps(bench,4,'build','maintain',60,3,weeks);
+    assert.equal(sets.sets,deload?'2':'3');
+    assert.equal(calculateRunParams(4,'build',weeks,10).intervals,deload?2:4);
+  }
+  assert.equal(calculateSetsReps(bench,8,'race_prep','maintain',60,3,8).sets,'2');
+  log('PASS deload labels, saved sessions, mixed weeks, short plans, lifting loads and running intervals');
+  const prepIds=new Set(),cooldownIds=new Set();
   let result;
   for(const [name,item] of Object.entries(TEST_PROFILES)) {
     if(!item.profile) continue;
@@ -212,8 +292,22 @@ async function run() {
     result=await generateAIPlan(p,null,null,result?.planId);
     assert.equal((await data.getPlanOverview(result.planId)).length,7*weeks);
     assert.equal(sql.prepare("SELECT COUNT(*) n FROM plan_exercises WHERE exercise_id='invalid_id'").get().n,0);
+    const prescribed=sql.prepare(`SELECT d.week_number, d.title, d.focus, b.name, pe.exercise_id, pe.sets
+      FROM plan_days d JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises pe ON pe.plan_block_id=b.id
+      WHERE d.plan_id=? AND b.name IN ('WARM-UP','COOLDOWN','MAIN LIFTS','ACCESSORIES','ARM BLASTER')`).all(result.planId);
+    for(const row of prescribed){
+      const recovery=isDeloadWeek(row.week_number,weeks);
+      assert.equal(/DELOAD/.test(row.title),recovery);
+      if(recovery)assert(row.focus.includes('DELOAD')&&!row.focus.includes('%'));
+      if(['WARM-UP','COOLDOWN'].includes(row.name)){
+        assert(animatedGuides[row.exercise_id],name+' '+row.name+' missing '+row.exercise_id);
+        (row.name==='WARM-UP'?prepIds:cooldownIds).add(row.exercise_id);
+      }else if(recovery && row.exercise_id)assert.match(row.sets,/^2x/,name+' '+row.exercise_id);
+    }
     log('PASS',name,weeks,race?'race':'fixed');
   }
+  assert(prepIds.has('inchworm') && cooldownIds.has('shoulder_stretch'));
+  log('PASS generated demo coverage for',prepIds.size,'warm-up and',cooldownIds.size,'cooldown movements');
   const {conditioningMode}=load('../src/core/conditioning');
   assert.equal(conditioningMode({...profile,additionalNotes:'No CrossFit please'},detectArchetype(profile)),'off');
   const {localDay, addDays, weekday, validateStart}=load('../src/core/planDates');
@@ -310,6 +404,19 @@ async function run() {
   {
     const {standaloneWod,getBenchmarks}=load('../src/core/benchmarkPlan');
     const overview=await data.getPlanOverview(result.planId);
+    const week4=overview.filter(d=>d.week_number===4);
+    assert.equal(weekPhaseLabel('BUILD',week4),'BUILD · DELOAD');
+    const combinations=new Set(),circuits=new Set();
+    for(const day of overview.filter(d=>!d.is_rest_day)){
+      const {blocks}=await data.getWorkoutForDate(day.date,result.planId);
+      const work=blocks.filter(b=>!['WARM-UP','COOLDOWN'].includes(b.name));
+      const signature=parts=>parts.flatMap(b=>b.exercises.map(e=>e.exercise_id)).sort().join(',');
+      combinations.add(signature(work));
+      for(const block of work.filter(b=>b.is_amrap))circuits.add(signature([block]));
+    }
+    // Ignore reordered rows, titles, rep changes and warm-ups when measuring repetition.
+    assert(combinations.size>=30 && circuits.size>=12,'Hybrid fixture lost most of its rotation');
+    log('PASS hybrid rotation',combinations.size,'unique exercise lineups and',circuits.size,'WOD combinations');
     const named=overview.filter(d=>/^(BENCHMARK|RETEST) · /.test(d.wod_name));
     assert.deepEqual(named.map(d=>[d.week_number,d.wod_name]),[
       [2,'BENCHMARK · CINDY'],[5,'BENCHMARK · HELEN · SCALED'],

@@ -1464,4 +1464,12 @@ export const libraryLoops = {
     secondary: [],
     instructions: ["Relax the shoulders.","Tilt the head gently to one side."],
   },
+  inchworm: {
+    video: require('../../assets/demos/inchworm.mp4'),
+    still: require('../../assets/demos/inchworm.jpg'),
+    description: "Inchworm. Red highlights Core and Shoulders. Orange highlights Hamstrings.",
+    targets: ["Core","Shoulders"],
+    secondary: ["Hamstrings"],
+    instructions: ["Fold forward. Walk the hands out.","Pause in plank. Walk back and stand."],
+  },
 };

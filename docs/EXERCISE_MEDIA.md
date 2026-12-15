@@ -2,9 +2,9 @@
 
 Run node scripts/eval-offline.cjs --media-report to refresh.
 
-103 of 189 seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
+103 of 190 seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
 
-27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 188 bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
+27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 189 bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
 
 ## Original movement guides
 
@@ -195,6 +195,7 @@ Red marks primary targets and orange marks selected supporting muscles. The high
 - Wrist Circles · [GIF](demos/wrist_circles.gif) · [MP4](../assets/demos/wrist_circles.mp4)
 - Wrist Flexor Stretch · [GIF](demos/wrist_flexor_stretch.gif) · [MP4](../assets/demos/wrist_flexor_stretch.mp4)
 - Side Neck Stretch · [GIF](demos/neck_stretch.gif) · [MP4](../assets/demos/neck_stretch.mp4)
+- Inchworm · [GIF](demos/inchworm.gif) · [MP4](../assets/demos/inchworm.mp4)
 - Bench Press · [GIF](demos/bench_press.gif) · [MP4](../assets/demos/bench_press.mp4)
 - KB Swings · [GIF](demos/kb_swings.gif) · [MP4](../assets/demos/kb_swings.mp4)
 - Wall Balls · [GIF](demos/wall_balls.gif) · [MP4](../assets/demos/wall_balls.mp4)

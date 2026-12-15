@@ -1,3 +1,5 @@
+import { isDeloadWeek } from './phaseCalculator';
+
 // Elite Progression Rules
 // Implements: stimulus intent, tempo, energy systems, RPE-based autoregulation,
 // mesocycle periodization, and equipment-aware weight scaling
@@ -323,7 +325,7 @@ export function calculateSetsReps(exercise, weekNumber, phase, bodyCompGoal, ses
 
   // Race prep: fixed reduced volume
   if (phase === 'race_prep') {
-    const sets = isCompound ? 3 : 2;
+    const sets = isCompound && !isDeloadWeek(weekNumber, totalWeeks) ? 3 : 2;
     const reps = isCompound ? 5 : 8;
     return { sets: `${sets}`, reps: `${reps}` };
   }
@@ -558,12 +560,3 @@ export const SEQUENCING_RULES = {
     pull: ['band_pull_apart', 'scap_pull_up', 'lat_stretch', 'light_row'],
   },
 };
-
-// ═══════════════════════════════════════════════════════════════
-// Helpers
-// ═══════════════════════════════════════════════════════════════
-
-function isDeloadWeek(weekNumber, totalWeeks) {
-  if (totalWeeks && totalWeeks <= 8) return false; // deload only meaningful on 9+ week plans
-  return weekNumber > 1 && weekNumber % 4 === 0;
-}

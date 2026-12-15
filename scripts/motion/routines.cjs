@@ -1011,3 +1011,30 @@ define('wrist_circles wrist_flexor_stretch','grip','','Hold the forearm steady.'
 define('neck_stretch','traps','','Relax the shoulders.','Tilt the head gently to one side.',({p,q})=>{
   p.headDir=[0,-sin(.499*q),cos(.499*q)];
 },64,11,4.125);
+
+// Stationary inchworm. Alternate the hands on the way out and walk back to the feet.
+define('inchworm','abs delts','hams','Fold forward. Walk the hands out.','Pause in plank. Walk back and stand.',({p,t})=>{
+  const progress=1-abs(2*t-1);
+  const fold=ease(progress/.3),walk=clamp((progress-.3)/.64);
+  const heel=ease(walk);
+  const footAngle=1.21*heel;
+  const footX=.193*(1-cos(footAngle))-.079*sin(footAngle);
+  const footZ=.085*cos(footAngle)+.193*sin(footAngle);
+  const hipX=-.119*fold+1.005*walk;
+  const hipZ=.949-.164*fold-.323*walk**3;
+  p.hip=[hipX,0,hipZ];
+  p.tilt=fold*Math.acos((.629+.039*walk-hipZ)/.505);
+  p.leg=s=>({foot:[footX,.133*s,footZ],angle:footAngle,pole:[1,.121*s,-.423]});
+  p.arm=(s,sh)=>{
+    const delay=s<0?0:1;
+    let advance=0,up=0;
+    for(let i=0;i<3;i++){
+      const step=clamp(6*walk-2*i-delay);
+      advance+=ease(step)/3;
+      up+=sin(PI*step);
+    }
+    const hand=[sh[0]*(1-fold)+fold*(.356+1.002*advance),s*.218,
+      sh[2]-(.617-.041*fold+.039*walk)+.098*up];
+    return {hand,pole:[-.74,s*.741,.186]};
+  };
+},22,13,7.5);

@@ -6,9 +6,9 @@ The exercise library’s Form Videos filter lists the locally bundled examples. 
 
 ## Library coverage
 
-The app bundles 188 demonstrations for the 189 exercises in the built-in catalog. Spear Throw Practice has no local guide. External search results from ExerciseDB have separate IDs and availability. Form video and Photo steps are separate options where both are available. Variations can differ, such as seated and lying leg curls.
+The app bundles 189 demonstrations for the 190 exercises in the built-in catalog. Spear Throw Practice has no local guide. External search results from ExerciseDB have separate IDs and availability. Form video and Photo steps are separate options where both are available. Variations can differ, such as seated and lying leg curls.
 
-The 183 additional loops use an original 3D figure with parametric poses, two-segment inverse kinematics and an orthographic software renderer. Some related drills share the same gait with different stride or timing. One-way movements reset at the end of the action. For holds and stretches, the clip length shows the motion and does not prescribe the hold time. Equipment, contact, motion and muscle overlays are illustrative. Timing and position checks cannot assess exercise technique.
+The 184 additional loops use an original 3D figure with parametric poses, two-segment inverse kinematics and an orthographic software renderer. Some related drills share the same gait with different stride or timing. One-way movements reset at the end of the action. For holds and stretches, the clip length shows the motion and does not prescribe the hold time. Equipment, contact, motion and muscle overlays are illustrative. Timing and position checks cannot assess exercise technique.
 
 ### Rebuild the library
 

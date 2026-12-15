@@ -1,3 +1,4 @@
+import { weekPhaseLabel, workoutFocus } from '../core/phaseCalculator';
 import { localDay } from '../core/planDates';
 import React, { useEffect, useState } from 'react';
 import {
@@ -212,7 +213,7 @@ export default function ProgressionPlan({ navigation }) {
             Week {selectedWeek}{wodCount ? '  ·  '+wodCount+' WOD' + (wodCount===1?'':'s') : ''}
           </Text>
           <Text style={[styles.weekPhase, { color: currentPhase?.color }]}>
-            {currentPhase?.name}
+            {weekPhaseLabel(currentPhase?.name, weekDays)}
           </Text>
         </View>
 
@@ -247,7 +248,7 @@ export default function ProgressionPlan({ navigation }) {
                     {day.wod_type ? [
                       day.wod_name && !/^(BENCHMARK|RETEST) · /.test(day.wod_name) && !day.wod_name.includes(day.wod_type) ? day.wod_name : null,
                       day.wod_type,day.wod_cap,
-                    ].filter(Boolean).join(' · ') : day.focus}
+                    ].filter(Boolean).join(' · ') : workoutFocus(day)}
                   </Text>
                 ) : null}
               </View>
@@ -427,6 +428,8 @@ const styles = StyleSheet.create({
   },
   weekHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
