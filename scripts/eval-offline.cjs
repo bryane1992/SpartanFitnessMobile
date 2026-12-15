@@ -34,7 +34,7 @@ function load(file) {
   if (mocks[file]) return mocks[file];
   if (file==='zustand') return require(file);
   const filename = require.resolve(file);
-  if (/\.(jpg|gif)$/.test(filename)) return filename;
+  if (/\.(jpg|gif|mp4)$/.test(filename)) return filename;
   if (cache.has(filename)) return cache.get(filename);
 
   if (filename.endsWith('exerciseApi.js')) return {};
@@ -82,10 +82,27 @@ async function run() {
   const {offlineGuides,demoPages}=load('../src/data/offlineGuides');
   const library=load('../src/data/exerciseSeed').seedExercises();
   const {animatedGuides}=load('../src/data/animatedGuides');
-  assert(animatedGuides.db_hip_thrust);
+  const {setupGuide,controlGuide}=load('../src/core/guidePlayback');
+  const player={playing:false,currentTime:1,playbackRate:1,play(){this.playing=true;},pause(){this.playing=false;}};
+  setupGuide(player);
+  assert(player.loop && player.muted && !player.playing);
+  controlGuide(player,'toggle');
+  assert(player.playing);
+  controlGuide(player,'toggle');
+  assert(!player.playing && player.currentTime===1);
+  assert.equal(controlGuide(player,'speed'),.5);
+  controlGuide(player,'replay');
+  assert(player.playing && player.currentTime===0 && player.playbackRate===.5);
+  assert.equal(controlGuide(player,'speed'),1);
+  log('PASS guide loop, pause, replay and half speed with simulated player');
+  for (const id of ['bench_press','db_hip_thrust','kb_swings','wall_balls','burpees']) assert(animatedGuides[id],id);
   for (const [id,demo] of Object.entries(animatedGuides)) {
     assert(library.some(e=>e.id===id),id);
-    const gif=fs.readFileSync(demo.gif);
+    assert.equal(path.basename(demo.video),id+'.mp4');
+    const video=fs.readFileSync(demo.video);
+    assert.equal(video.toString('ascii',4,8),'ftyp');
+    for(const box of ['moov','mdat','avc1']) assert(video.includes(Buffer.from(box)),id);
+    const gif=fs.readFileSync(path.resolve(__dirname,'../docs/demos',id+'.gif'));
     assert.equal(gif.toString('ascii',0,6),'GIF89a');
     assert(gif.includes(Buffer.from('NETSCAPE2.0')));
     assert(gif.toString('latin1').split('\x21\xf9\x04').length>20);
@@ -114,12 +131,11 @@ async function run() {
   if(process.argv.includes('--media-report')) fs.writeFileSync(path.join(__dirname,'../docs/EXERCISE_MEDIA.md'),
     ['# Exercise media audit','','Run node scripts/eval-offline.cjs --media-report to refresh.','',
      Object.keys(offlineGuides).length+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
-     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' original offline GIF with a still frame and written instructions. Animation checks cover file structure. Movement quality and device playback need human review. Remote GIFs depend on provider availability.','',
-     '## Dumbbell hip thrust','',
-     '[Looping GIF](../assets/demos/db-hip-thrust.gif) · [MP4](db-hip-thrust.mp4). The red region indicates the main target. It does not measure muscle activation. The still frame shows the top position.','',
-     'Form references include the [ACE hip thrust overview](https://www.acefitness.org/continuing-education/certified/november-2019/7403/understanding-the-barbell-hip-thrust/), [StrengthLog technique guide](https://www.strengthlog.com/hip-thrust/) and [Verywell Fit muscle overview](https://www.verywellfit.com/how-to-do-a-hip-thrust-techniques-benefits-variations-5076783).','',
-     'To regenerate the sample from PowerShell on Windows, run Blender 3.4 in background mode with scripts/render-hip-thrust.py and frames 0 through 32, then run scripts/encode-hip-thrust.py with FFmpeg available.','',
-     '~~~powershell','blender --background --factory-startup --python-exit-code 1 --python scripts/render-hip-thrust.py -- (0..32)','python scripts/encode-hip-thrust.py','~~~','',
+     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.','',
+     '## Original movement guides','',
+     'Red marks primary targets and orange marks selected supporting muscles. The highlights are illustrations and do not measure muscle activation.','',
+     ...Object.keys(animatedGuides).map(id=>'- '+library.find(e=>e.id===id).name+' · [GIF](demos/'+id+'.gif) · [MP4](../assets/demos/'+id+'.mp4)'),'',
+     'See [production instructions and references](FORM_GUIDES.md).','',
      '## Missing offline guides ('+missing.length+')','',...missing.map(e=>'- '+e.name+' ('+e.id+')'+(demoPages[e.id]?' · [Demo]('+demoPages[e.id]+')':'')),''].join('\n'));
   const base=TEST_PROFILES.spartan_intermediate.profile;
   const {buildExerciseMenu}=load('../src/core/menuBuilder');

@@ -4,32 +4,29 @@ Run node scripts/eval-offline.cjs --media-report to refresh.
 
 103 of 189 seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
 
-27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 1 original offline GIF with a still frame and written instructions. Animation checks cover file structure. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
+27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 5 bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
 
-## Dumbbell hip thrust
+## Original movement guides
 
-[Looping GIF](../assets/demos/db-hip-thrust.gif) · [MP4](db-hip-thrust.mp4). The red region indicates the main target. It does not measure muscle activation. The still frame shows the top position.
+Red marks primary targets and orange marks selected supporting muscles. The highlights are illustrations and do not measure muscle activation.
 
-Form references include the [ACE hip thrust overview](https://www.acefitness.org/continuing-education/certified/november-2019/7403/understanding-the-barbell-hip-thrust/), [StrengthLog technique guide](https://www.strengthlog.com/hip-thrust/) and [Verywell Fit muscle overview](https://www.verywellfit.com/how-to-do-a-hip-thrust-techniques-benefits-variations-5076783).
+- Bench Press · [GIF](demos/bench_press.gif) · [MP4](../assets/demos/bench_press.mp4)
+- KB Swings · [GIF](demos/kb_swings.gif) · [MP4](../assets/demos/kb_swings.mp4)
+- Wall Balls · [GIF](demos/wall_balls.gif) · [MP4](../assets/demos/wall_balls.mp4)
+- Burpees · [GIF](demos/burpees.gif) · [MP4](../assets/demos/burpees.mp4)
+- DB Hip Thrust · [GIF](demos/db_hip_thrust.gif) · [MP4](../assets/demos/db_hip_thrust.mp4)
 
-To regenerate the sample from PowerShell on Windows, run Blender 3.4 in background mode with scripts/render-hip-thrust.py and frames 0 through 32, then run scripts/encode-hip-thrust.py with FFmpeg available.
+See [production instructions and references](FORM_GUIDES.md).
 
-~~~powershell
-blender --background --factory-startup --python-exit-code 1 --python scripts/render-hip-thrust.py -- (0..32)
-python scripts/encode-hip-thrust.py
-~~~
-
-## Missing offline guides (85)
+## Missing offline guides (82)
 
 - Push Jerk (push_jerk) · [Demo](https://www.crossfit.com/essentials/the-push-jerk)
 - DB Thrusters (db_thrusters) · [Demo](https://www.crossfit.com/essentials/the-dumbbell-thruster)
 - DB Snatches (db_snatches)
 - DB Clean & Press (db_clean_press)
 - Reverse Fly (db_reverse_fly)
-- KB Swings (kb_swings) · [Demo](https://www.crossfit.com/essentials/the-kettlebell-swing)
 - KB Goblet Squat (kb_goblet_squat)
 - KB Clean & Press (kb_clean_press)
-- Burpees (burpees) · [Demo](https://www.crossfit.com/essentials/the-burpee)
 - Pistol Squats (pistol_squats) · [Demo](https://www.crossfit.com/essentials/the-single-leg-squat)
 - Bear Crawl (bear_crawl)
 - Pike Push-Ups (pike_push_ups)
@@ -45,7 +42,6 @@ python scripts/encode-hip-thrust.py
 - Assault Bike (assault_bike)
 - Double Unders (double_unders) · [Demo](https://www.crossfit.com/essentials/the-double-under)
 - High Knees (high_knees)
-- Wall Balls (wall_balls) · [Demo](https://www.crossfit.com/essentials/the-wall-ball)
 - Box Step-Ups (box_step_ups) · [Demo](https://www.crossfit.com/essentials/the-box-step-up)
 - Barbell Thrusters (thrusters) · [Demo](https://www.crossfit.com/essentials/the-thruster)
 - Burpee Box Jumps (burpee_box_jumps)

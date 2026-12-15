@@ -45,3 +45,4 @@ yarn-error.*
 /android
 .mcp.json
 *.p8
+scripts/__pycache__/

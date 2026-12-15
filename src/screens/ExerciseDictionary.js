@@ -11,13 +11,17 @@ import {
   Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { animatedGuides } from '../data/animatedGuides';
+import { seedExercises } from '../data/exerciseSeed';
 import { getDatabase } from '../data/database';
 import ExerciseDetailModal from '../components/ExerciseDetailModal';
 
 const API_BASE = 'https://exercisedb-api.vercel.app/api/v1';
 
+const localVideos=seedExercises().filter(e=>animatedGuides[e.id]);
 const MUSCLE_FILTERS = [
   { id: 'all', label: 'ALL' },
+  { id: 'videos', label: 'FORM VIDEOS' },
   { id: 'chest', label: 'CHEST' },
   { id: 'back', label: 'BACK' },
   { id: 'legs', label: 'LEGS' },
@@ -48,11 +52,28 @@ export default function ExerciseDictionary({ navigation }) {
   const [detailId, setDetailId] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
 
+  const latest=React.useRef(0);
   useEffect(() => {
     loadExercises();
+    return ()=>{latest.current++;};
   }, [muscleFilter, equipFilter, searchQuery]);
 
   const loadExercises = useCallback(async () => {
+    const version=++latest.current;
+    const queryText=searchQuery.toLowerCase().trim();
+    const videos=localVideos.filter(e=>{
+      const terms=[e.name,e.name.replace(/^DB /,'Dumbbell ').replace(/^KB /,'Kettlebell '),
+        e.id==='bench_press'?'barbell bench press':'', e.id==='wall_balls'?'medicine ball wall balls':''];
+      return terms.some(term=>term.toLowerCase().includes(queryText)) &&
+        (muscleFilter==='videos' || muscleFilter==='all' || muscleFilter===e.muscle_group) &&
+        (equipFilter==='all' || equipFilter===e.category);
+    });
+    if (muscleFilter==='videos') {
+      setExercises(videos);
+      setTotalCount(localVideos.length);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       // Build API query params
@@ -105,6 +126,7 @@ export default function ExerciseDictionary({ navigation }) {
               gif_url: ex.gifUrl,
               is_compound: (ex.targetMuscles?.length || 0) + (ex.secondaryMuscles?.length || 0) >= 3 ? 1 : 0,
             }));
+            if (version!==latest.current) return;
             setTotalCount(data.metadata?.totalExercises || results.length);
           }
         } catch (e) {
@@ -139,19 +161,23 @@ export default function ExerciseDictionary({ navigation }) {
 
         results = await database.getAllAsync(query, params);
         const countResult = await database.getFirstAsync('SELECT COUNT(*) as count FROM exercises');
+        if (version!==latest.current) return;
         setTotalCount(countResult.count);
       }
 
-      setExercises(results);
+      if (version!==latest.current) return;
+      setExercises([...videos,...results.filter(e=>!videos.some(v=>v.id===e.id))]);
     } catch (e) {
       console.error('Error loading exercises:', e);
     }
-    setLoading(false);
+    if (version===latest.current) setLoading(false);
   }, [muscleFilter, equipFilter, searchQuery]);
 
   const renderExercise = ({ item }) => (
     <TouchableOpacity style={styles.exerciseCard} onPress={() => setDetailId(item.id)}>
-      {item.gif_url ? (
+      {animatedGuides[item.id] ? (
+        <Image source={animatedGuides[item.id].still} style={styles.thumbnail} resizeMode="cover" />
+      ) : item.gif_url ? (
         <Image source={{ uri: item.gif_url }} style={styles.thumbnail} resizeMode="cover" />
       ) : (
         <View style={styles.thumbnailPlaceholder}>
@@ -162,6 +188,7 @@ export default function ExerciseDictionary({ navigation }) {
         <Text style={styles.exerciseName} numberOfLines={1}>{String(item.name || '')}</Text>
         <Text style={styles.exerciseMeta}>
           {`${String(item.muscle_group || '').toUpperCase()} \u2022 ${String(item.category || '').toUpperCase()}`}
+          {animatedGuides[item.id] ? ' · VIDEO' : ''}
           {item.is_compound ? ' \u2022 COMPOUND' : ''}
         </Text>
       </View>

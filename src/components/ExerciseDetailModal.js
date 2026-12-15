@@ -1,6 +1,9 @@
 import { offlineGuides, demoPages } from '../data/offlineGuides';
 import { animatedGuides } from '../data/animatedGuides';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
+import {useEvent} from 'expo';
+import {VideoView, useVideoPlayer} from 'expo-video';
+import {setupGuide, controlGuide} from '../core/guidePlayback';
 import {
   View,
   Text,
@@ -18,32 +21,47 @@ import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
 
 function AnimatedGuide({demo}) {
-  const [playing,setPlaying]=useState(false);
-  const [failed,setFailed]=useState(false);
+  const player=useVideoPlayer(demo.video,setupGuide);
+  const {isPlaying}=useEvent(player,'playingChange',{isPlaying:player.playing});
+  const {status}=useEvent(player,'statusChange',{status:player.status});
+  const manual=useRef(false);
+  const [rate,setRate]=useState(1);
+  const [showPoster,setShowPoster]=useState(true);
   useEffect(()=>{
     let active=true;
     AccessibilityInfo.isReduceMotionEnabled().then(reduced=>{
-      if (active) setPlaying(!reduced);
+      if (active && !manual.current && !reduced) player.play();
     }).catch(()=>{});
-    const listener=AccessibilityInfo.addEventListener('reduceMotionChanged',reduced=>setPlaying(!reduced));
-    return ()=>{active=false; listener.remove();};
-  },[]);
-  const animated=playing && !failed;
+    const listener=AccessibilityInfo.addEventListener('reduceMotionChanged',reduced=>{
+      manual.current=true;
+      if (reduced) player.pause();
+    });
+    return ()=>{active=false;listener.remove();};
+  },[player]);
+  const failed=status==='error';
+  const press=action=>{
+    manual.current=true;
+    setRate(controlGuide(player,action));
+  };
+  const button=(action,label,selected=false)=>(
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={label} onPress={()=>press(action)}
+      style={{paddingHorizontal:15,minHeight:44,justifyContent:'center',backgroundColor:selected?'#394656':'#202b39',borderRadius:10}}>
+      <Text style={{color:'white',fontWeight:'700'}}>{label}</Text>
+    </TouchableOpacity>
+  );
   return (
     <View style={{backgroundColor:'#101722'}}>
-      <Image
-        source={animated ? demo.gif : demo.still}
-        accessibilityLabel={demo.description}
-        style={{width:'100%',aspectRatio:648/460}}
-        resizeMode="contain"
-        onError={()=>setFailed(true)}
-      />
-      {!failed && (
-        <TouchableOpacity accessibilityRole="button" onPress={()=>setPlaying(v=>!v)}
-          style={{paddingVertical:14,alignItems:'center'}}>
-          <Text style={{color:'white',fontWeight:'700'}}>{animated?'Pause at the top':'Play movement'}</Text>
-        </TouchableOpacity>
-      )}
+      <View accessible accessibilityLabel={demo.description} style={{width:'100%',aspectRatio:840/870}}>
+        {!failed && <VideoView player={player} style={StyleSheet.absoluteFill}
+          contentFit="contain" nativeControls={false} onFirstFrameRender={()=>setShowPoster(false)} />}
+        {(failed || showPoster) && <Image source={demo.still} style={{width:'100%',height:'100%'}} resizeMode="contain"/>}
+      </View>
+      {failed ? <Text style={{color:'white',padding:12}}>Video unavailable. Follow the steps below.</Text> :
+        <View style={{flexDirection:'row',flexWrap:'wrap',justifyContent:'center',gap:8,padding:10}}>
+          {button('toggle',isPlaying?'Pause':'Play')}
+          {button('replay','Replay')}
+          {button('speed',rate===1?'0.5× speed':'1× speed',rate!==1)}
+        </View>}
     </View>
   );
 }
@@ -269,7 +287,7 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false}>
-            {/* GIF Demo */}
+            {/* Bundled video, photo guide or remote GIF */}
             {animation ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
               <View style={{flexDirection:'row', backgroundColor:'#fff'}}>
                 {guide.photos.map((photo,index)=><Image key={index} source={photo}

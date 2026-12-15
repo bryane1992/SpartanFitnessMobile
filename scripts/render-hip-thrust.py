@@ -1,103 +1,10 @@
 # Blender 3.4, headless. Generate the ascending half of a reversible rep.
-import bpy, math, sys
-from mathutils import Vector as V
+import sys
 from pathlib import Path
-from math import sin, cos, pi, sqrt
+sys.path.insert(0,str(Path(__file__).parent))
+from form_studio import *
 out=Path('.expo/hip')
 out.mkdir(exist_ok=True,parents=True)
-bpy.ops.wm.read_factory_settings(use_empty=True)
-sc=bpy.context.scene
-sc.render.engine='CYCLES'
-sc.cycles.samples=5
-sc.cycles.max_bounces=2
-sc.cycles.use_denoising=True
-sc.render.resolution_x=900
-sc.render.resolution_y=640
-sc.render.resolution_percentage=100
-sc.view_settings.view_transform='Standard'
-sc.world=bpy.data.worlds.new('Studio')
-sc.world.color=(.19,.22,.28)
-X,Y,Z=V((1,0,0)),V((0,1,0)),V((0,0,1))
-
-def mat(name,rgb,metal=0,rough=.56):
-    m=bpy.data.materials.new(name)
-    m.use_nodes=True
-    b=m.node_tree.nodes.get('Principled BSDF')
-    b.inputs['Base Color'].default_value=(*rgb,1)
-    b.inputs['Metallic'].default_value=metal
-    b.inputs['Roughness'].default_value=rough
-    return m
-skin=mat('Clay',(.52,.285,.17))
-hair=mat('Espresso',(.026,.014,.013))
-light=mat('Ivory',(.61,.67,.72))
-pants=mat('Compression',(.037,.068,.115))
-trim=mat('Stitch',(.095,.17,.25))
-red=mat('Gluteus maximus',(1,.069,.016),0,.7)
-rubber=mat('Graphite',(.015,.022,.034))
-steel=mat('Steel',(.16,.23,.31),.67,.35)
-floor=mat('Floor',(.036,.055,.084),0,.93)
-def finish(m,axis=None):
-    o=bpy.context.object
-    if m: o.data.materials.append(m)
-    if axis is not None: o.rotation_euler=axis.to_track_quat('Z','Y').to_euler()
-    return o
-def smooth(o):
-    for f in o.data.polygons:f.use_smooth=True
-    return o
-def oval(p,r,m,axis=Z):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=20,location=p)
-    o=finish(m,axis)
-    o.scale=r
-    return smooth(o)
-def box(p,r,m,b=.01):
-    bpy.ops.mesh.primitive_cube_add(size=1,location=p)
-    o=finish(m)
-    o.dimensions=r
-    bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
-    o.modifiers.new('Radius','BEVEL').width=b
-    o.modifiers[0].segments=5
-    return o
-def rod(a,b,r,m,n=32,bev=.002):
-    bpy.ops.mesh.primitive_cylinder_add(vertices=n,radius=r,depth=(b-a).length,location=(a+b)/2)
-    o=finish(m,b-a)
-    o.modifiers.new('Soft edges','BEVEL').width=bev
-    o.modifiers[0].segments=3
-    return o
-# Cross-sections perpendicular to each bone, with a stable lateral axis.
-def form(a,b,sections,m):
-    axis=(b-a).normalized()
-    normal=axis.cross(Y).normalized()
-    lateral=normal.cross(axis)
-    pts=[]; faces=[]; n=24
-    for i,section in enumerate(sections):
-        t,r,w,*offset=section
-        for j in range(n):
-            u=2*pi*j/n
-            pts.append(a.lerp(b,t)+normal*(r*cos(u)+sum(offset))+lateral*w*sin(u))
-            k=i*n+j
-            if i: faces.append((k-n,i*n+(j+1)%n-n,i*n+(j+1)%n,k))
-    faces.extend([tuple(reversed(range(n))),tuple(range(len(pts)-n,len(pts)))])
-    mesh=bpy.data.meshes.new(m.name)
-    mesh.from_pydata(pts,[],faces)
-    mesh.update()
-    o=bpy.data.objects.new(m.name,mesh)
-    sc.collection.objects.link(o)
-    o.data.materials.append(m)
-    o.modifiers.new('Shape','SUBSURF').levels=1
-    return smooth(o)
-
-def aim(o,p):o.rotation_euler=(p-o.location).to_track_quat('-Z','Y').to_euler()
-bpy.ops.object.camera_add(location=(1.96,-5.7,1.92))
-cam=sc.camera=bpy.context.object
-cam.data.type='ORTHO'
-cam.data.ortho_scale=1.99
-aim(cam,V((.401,0,.495)))
-for loc,power,size,color in [((-1,-2,3.4),162,2.1,(1,.87,.76)),((.4,1.5,2.3),148,1.7,(.62,.78,1)),((2.7,-.6,1.5),44,1.4,(.93,.96,1))]:
-    bpy.ops.object.light_add(type='AREA',location=loc)
-    l=bpy.context.object
-    l.data.energy=power;l.data.shape='DISK';l.data.size=size;l.data.color=color
-    aim(l,V((.4,0,.35)))
-box((0,0,-.025),(60,60,.05),floor)
 box((-.155,0,.38),(.31,1.02,.08),rubber,.021)
 box((-.155,0,.332),(.267,.96,.022),trim,.007)
 box((-.155,0,.292),(.079,.91,.065),steel)
@@ -150,6 +57,7 @@ def pose(i):
         if i==32: assert abs(k.x-foot.x)<.005 and abs(k.z-h.z)<.005
         form(h,k,[(-.11,.061,.068),(.045,.103,.086),(.28,.099,.089,.012),(.55,.08,.076,.014),(.83,.059,.061),(.99,.056,.055),(1.07,.029,.043)],pants)
         oval(h-.046*u-.031*v,(.095,.087,.104),red,u)
+        oval(h.lerp(k,.44)-(k-h).cross(Y).normalized()*.052+.027*s,(.038,.052,.143),orange,k-h)
         oval(k,(.051,.052,.057),pants)
         form(k,foot,[(-.04,.041,.044),(.1,.058,.055),(.33,.059,.054,-.013),(.51,.048,.042,-.012),(.8,.029,.033),(.97,.032,.033)],pants)
         rod(foot,foot+.203*(k-foot),.036,light)
@@ -180,7 +88,5 @@ def pose(i):
             tip=p+(.057-.003*abs(j-1))*X-.004*Z
             rod(p,tip,.009,skin)
             rod(tip,tip+.018*X-.016*Z,.0085,skin)
-    sc.render.filepath=str((out/('%03d.png'%i)).resolve())
-    bpy.ops.render.render(write_still=True)
-    for o in set(sc.objects)-static:bpy.data.objects.remove(o,do_unlink=True)
+    render(out,i,static)
 for i in map(int,sys.argv[sys.argv.index('--')+1:]): pose(i)
