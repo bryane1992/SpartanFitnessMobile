@@ -155,6 +155,81 @@ function testWorkoutDemos(library, animatedGuides) {
   }
   log('PASS warm-up, workout, WOD and cooldown GIF buttons open matching exercise IDs, including imported media');
 }
+// Exercise the chat handlers and persisted options against the same SQLite fixture.
+// Mock native controls and the date, keeping real scheduling, save and undo logic.
+async function testChatSwap({day,message,original,tomorrow,later}) {
+  const {date:tuesday,plan_id:followPlan}=original;
+  const {date:wednesday}=tomorrow;
+  const {date:friday}=later;
+  const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/components/CoachChat.js'),{
+    configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
+  });
+  const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'}};
+  let index=0,slots=[],mount=true,workout=original,refresh=0,calls=0;
+  const react={
+    createElement:(type,props,...children)=>({type,props,children}),
+    useRef(value){const i=index++;return slots[i]??={current:value};},
+    useState(value){const i=index++;slots[i]??=value;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
+    useEffect(f){if(mount)f();}
+  };
+  const state={currentPlanId:followPlan,loadTodayWorkout:async()=>{workout=await day(tuesday);},loadPlanOverview:async()=>{refresh++;}};
+  class Tuesday extends Date {constructor(...args){super(...(args.length?args:[tuesday+'T12:00:00']));}}
+  const deps={
+    'react':react,'react-native':native,
+    '../store/useSubscriptionStore':{default:selector=>selector({tier:'pro'})},
+    '../store/useWorkoutStore':{__esModule:true,default:{getState:()=>state}},
+    '../data/coachApi':{sendCoachMessage(){calls++; throw Error('Remote coach invoked');}},
+    '../core/planDates':{localDay:()=>tuesday}
+  };
+  const mod={};
+  new Function('require','exports','Date',code)(id=>deps[id]||load(id.replace(/^\.\.\//,'../src/')),mod,Tuesday);
+  const render=()=>{
+    index=0;
+    const root=mod.default({visible:true,workout,sessionId:'chat-swap-screen'});
+    mount=false;
+    const nodes=[];
+    function visit(v){if(Array.isArray(v))v.forEach(visit);else if(v?.children){nodes.push(v);visit(v.children);}}
+    visit(root);
+    return nodes;
+  };
+  const remount=async()=>{slots=[];mount=true;render();await new Promise(r=>setImmediate(r));};
+  const press=async label=>{
+    const button=render().find(n=>n.type==='button' && JSON.stringify(n.children).includes(label));
+    assert(button && !button.props.disabled,label);
+    await button.props.onPress();
+  };
+  const send=async text=>{
+    render().find(n=>n.type==='input').props.onChangeText(text);
+    await press('SEND');
+  };
+  const screen=()=>render().filter(n=>n.type==='text').map(n=>n.children.join('')).join('\n');
+  await remount();
+  await send(message);
+  assert.match(screen(),/1\. Tuesday, Dec 15 → PULL NATION\nWednesday, Dec 16 → QUAD DESTROYER/);
+  await remount();
+  assert.match(screen(),/Let Charlie decide/);
+  await send('yup');
+  assert.match(screen(),/Saved · Tuesday, Dec 15 → PULL NATION/);
+  assert.equal(workout.title,'PULL NATION');
+  assert.equal((await day(wednesday)).title,'QUAD DESTROYER');
+  assert.deepEqual(await day(friday),later);
+  await press('UNDO');
+  assert.match(screen(),/Restored · Tuesday, Dec 15 → QUAD DESTROYER/);
+  assert.deepEqual(workout,original);
+  assert.deepEqual(await day(wednesday),tomorrow);
+  assert.equal(refresh,2);
+  await send('swap today and tomorrow');
+  await press('Keep my workout');
+  assert.deepEqual(workout,original);
+  await send(message);
+  await press('Let Charlie decide');
+  assert.equal(workout.title,'PULL NATION');
+  await press('UNDO');
+  assert.deepEqual(workout,original);
+  assert.equal(calls,0);
+  log('PASS CoachChat Send, preview, remount, yup, save, refresh, Keep, delegation and Undo without network');
+}
+
 async function run() {
   testTimer();
   const {supabase}=load('../src/data/supabase');
@@ -551,6 +626,7 @@ async function run() {
       const offline=()=>assert.fail('Verified local swap should not need the model');
       const offer=(input,history=[],ask=offline)=>ctx().then(context=>prepareCoachReply(context,input,history,ask));
       const original=await day(tuesday),tomorrow=await day(wednesday),later=await day(friday);
+      await testChatSwap({day,message,original,tomorrow,later});
       assert(soreness(message));
       assert(soreness('my quads are cooked'));
       assert(!soreness('toast for breakfast on leg day'));
