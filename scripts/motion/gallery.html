@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GritOS · Movement library</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1360px;padding:32px 4vw 80px;background:#0d121a;color:#f4f7fd;font:16px/1.5 system-ui,sans-serif}
+header,.row,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer{justify-content:space-between}header{padding:0 0 20px;border-bottom:1px solid #334255}strong{font-size:19px;letter-spacing:2px;font-weight:900;color:#ff604d}
+h1{font-size:clamp(32px,6vw,64px);margin:28px 0 10px;letter-spacing:-.045em;line-height:1.1}p{color:#bbcbdd;margin:8px 0 26px}
+i{display:inline-block;height:10px;width:10px;border-radius:3px;background:#ff4935;margin-right:5px}i+i{background:#ffa22e;margin-left:14px}
+input,select,button,a{font:inherit;color:inherit;background:#1c2736;border:1px solid #37465b;border-radius:10px;padding:10px 14px;cursor:pointer;text-decoration:none}
+input{flex:1;min-width:180px;cursor:text}nav{position:sticky;top:0;padding:15px 0;background:#0d121afa;z-index:1}
+main{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:16px}
+button:hover,a:hover,button:focus-visible{border-color:#ff604d}main button{text-align:left;padding:0;overflow:hidden;background:#141e2a}
+img,video{display:block;width:100%;aspect-ratio:840/870;background:#101722;object-fit:contain}
+main img{aspect-ratio:1.37;object-fit:cover;object-position:50% 52%}
+b,small{display:block;padding:0 13px}b{margin-top:11px;letter-spacing:-.02em}small,output{color:#a7bad3}small{margin:3px 0 14px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+dialog{background:#101722;padding:10px;border:1px solid #405268;border-radius:14px;width:min(95vw,700px,76vh);max-height:96vh;color:white}
+dialog::backdrop{background:#05090fe8}footer{padding-top:10px;gap:6px}footer>*{font-size:14px;padding:9px}
+@media(max-width:560px){main{grid-template-columns:1fr 1fr;gap:9px}main button{min-width:0}b,small{padding:0 8px}small{font-size:11px}b{font-size:13px}input{flex-basis:100%}}
+</style>
+<header><strong>GRITOS</strong><span>Form videos</span></header>
+<h1>Movement library</h1>
+<p>Choose a movement to play its loop. Use the arrow keys to move between clips.<br><i></i>Primary muscles <i></i>Supporting muscles</p>
+<nav><input id="query" type="search" placeholder="Find a movement, muscle or piece of equipment" aria-label="Search movements">
+<select id="filter" aria-label="Category"><option value="">All categories</option></select><output></output></nav>
+<main></main>
+<dialog aria-label="Movement preview"><video muted loop controls playsinline></video>
+<footer><button id="prev" aria-label="Previous">&#8592;</button><button id="next" aria-label="Next">&#8594;</button>
+<button id="slow">0.5× speed</button><a target="_blank" rel="noopener">Open GIF</a><button id="close">Close</button></footer></dialog>
+<script>
+const clips=/*CLIPS*/[];
+const pick=s=>document.querySelector(s),modal=pick('dialog'),player=pick('video'),filter=pick('#filter'),query=pick('input');
+const files='../../assets/demos/';
+for(const c of [...new Set(clips.map(x=>x[2]))].sort())filter.add(new Option(c[0].toUpperCase()+c.slice(1),c));
+let shown=[],index=0,rate=1;
+function play(i){
+ index=(i+shown.length)%shown.length;
+ const [id,name]=shown[index];
+ player.src=files+id+'.mp4';player.poster=files+id+'.jpg';player.setAttribute('aria-label',name);
+ player.defaultPlaybackRate=player.playbackRate=rate;
+ pick('a').href=id+'.gif';
+ if(!modal.open)modal.showModal();
+ if(!matchMedia('(prefers-reduced-motion: reduce)').matches)player.play().catch(()=>{});
+}
+function refresh(){
+ const terms=query.value.trim().toLowerCase().split(/\s+/);
+ shown=clips.filter(x=>(!filter.value||filter.value===x[2])&&terms.every(w=>x.join(' ').toLowerCase().replaceAll('_',' ').includes(w)));
+ pick('output').textContent=shown.length+' of '+clips.length;
+ pick('main').replaceChildren(...shown.map(([id,name,c,tags],i)=>{
+   const button=document.createElement('button'),image=new Image(),title=document.createElement('b'),caption=document.createElement('small');
+   image.loading='lazy';image.alt='';image.src=files+id+'.jpg';
+   title.textContent=name;caption.textContent=tags;button.append(image,title,caption);button.onclick=()=>play(i);return button;
+ }));
+}
+query.oninput=filter.onchange=refresh;
+pick('#close').onclick=()=>modal.close();modal.onclose=()=>player.pause();
+pick('#prev').onclick=()=>play(index-1);pick('#next').onclick=()=>play(index+1);
+pick('#slow').onclick=()=>{rate=1.5-rate;player.playbackRate=rate;pick('#slow').textContent=(1.5-rate)+'× speed';};
+modal.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();play(index+(e.key==='ArrowLeft'?-1:1));}};
+refresh();
+</script></html>

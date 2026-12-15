@@ -1,5 +1,8 @@
 // Original GritOS loops, stored locally so the guide works offline.
+import { libraryLoops } from './libraryLoops';
+
 export const animatedGuides = {
+  ...libraryLoops,
   bench_press: {
     video: require('../../assets/demos/bench_press.mp4'),
     still: require('../../assets/demos/bench_press.jpg'),

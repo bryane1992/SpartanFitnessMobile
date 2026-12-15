@@ -134,7 +134,12 @@ async function run() {
   assert(player.playing && player.currentTime===0 && player.playbackRate===.5);
   assert.equal(controlGuide(player,'speed'),1);
   log('PASS guide loop, pause, replay and half speed with simulated player');
-  for (const id of ['bench_press','db_hip_thrust','kb_swings','wall_balls','burpees']) assert(animatedGuides[id],id);
+  // Every exercise in the bundled catalog must have a working demo except the one excluded event.
+  assert.deepEqual(library.filter(e=>!animatedGuides[e.id]).map(e=>e.id),['spear_throw']);
+  log('PASS',require('./motion/check.cjs')(animatedGuides),'generated poses, joint reach, floor clearance and labels');
+  const videoHashes = new Set();
+  const gifHashes = new Set();
+  const digest = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
   for (const [id,demo] of Object.entries(animatedGuides)) {
     assert(library.some(e=>e.id===id),id);
     assert.equal(path.basename(demo.video),id+'.mp4');
@@ -142,12 +147,17 @@ async function run() {
     assert.equal(video.toString('ascii',4,8),'ftyp');
     for(const box of ['moov','mdat','avc1']) assert(video.includes(Buffer.from(box)),id);
     const gif=fs.readFileSync(path.resolve(__dirname,'../docs/demos',id+'.gif'));
+    videoHashes.add(digest(video));
+    gifHashes.add(digest(gif));
+    assert.equal(path.basename(demo.still),id+'.jpg');
     assert.equal(gif.toString('ascii',0,6),'GIF89a');
     assert(gif.includes(Buffer.from('NETSCAPE2.0')));
     assert(gif.toString('latin1').split('\x21\xf9\x04').length>20);
     assert(fs.readFileSync(demo.still).readUInt16BE(0)===0xffd8);
     assert(demo.instructions.length && demo.targets.length && demo.description);
   }
+  assert.equal(videoHashes.size,Object.keys(animatedGuides).length);
+  assert.equal(gifHashes.size,videoHashes.size);
   log('PASS',Object.keys(animatedGuides).length,'bundled animation, still frame and muscle labels');
   const missing=library.filter(e=>!offlineGuides[e.id] && !animatedGuides[e.id]);
   for (const [id,guide] of Object.entries(offlineGuides)) {
@@ -171,7 +181,7 @@ async function run() {
     ['# Exercise media audit','','Run node scripts/eval-offline.cjs --media-report to refresh.','',
      Object.keys(offlineGuides).length+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
      '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.','',
-     '## Original movement guides','',
+     '## Original movement guides','','[Browse all local clips](demos/gallery.html) by exercise, equipment or muscle.','',
      'Red marks primary targets and orange marks selected supporting muscles. The highlights are illustrations and do not measure muscle activation.','',
      ...Object.keys(animatedGuides).map(id=>'- '+library.find(e=>e.id===id).name+' · [GIF](demos/'+id+'.gif) · [MP4](../assets/demos/'+id+'.mp4)'),'',
      'See [production instructions and references](FORM_GUIDES.md).','',

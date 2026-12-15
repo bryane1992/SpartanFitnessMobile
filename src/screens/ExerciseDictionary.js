@@ -18,7 +18,7 @@ import ExerciseDetailModal from '../components/ExerciseDetailModal';
 
 const API_BASE = 'https://exercisedb-api.vercel.app/api/v1';
 
-const localVideos=seedExercises().filter(e=>animatedGuides[e.id]);
+const localVideos=seedExercises().filter(e=>animatedGuides[e.id]).sort((a,b)=>a.name.localeCompare(b.name));
 const MUSCLE_FILTERS = [
   { id: 'all', label: 'ALL' },
   { id: 'videos', label: 'FORM VIDEOS' },
@@ -62,15 +62,16 @@ export default function ExerciseDictionary({ navigation }) {
     const version=++latest.current;
     const queryText=searchQuery.toLowerCase().trim();
     const videos=localVideos.filter(e=>{
-      const terms=[e.name,e.name.replace(/^DB /,'Dumbbell ').replace(/^KB /,'Kettlebell '),
+      const terms=[e.name,e.id.replace(/_/g,' '),e.name.replace(/^DB /,'Dumbbell ').replace(/^KB /,'Kettlebell '),
         e.id==='bench_press'?'barbell bench press':'', e.id==='wall_balls'?'medicine ball wall balls':''];
       return terms.some(term=>term.toLowerCase().includes(queryText)) &&
         (muscleFilter==='videos' || muscleFilter==='all' || muscleFilter===e.muscle_group) &&
-        (equipFilter==='all' || equipFilter===e.category);
+        (equipFilter==='all' || equipFilter===e.category || e.equipment_required.includes(equipFilter)
+          || (equipFilter==='bodyweight' && !e.equipment_required.length));
     });
     if (muscleFilter==='videos') {
       setExercises(videos);
-      setTotalCount(localVideos.length);
+      setTotalCount(videos.length);
       setLoading(false);
       return;
     }

@@ -141,10 +141,12 @@ const SCREEN_WIDTH = Dimensions.get('window').width;
 
 export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
   const [exercise, setExercise] = useState(null);
+  const [photoMode, setPhotoMode] = useState(false);
   const [gifLoading, setGifLoading] = useState(true);
   const [gifError, setGifError] = useState(false);
 
   useEffect(() => {
+    setPhotoMode(false);
     if (visible && exerciseId) {
       setGifLoading(true);
       setGifError(false);
@@ -267,7 +269,9 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
   const animation = animatedGuides[exercise?.id];
   const guide = offlineGuides[exercise?.id];
   const demo = demoPages[exercise?.id];
-  const instructions = animation?.instructions || guide?.instructions || list(exercise?.instructions);
+  const showPhotos = photoMode && Boolean(guide);
+  const instructions = showPhotos ? guide.instructions
+    : animation?.instructions || guide?.instructions || list(exercise?.instructions);
   const targetMuscles = animation?.targets || list(exercise?.target_muscles);
   const secondaryMuscles = animation?.secondary || list(exercise?.secondary_muscles);
   const equipmentRequired = list(exercise?.equipment_required);
@@ -288,7 +292,21 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 
           <ScrollView showsVerticalScrollIndicator={false}>
             {/* Bundled video, photo guide or remote GIF */}
-            {animation ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
+            {animation && guide ? (
+              <View style={styles.guideModes}>
+                {['Form video', 'Photo steps'].map((label, index) => {
+                  const selected = showPhotos === (index === 1);
+                  return (
+                    <TouchableOpacity key={label} accessibilityRole="button" accessibilityState={{selected}}
+                      onPress={() => setPhotoMode(index === 1)}
+                      style={[styles.guideOption, selected && styles.guideSelected]}>
+                      <Text style={styles.guideLabel}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
+            {animation && !showPhotos ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
               <View style={{flexDirection:'row', backgroundColor:'#fff'}}>
                 {guide.photos.map((photo,index)=><Image key={index} source={photo}
                   accessibilityLabel={exercise.name+' position '+(index+1)}
@@ -439,6 +457,10 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
 }
 
 const styles = StyleSheet.create({
+  guideModes: {flexDirection:'row', padding:8, gap:6, backgroundColor:'#101722'},
+  guideOption: {flex:1, minHeight:44, alignItems:'center', justifyContent:'center', borderRadius:9},
+  guideSelected: {backgroundColor:'#384758'},
+  guideLabel: {color:'#fff', fontWeight:'700'},
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.85)',
