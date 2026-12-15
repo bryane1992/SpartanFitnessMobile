@@ -654,6 +654,8 @@ export async function getWorkoutForDate(date, planId) {
     ? await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? AND plan_id = ?', [date, planId])
     : await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? ORDER BY id DESC', [date]);
   if (!day) return null;
+  // A coach recovery day keeps its original rows for undo, hidden from active workouts.
+  if (day.is_rest_day) return { ...day, blocks: [] };
 
   const blocks = await database.getAllAsync(
     'SELECT * FROM plan_blocks WHERE plan_day_id = ? ORDER BY sort_order',
@@ -793,9 +795,9 @@ export async function getPlanOverview(planId) {
   const database = await getDatabase();
   return database.getAllAsync(
     'SELECT d.id,d.date,d.day_of_week,d.week_number,d.phase,d.title,d.focus,d.emoji,d.is_rest_day,d.is_completed, '+
-    "(SELECT b.name FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_name, "+
-    "(SELECT b.time_cap FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_cap, "+
-    "(SELECT b.type FROM plan_blocks b WHERE b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
+    "(SELECT b.name FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_name, "+
+    "(SELECT b.time_cap FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_cap, "+
+    "(SELECT b.type FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
     'FROM plan_days d WHERE d.plan_id = ? ORDER BY d.date',
     [planId]
   );
@@ -2328,7 +2330,7 @@ export async function getFullPlanContext(planId) {
               END, ' | '
             ) as summary
      FROM plan_days pd
-     LEFT JOIN plan_blocks pb ON pb.plan_day_id = pd.id
+     LEFT JOIN plan_blocks pb ON pb.plan_day_id = pd.id AND pd.is_rest_day = 0
      LEFT JOIN plan_exercises pe ON pe.plan_block_id = pb.id
      LEFT JOIN exercises e ON e.id = pe.exercise_id
      WHERE pd.plan_id = ?

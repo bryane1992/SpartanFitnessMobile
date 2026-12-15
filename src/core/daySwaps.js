@@ -28,9 +28,9 @@ export function muscleTargets(day) {
       if (group==='arms' && /curl|bicep|tricep|pushdown|skull/i.test(id)) {
         add(/curl|bicep/i.test(id)?'biceps':'triceps');
       } else add(group);
-      if (/squat|deadlift|lunge|run|jump|thruster|wall_ball|swing|bike|burpee|step_up/.test(id)) targets.add('legs');
-      if (/push_up|press|burpee|thruster/.test(id)) targets.add('push');
-      if (/pull_up|chin_up|row/.test(id)) targets.add('pull');
+      if (/squat|deadlift|lunge|(?:^|_)run(?:_|$)|jog|jump|thruster|wall_ball|swing|bike|burpee|step_up|leg_press|rowing_machine|double_under/.test(id)) targets.add('legs');
+      if (/push_up|press|burpee|thruster/.test(id) && !/leg_press/.test(id)) targets.add('push');
+      if (/pull_up|chin_up|(?:^|_)row/.test(id)) targets.add('pull');
       if (group==='full_body') {
         let secondary=e.secondary_muscles;
         if (typeof secondary==='string') {
@@ -45,12 +45,21 @@ export function muscleTargets(day) {
   return targets;
 }
 
+// A curl finisher on push day shouldn't turn that session into a second pull day.
+// Keep WODs and runs in the check. For an accessories-only day, use the entire session.
+function primaryTargets(day) {
+  if (!day || day.is_rest_day) return new Set();
+  const main=day.blocks.filter(b=>!/warm|cool/i.test(b.name) &&
+    (b.has_gps || b.is_amrap || (b.exercises.length && !/^(?:accessories|core(?: finisher)?)$/i.test(b.name))));
+  return muscleTargets(main.length ? {...day,blocks:main} : day);
+}
+
 export function swapConflicts(schedule,a,b) {
   const after=d=>schedule.get(d===a?b:d===b?a:d);
   const conflicts=[];
   for (const left of new Set([addDays(a,-1),a,addDays(b,-1),b])) {
     const right=addDays(left,1);
-    const x=muscleTargets(after(left)),y=muscleTargets(after(right));
+    const x=primaryTargets(after(left)),y=primaryTargets(after(right));
     if (!x.size || !y.size) continue;
     const same=[...x].filter(g=>y.has(g));
     if ([...x,...y].some(g=>g==='unknown' || g==='full body')) same.push('possible overlap');
@@ -66,7 +75,7 @@ export function dayRequest(input,ctx) {
       /\b(pain\w*|sore\w*|injur\w*|hurt\w*|exercise|sets?|reps?|instead of)\b/i.test(input)) return null;
   const tokens=input.toLowerCase().replace(/days\b/g,'day').match(/\b(?:today|tomorrow|mon(?:day)?|tue(?:sday|s)?|wed(?:nesday)?|thu(?:rsday|rs)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d\d-\d\d)\b/g) || [];
   if (!tokens.length && !/\b(?:days?|(?:whole|full|entire) workout)\b/i.test(input)) return null;
-  if (tokens.length===1 && !/\b(?:day|days|workouts?|session|training|rest)\b/i.test(input) && !/^(?:please )?(?:swap|switch|move|trade) (?:to |with )?(?:today|tomorrow|[a-z]+day)\b/i.test(input)) return null;
+  if (tokens.length===1 && !/\b(?:day|days|workouts?|session|training|rest|pull|pool|push)\b/i.test(input) && !/^(?:please )?(?:swap|switch|move|trade) (?:to |with )?(?:today|tomorrow|[a-z]+day)\b/i.test(input)) return null;
   if (tokens.length>2 || /\b(next|last|previous)\s+(week|mon|tue|wed|thu|fri|sat|sun)/i.test(input)) return {ambiguous:true};
   const dates=tokens.map(t=>{
     if (t==='today') return ctx.today;
@@ -89,13 +98,27 @@ export async function inspectSwap(planId,a,b,cache=new Map()) {
   return {source,target,conflicts:swapConflicts(cache,a,b)};
 }
 
+function blockedReason(source,date,pair,cache) {
+  const day=cache.get(source),other=cache.get(date);
+  if (!day || !other) return 'I don’t have workouts for both dates.';
+  if (started(day) || started(other)) {
+    const locked=started(day)?day:other;
+    return dayLabel(locked.date)+' already has logged work. I won’t move it.';
+  }
+  if (day.is_rest_day && other.is_rest_day) return 'Both days are already rest days.';
+  if (!pair?.conflicts.length) return '';
+  const move='Moving '+other.title+' to '+dayLabel(source)+' puts '+day.title+' on '+dayLabel(date)+'. ';
+  return move+'That would mean back-to-back training on '+pair.conflicts.join(' and ')+'.';
+}
+
 export async function dayOptions(ctx,request,cache=new Map()) {
   const {source,target}=request;
   const options=[];
   if (request.ambiguous) return {options,message:'Which two dates should I swap? Use YYYY-MM-DD for both.'};
   const available=date=>date>=ctx.today && ctx.fullPlanContext.some(d=>d.date===date && !d.is_completed);
   if (!available(source) || (target && (!available(target) || source===target)))
-    return {options,message:'Choose two different unfinished dates in this plan.'};
+    return {options,message:source===target ? 'Those are the same day. Choose two different dates.' :
+      dayLabel(!available(source)?source:target)+' is past, completed or outside this plan. Choose an upcoming, unstarted session.'};
   if (source===ctx.workout.date && started(ctx.workout))
     return {options,message:'You’ve already logged work on '+dayLabel(source)+'. I left both the workout and your log in place.'};
   const dates=ctx.fullPlanContext.filter(d=>available(d.date) && d.date!==source && d.date!==target &&
@@ -106,40 +129,84 @@ export async function dayOptions(ctx,request,cache=new Map()) {
   for (const date of dates) {
     const pair=await inspectSwap(ctx.workout.plan_id,source,date,cache);
     if (!pair || pair.conflicts.length) {
-      if (date===target) reason=pair ? 'That swap would repeat training targets on '+pair.conflicts.join(' and ')+'. ' :
-        'That pair includes logged work or two rest days. ';
+      if (date===target || !reason) reason=blockedReason(source,date,pair,cache)+' ';
       continue;
     }
     options.push({recommended:!options.length,action:{type:'swapDay',date1:source,date2:date}});
     if (options.length===3) break;
   }
-  return {options,message:reason+(options.length?'Here’s how the schedule would look after each swap.':
-    'I couldn’t find a clear swap within a week of '+dayLabel(source)+'. Your plan is unchanged.')};
+  if (options.length) return {options,message:(target?reason:'')+'Here’s how the schedule would look after each swap.'};
+  return {options,message:(reason || 'There isn’t another unfinished day in this plan within seven days. ')+
+    'I’d keep the other days in place. If you need recovery, tell me what feels tired and I’ll adapt today.'};
 }
 
-export async function recoveryChoices(ctx,input,cache=new Map()) {
-  const day=ctx.workout;
-  if (!soreness(input) || started(day) || day.is_rest_day || day.date<ctx.today) return [];
+// Check the actual contents of a candidate, including its conditioning and accessories.
+// A session named "Pull" may still include lower-body work.
+function recoveryBlocker(target,input,injuries) {
+  if (target.is_rest_day) return '';
   const upper=/\b(?:upper[ -]body|arms?|shoulders?|chest|bench|back|elbows?)\b/i.test(input);
-  const lower=/legs?|quads?|shin|calves|hamstrings?|glutes?|lower body/i.test(input);
+  const lower=/\b(?:legs?|quads?|shins?|calves|hamstrings?|glutes?|lower[ -]body)\b/i.test(input);
+  if (upper) return 'You mentioned upper-body soreness, so I’d avoid bringing '+target.title+' forward.';
+  if (injuries?.some(i=>i.severity==='severe')) return 'There’s an active injury on your profile, so I’d avoid adding training today.';
+  if (!lower) return 'I don’t know which muscles are tired, so I’d avoid bringing another workout forward.';
+  const work=target.blocks.filter(b=>!/warm|cool/i.test(b.name));
+  const rows=work.flatMap(b=>b.exercises);
+  const leg=rows.find(e=>muscleTargets({blocks:[{name:'Work',exercises:[e]}]}).has('legs') ||
+    /deadlift|squat|lunge|jump|clean|snatch|carry|thruster|swing|\brun\b/i.test(e.name));
+  if (leg || work.some(b=>b.has_gps || /run/i.test(b.type)))
+    return target.title+' includes '+(leg?.name || 'running')+', so moving it to today would still work your legs.';
+  if (!rows.length || work.some(b=>!b.exercises.length) || !rows.every(e=>/^(back|chest|shoulders|arms|biceps|triceps|core|abs|lats)$/i.test(e.muscle_group)))
+    return 'I can’t verify that every block of '+target.title+' avoids leg work.';
+  return '';
+}
+
+// Check the alternative separately: bring tomorrow forward and rest tomorrow.
+// It is never an ordinary swap and must be explicitly selected.
+export async function inspectMoveAndRest(planId,source,target,cache=new Map()) {
+  if (target!==addDays(source,1)) return null;
+  const pair=await inspectSwap(planId,source,target,cache);
+  if (!pair || pair.source.is_rest_day || pair.target.is_rest_day || !pair.conflicts.length) return null;
+  const adjusted=new Map(cache);
+  adjusted.set(source,{...pair.source,is_rest_day:1});
+  return swapConflicts(adjusted,source,target).length ? null : pair;
+}
+
+export async function recoveryOptions(ctx,input,cache=new Map(),requested) {
+  const day=ctx.workout;
   const options=[];
-  const candidates=ctx.fullPlanContext.filter(d=>d.date>day.date && d.date<=addDays(day.date,7) && !d.is_completed);
-  for (const d of candidates.sort((a,b)=>Number(b.is_rest_day)-Number(a.is_rest_day))) {
+  if (!soreness(input) || started(day) || day.is_rest_day || day.date<ctx.today) return {options};
+  if (!ctx.fullPlanContext?.length) return {options,reason:'I can’t see the upcoming schedule to verify a swap.'};
+  const candidates=ctx.fullPlanContext.filter(d=>d.date>day.date && d.date<=addDays(day.date,7));
+  // Explain the exact date first, even if another day would make a better choice.
+  const first=requested || candidates[0]?.date;
+  const ordered=candidates.sort((a,b)=>Number(b.date===first)-Number(a.date===first) ||
+    Number(b.is_rest_day)-Number(a.is_rest_day));
+  let move;
+  let reason=requested && !ordered.some(d=>d.date===requested)
+    ? 'I can only check the next seven days of this plan for a recovery swap.' : '';
+  for (const d of ordered) {
     if (options.some(o=>o.rest===!!d.is_rest_day)) continue;
-    if (!d.is_rest_day && (!lower || upper || ctx.injuries?.some(i=>i.severity==='severe'))) continue;
     const pair=await inspectSwap(day.plan_id,day.date,d.date,cache);
-    if (!pair || pair.conflicts.length) continue;
-    const target=pair.target;
-    if (!target.is_rest_day) {
-      const work=target.blocks.filter(b=>!/warm|cool/i.test(b.name));
-      const rows=work.flatMap(b=>b.exercises);
-      if (!rows.length || work.some(b=>b.is_amrap || b.has_gps) || muscleTargets(target).has('legs') ||
-          !rows.every(e=>/^(back|chest|shoulders|arms|biceps|triceps|core|abs|lats)$/i.test(e.muscle_group) &&
-            !/deadlift|squat|lunge|jump|clean|snatch|carry|thruster|swing|run/i.test(e.name))) continue;
+    const body=pair && recoveryBlocker(pair.target,input,ctx.injuries);
+    const blocker=body || blockedReason(day.date,d.date,pair,cache);
+    if (blocker) {
+      if (d.date===first) {
+        reason=blocker;
+        if (day.date===ctx.today && pair?.conflicts.length && !body &&
+            await inspectMoveAndRest(day.plan_id,day.date,d.date,cache)) {
+          move={type:'moveAndRest',dayId:day.id,date1:day.date,date2:d.date};
+        }
+      }
+      continue;
     }
-    options.push({rest:!!target.is_rest_day,recommended:!!target.is_rest_day,
+    options.push({rest:!!pair.target.is_rest_day,recommended:!!pair.target.is_rest_day,
       action:{type:'swapDay',date1:day.date,date2:d.date}});
-    if (options.length===2) break;
+    if (d.date===requested || options.length===2) break;
   }
-  return options;
+  options.sort((a,b)=>Number(b.rest)-Number(a.rest));
+  return {options,move:!options.length ? move : undefined,reason:requested || !options.length ? reason : ''};
+}
+
+export async function recoveryChoices(ctx,input,cache) {
+  return (await recoveryOptions(ctx,input,cache)).options;
 }

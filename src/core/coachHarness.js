@@ -1,7 +1,7 @@
 import * as data from '../data/database';
 
-import {upcomingLoads, soreness} from './coachFollowup';
-import {inspectSwap, dayLabel} from './daySwaps';
+import {upcomingLoads, soreness, started} from './coachFollowup';
+import {inspectSwap, inspectMoveAndRest, dayLabel} from './daySwaps';
 
 const rowCommands = ['swap','adjustWeight','adjustReps','addNote','removeExercise'];
 const dateCommands = ['swapWodOnDate','removeWodOnDate','clearStrengthOnDate','clearWarmupOnDate','addExerciseOnDate'];
@@ -36,6 +36,10 @@ export function validAction(a, ctx) {
     case 'addExerciseOnDate': return add && ['main','warmup',undefined].includes(a.blockPreference);
     case 'swapWod': return !!block?.is_amrap && !!wod;
     case 'swapWodOnDate': return !!wod;
+    case 'moveAndRest':
+    case 'restToday': return ctx.offerRest===true && ctx.workout?.date===ctx.today &&
+      a.dayId===ctx.workout.id && !ctx.workout.is_rest_day && !started(ctx.workout) &&
+      (a.type==='restToday' || (ctx.moveTarget && a.date1===ctx.today && a.date2===ctx.moveTarget.date && day(a.date2)));
     case 'swapDay': return a.date1!==a.date2 && day(a.date1) && day(a.date2);
     case 'clearStrengthOnDate': case 'clearWarmupOnDate': case 'removeWodOnDate': return true;
     case 'flagInjury': return text(a.bodyPart) && ['mild','moderate','severe',undefined].includes(a.severity);
@@ -60,6 +64,8 @@ export function describe(a,ctx) {
     case 'addNote': return name+' · '+a.note;
     case 'removeExercise': return 'Skip '+name;
     case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
+    case 'moveAndRest': return dayLabel(a.date1)+' → '+ctx.moveTarget.title+'\n'+dayLabel(a.date2)+' → REST DAY\nSkip '+ctx.workout.title+' this week';
+    case 'restToday': return 'Rest today instead of '+ctx.workout.title+' · keep all other days';
     case 'swapDay': {
       const title=date=>ctx.swapTargets?.[date]?.title || ctx.fullPlanContext.find(d=>d.date===date)?.title || 'Workout';
       return dayLabel(a.date1)+' → '+title(a.date2)+'\n'+dayLabel(a.date2)+' → '+title(a.date1);
@@ -81,10 +87,10 @@ export function coachChoices(response,ctx,request,allowFallback=true) {
   function add(actions, recommended=false) {
     if (!Array.isArray(actions) || !actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) return;
     if (ctx.workout?.is_completed && !ctx.loadTarget && actions.some(a=>a.type!=='swapDay')) return;
-    if (actions.length>1 && actions.some(a=>a.type==='swapDay')) return;
+    if (actions.length>1 && actions.some(a=>['swapDay','restToday','moveAndRest'].includes(a.type))) return;
     if (ctx.loadTarget && actions.some(a=>!['nextLoad','capLoads'].includes(a.type))) return;
     if (injury && actions.some(a=>!(a.type==='swapDay' && ctx.recoveryDates?.includes(a.date2)) &&
-      !['flagInjury','removeExercise','swap','adjustReps','adjustWeight'].includes(a.type))) return;
+      !['restToday','moveAndRest','flagInjury','removeExercise','swap','adjustReps','adjustWeight'].includes(a.type))) return;
     const label=actions.map(a=>describe(a,ctx)).join(' · ');
     if (!options.some(o=>o.label===label)) options.push({label,actions,recommended:!!recommended});
   }
@@ -155,6 +161,15 @@ async function apply(a,ctx,db) {
     case 'addExerciseOnDate': return data.addExerciseOnDate(a.date,...args,a.blockPreference||'main');
     case 'swapWod': return data.swapWodBlock(Number(a.planBlockId),a.newWodId);
     case 'swapWodOnDate': return data.swapWodOnDate(a.date,a.newWodId);
+    case 'moveAndRest':
+    case 'restToday': {
+      // Preserve the original blocks and exercises for undo. Never mark work complete.
+      const result=await db.runAsync(
+        "UPDATE plan_days SET is_rest_day=1, title='REST DAY', focus='Recovery' WHERE id=? AND plan_id=? AND date=? AND is_completed=0 AND is_rest_day=0",
+        [a.dayId,ctx.workout.plan_id,ctx.today]);
+      if (result.changes!==1) return false;
+      return a.type==='restToday' || data.swapWorkoutDays(a.date1,a.date2,ctx.workout.plan_id);
+    }
     case 'swapDay': return data.swapWorkoutDays(a.date1,a.date2,ctx.workout.plan_id);
     case 'clearStrengthOnDate': return data.clearStrengthOnDate(a.date);
     case 'clearWarmupOnDate': return data.clearWarmupOnDate(a.date);
@@ -191,6 +206,7 @@ function changes(before,after) {
 }
 export async function commitChoice(actions,ctx,sessionId) {
   if(!actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) throw new Error('Invalid proposal');
+  if (actions.length>1 && actions.some(a=>['restToday','moveAndRest'].includes(a.type))) throw new Error('Separate rest from other edits');
   const db=await data.getDatabase();
   let receipt;
   await db.withTransactionAsync(async()=>{
@@ -208,8 +224,13 @@ export async function commitChoice(actions,ctx,sessionId) {
       }
       if ((a.newExerciseId && !ids.has(a.newExerciseId)) || (a.exerciseId && !ids.has(a.exerciseId))) throw new Error('Equipment changed');
     }
+    const move=actions.find(a=>a.type==='moveAndRest');
+    if (move) {
+      const pair=await inspectMoveAndRest(fresh.plan_id,move.date1,move.date2);
+      if (!pair || JSON.stringify(pair.target)!==JSON.stringify(ctx.moveTarget)) throw new Error('Stale recovery move');
+    }
     for (const date of new Set(actions.flatMap(a=>[a.date,a.date1,a.date2]).filter(Boolean))) {
-      if (actions.some(a=>a.type==='swapDay')) continue;
+      if (move || actions.some(a=>a.type==='swapDay')) continue;
       const targets=await db.getAllAsync('SELECT plan_id,is_completed FROM plan_days WHERE date=?',[date]);
       if (targets.length!==1 || targets[0].plan_id!==fresh.plan_id || targets[0].is_completed) throw new Error('Stale target');
     }
@@ -225,11 +246,16 @@ export async function commitChoice(actions,ctx,sessionId) {
     }
     const diff=changes(before,await snapshot(db));
     if(!diff.length) throw new Error('No change');
-    const content='Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
+    const rest=actions[0].type==='restToday';
+    const content=rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. The rest of your schedule is unchanged.'
+      : 'Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
     await data.saveCoachMessage(sessionId,'assistant',content,actions);
     const swap=actions.find(a=>a.type==='swapDay');
-    const undoContent=swap
+    const undoContent=move
+      ? 'Restored · '+dayLabel(move.date1)+' → '+fresh.title+'\n'+dayLabel(move.date2)+' → '+ctx.moveTarget.title
+      : swap
       ? 'Restored · '+[swap.date1,swap.date2].map(date=>dayLabel(date)+' → '+ctx.swapTargets[date].title).join('\n')
+      : rest ? 'Restored · '+dayLabel(ctx.today)+' → '+ctx.workout.title
       : 'Undone · '+content.slice(8);
     receipt={diff,content,undoContent};
   });

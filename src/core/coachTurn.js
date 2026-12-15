@@ -1,6 +1,7 @@
+import {addDays} from './planDates';
 import {coachChoices} from './coachHarness';
 import {affirmative, injuryLanguage, loadChoices, singleVerifiedSwap, soreness, started} from './coachFollowup';
-import {dayLabel, dayOptions, dayRequest, inspectSwap, recoveryChoices} from './daySwaps';
+import {dayLabel, dayOptions, dayRequest, inspectSwap, recoveryOptions} from './daySwaps';
 
 // Prose can prompt a fresh check, but can never provide permission or edit targets.
 function mentionsExchange(text='') {
@@ -22,19 +23,54 @@ export function clarifyChoice(pending,text) {
   return null;
 }
 
-function recoveryMessage(ctx,choices) {
+// Only carry a concern through related turns. A saved change or a new subject
+// ends it, even in a restored chat with an old "no clear swap" answer.
+function recoveryThread(history) {
+  const concerns=[];
+  for (const m of history.slice(-12).reverse()) {
+    if (m.role==='assistant') {
+      if (/^(Saved|Undone|Restored) ·|^Kept this workout/i.test(m.content)) break;
+      continue;
+    }
+    if (injuryLanguage(m.content)) break;
+    if (soreness(m.content)) concerns.push(m.content);
+    else if (!affirmative(m.content) && !asksForPlan(m.content) && !mentionsExchange(m.content) &&
+      !/\b(?:tomorrow|pull|pool|option|why|your call|you decide)\b/i.test(m.content)) break;
+  }
+  return concerns;
+}
+
+const asksForPlan=input=>/\b(?:what (?:do|should|can|would) (?:i|we|you) (?:do|recommend|suggest|advise)|what (?:now|then|next)|what['’]s (?:your|the) (?:advice|plan|recommendation)|any (?:suggestions|ideas)|help me decide|you decide|your call|i (?:don['’]?t know|am unsure)|what else|now what|so what)\b/i.test(input);
+
+function recoveryMessage(ctx,choices,reason,advice,requested,move) {
   const day=ctx.workout;
   if (!day || day.date<ctx.today) return 'Open today’s workout or an upcoming day to check swaps. Nothing changed.';
-  if (day.is_rest_day) return dayLabel(day.date)+' is already a rest day. Nothing changed.';
-  if (started(day)) return 'You’ve logged work on '+dayLabel(day.date)+'. I can’t move a started session. Your log is intact. Which remaining exercise should we change?';
-  if (!choices.length) return 'I couldn’t find an unstarted rest day or suitable workout in the next seven days that avoids back-to-back muscle groups. Nothing moved. Which exercise would you like to change instead?';
-  return choices[0].rest ? 'I’d move your rest day forward. Each option shows both days after the swap.'
-    : 'I found a session without lower-body work in its main blocks. Here’s where both workouts would go.';
+  if (day.is_rest_day) return dayLabel(day.date)+' is already a rest day. I’d keep it for recovery and leave the next workout in place.';
+  if (started(day)) return 'You’ve logged work on '+dayLabel(day.date)+'. I’d stop here for today and leave the remaining sets unlogged. I’ll keep your recorded work and the rest of the week intact.';
+  const tomorrow=ctx.fullPlanContext?.find(d=>d.date===addDays(day.date,1));
+  const next=tomorrow ? ' Keep '+tomorrow.title+' on '+dayLabel(tomorrow.date)+'.' : '';
+  const why=reason ? reason+' ' : '';
+  if (!choices.length) {
+    if (day.date!==ctx.today) return why+'I’d leave '+dayLabel(day.date)+' in place and reassess on the day. Nothing moved.';
+    if (advice) return 'My pick is rest today.'+next+' Skip this session of '+day.title+' without doubling up later. You can undo this in chat.';
+    const pick='I’d take today off and skip '+day.title+'.'+next;
+    if (requested && move) return why+'You could do '+tomorrow.title+' today and rest tomorrow if you skip '+day.title+'. My pick is rest today.';
+    return requested ? why+pick : pick+' '+(why.trim() || 'There’s no suitable unstarted session to bring forward.');
+  }
+  const best=choices[0];
+  const date=best.action.date2;
+  const title=ctx.fullPlanContext.find(d=>d.date===date)?.title;
+  if (advice) return 'My pick is option 1. '+(best.rest ? 'Take the rest day' : 'Do '+title)+' on '+dayLabel(day.date)+
+    ' and save '+day.title+' for '+dayLabel(date)+'. Only those two days change.';
+  const suggestion=best.rest ? 'I’d bring your rest day forward' : 'I’d bring '+title+' forward';
+  return why+suggestion+' and move '+day.title+' to '+dayLabel(date)+'.';
 }
 
 // Prepare the same checked proposal for button taps, typed replies and restored chat.
 // Never store an actionable exchange until both workouts and their neighbors are checked.
 export async function prepareCoachReply(ctx,text,history,askModel) {
+  // Per-turn approvals come only from the local checks below.
+  ctx={...ctx,offerRest:false,moveTarget:undefined,recoveryDates:[]};
   const {workout,today,alternatives,allowedIds,weightCaps,availableWods=[],injuries=[],fullPlanContext=[]}=ctx;
   const last=history[history.length-1];
   const oldOffer=(affirmative(text) || /^(?:you decide|your call|you pick|do what you think is best(?: coach)?)[.!]*$/i.test(text.trim())) && last?.role==='assistant' && !last.options?.length &&
@@ -43,18 +79,32 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
   const requestText=oldOffer && recentUser.length ? recentUser[0].content : text;
   const cache=new Map();
   let request=dayRequest(requestText,ctx);
-  const recovery=soreness(requestText) && !/\b(?:swap|switch|replace|skip|remove|change|adjust)\b.{0,40}\b(?:exercise|sets?|reps?|weight)\b/i.test(requestText);
+  const prior=recoveryThread(history);
+  const advice=asksForPlan(text) && prior.length>0 && !soreness(text) && !request;
+  const exerciseEdit=/\b(?:swap|switch|replace|skip|remove|change|adjust)\b.{0,40}\b(?:exercise|sets?|reps?|weight)\b/i.test(requestText);
+  const sameDay=request?.source===workout?.date && !!request?.source;
+  const related=advice || sameDay || /^(?:and |but )?(?:why(?: not)?|what about tomorrow(?:['’]s (?:pull|pool))?)\??$/i.test(text.trim());
+  const recovery=!exerciseEdit && !injuryLanguage(text) && (soreness(requestText) || (related && prior.length>0));
+  if (recovery && !request && /\btomorrow\b/i.test(requestText) && workout?.date===today)
+    request={source:today,target:addDays(today,1)};
   const retryPrefix=oldOffer ? 'That suggestion didn’t have a confirmed swap. I checked your schedule again. ' : '';
   if (oldOffer && !recovery && !request && workout && !injuryLanguage(requestText)) request={source:workout.date};
 
   let response;
   if (recovery) {
-    // A follow-up about legs must not discard an upper-body concern in this exchange.
-    const earlier=recentUser.find(m=>m.content!==requestText && soreness(m.content));
-    const constraints=earlier ? requestText+' '+earlier.content : requestText;
-    const choices=await recoveryChoices(ctx,constraints,cache);
+    const constraints=[soreness(requestText) ? requestText : '',...prior].join(' ');
+    const {options:choices,reason,move}=await recoveryOptions(ctx,constraints,cache,request?.target);
     ctx.recoveryDates=choices.map(o=>o.action.date2);
-    response={options:choices,message:recoveryMessage(ctx,choices)};
+    const message=recoveryMessage(ctx,choices,reason,advice,request?.target,move);
+    ctx.offerRest=!choices.length && workout?.date===today && !started(workout) && !workout.is_rest_day;
+    if (ctx.offerRest) {
+      choices.push({recommended:true,action:{type:'restToday',dayId:workout.id}});
+      if (move) {
+        ctx.moveTarget=cache.get(move.date2);
+        choices.push({action:move});
+      }
+    }
+    response={options:choices,message};
   } else if (request) {
     response=await dayOptions(ctx,request,cache);
     if (request.target && response.options[0]?.action?.date2===request.target) {
@@ -63,6 +113,9 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
     }
   } else if (oldOffer) {
     return {content:'There was no confirmed swap to apply. Your schedule is unchanged.',options:[]};
+  } else if (asksForPlan(text) && !injuryLanguage(text) && last?.role==='assistant' &&
+             /clear swap|back-to-back days|keep the other days in place/i.test(last.content)) {
+    return {content:'I’d leave the other dates alone and adjust today. What’s getting in the way — tired muscles, equipment, or time?',options:[]};
   } else {
     response=await askModel();
   }
@@ -112,14 +165,15 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
 
   // An alternative to a blocked date pair must be explicitly selected.
   const requireSelection=!!request?.target && options[0].actions[0].date2!==request.target;
-  const context={workout,requireSelection,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
+  const context={workout,requireSelection,offerRest:ctx.offerRest,moveTarget:ctx.moveTarget,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
     availableWods:availableWods.map(({id,name})=>({id,name})),injuries:injuries.map(({id})=>({id})),
     fullPlanContext:fullPlanContext.filter(d=>d.date>=today).map(({date,is_completed,title})=>({date,is_completed,title}))};
   const reason=request || recovery ? response.message
     : loads.length ? 'I’d try the lower weight for one session first.'
     : days.size ? 'Each swap shows both days after the change.'
     : (response.local ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || today)+'.';
-  const instruction=singleVerifiedSwap({options,context})
+  const instruction=ctx.offerRest ? 'Tap a choice or say “you decide.”'
+    : singleVerifiedSwap({options,context})
     ? 'Reply “yes” to swap just these two days, or “no” to keep your plan.'
     : days.size ? 'Tap a choice, reply with its number, or say “you decide.”' : 'Tap a choice or reply with its number.';
   return {content:retryPrefix+reason+' Nothing saved yet. '+instruction,options,context};

@@ -28,12 +28,14 @@ export function resolveChoice(message, input) {
     .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
   const choices=options.slice(0,-2);
   if (/^(?:no|nope|keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
+  if (/^(?:rest|rest today|take today off|make today a rest day)$/.test(text))
+    return choices.find(o=>o.actions.length===1 && o.actions[0].type==='restToday') || null;
   const number=text.match(/^(?:(?:go with|let['’]?s do|i choose|i['’]?ll take|choose|pick) )?(?:option ?|#)?([1-9]|one|two|three)$/);
   if (number) return choices[(Number(number[1]) || ['','one','two','three'].indexOf(number[1]))-1] || null;
   if (/^(?:let charlie decide|(?:you )?(?:decide|choose|pick)(?: (?:the )?best(?: option)?| (?:which|what)(?: is|['’]s) (?:the )?best(?: option)?| for me)?|your call|do (?:what|whatever) you (?:think|feel) is best|do what['’]s best|go with your recommendation|i trust you)$/.test(text)) {
     const best=choices.find(o=>o.recommended);
     // Broad resets, removals and health records always need an explicit tap.
-    if (best?.actions.every(a=>['swap','swapDay','swapWod','swapWodOnDate','nextLoad','adjustReps'].includes(a.type))) return best;
+    if (best?.actions.every(a=>['swap','swapDay','restToday','swapWod','swapWodOnDate','nextLoad','adjustReps'].includes(a.type))) return best;
   }
   return null;
 }
@@ -46,9 +48,9 @@ export function historyText(message) {
 export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
 
 export function soreness(input) {
-  if (injuryLanguage(input)) return false;
+  if (injuryLanguage(input) || /\b(?:not|no longer|aren['’]?t|isn['’]?t)\s+(?:sore|tired|toast|cooked)\b|\btired of\b/i.test(input)) return false;
   const fatigue=/\b(?:legs?|quads?|hamstrings?|glutes?|calves|arms?|chest|shoulders?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|feel|feels|totally|absolutely|really|completely|pretty|so)\s+)*(?:toast|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead)\b/i;
-  return fatigue.test(input) || /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input);
+  return fatigue.test(input.replace(/[’']re\b/gi,' are').replace(/[\s,.-]+/g,' ')) || /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input);
 }
 
 // Bind the scope to concrete, untouched strength rows. Never use a model-supplied row ID.
@@ -56,7 +58,7 @@ export async function upcomingLoads(day,exerciseId) {
   const db=await getDatabase();
   return db.getAllAsync(
     'SELECT e.id,d.date,e.weight FROM plan_days d JOIN plan_blocks b ON b.plan_day_id=d.id '+
-    'JOIN plan_exercises e ON e.plan_block_id=b.id WHERE d.plan_id=? AND d.date>? AND d.is_completed=0 '+
+    'JOIN plan_exercises e ON e.plan_block_id=b.id WHERE d.plan_id=? AND d.date>? AND d.is_completed=0 AND d.is_rest_day=0 '+
     'AND e.exercise_id=? AND e.is_completed=0 AND e.actual_reps IS NULL AND e.actual_weight IS NULL '+
     "AND b.is_amrap=0 AND b.name NOT LIKE '%WARM%' AND b.name NOT LIKE '%COOL%' AND CAST(e.weight AS REAL)>0 ORDER BY d.date,e.id",
     [day.plan_id,day.date,exerciseId]);

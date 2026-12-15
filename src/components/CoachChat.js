@@ -311,7 +311,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       await store.loadTodayWorkout();
       await store.loadPlanOverview();
     } catch {
-      const failedSwap=option?.actions?.some(action=>action.type==='swapDay');
+      const failedSwap=option?.actions?.some(action=>['swapDay','moveAndRest','restToday'].includes(action.type));
       const content=failedSwap
         ? 'I couldn’t confirm this swap. A workout, its neighbors, or your logged sets may have changed. Tap “Swap days” to check again.'
         : 'I couldn’t confirm this change. Check the workout and ask for fresh options.';
