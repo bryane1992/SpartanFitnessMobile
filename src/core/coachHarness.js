@@ -1,6 +1,6 @@
 import * as data from '../data/database';
 
-import {upcomingLoads} from './coachFollowup';
+import {upcomingLoads, soreness} from './coachFollowup';
 import {inspectSwap, dayLabel} from './daySwaps';
 
 const rowCommands = ['swap','adjustWeight','adjustReps','addNote','removeExercise'];
@@ -60,7 +60,10 @@ export function describe(a,ctx) {
     case 'addNote': return name+' · '+a.note;
     case 'removeExercise': return 'Skip '+name;
     case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
-    case 'swapDay': return 'Move '+(ctx.fullPlanContext.find(d=>d.date===a.date2)?.title || 'workout')+' to '+dayLabel(a.date1)+' and '+(ctx.fullPlanContext.find(d=>d.date===a.date1)?.title || ctx.workout.title)+' to '+dayLabel(a.date2);
+    case 'swapDay': {
+      const title=date=>ctx.swapTargets?.[date]?.title || ctx.fullPlanContext.find(d=>d.date===date)?.title || 'Workout';
+      return dayLabel(a.date1)+' → '+title(a.date2)+'\n'+dayLabel(a.date2)+' → '+title(a.date1);
+    }
     case 'addExercise': case 'addExerciseOnDate': return 'Add '+name+date+' · '+(a.sets||2)+' sets, '+(a.reps||15)+' reps, '+(a.weight||'BW');
     case 'clearStrengthOnDate': return 'Remove strength exercises'+date;
     case 'clearWarmupOnDate': return 'Clear warmup'+date;
@@ -71,10 +74,10 @@ export function describe(a,ctx) {
   }
 }
 
-export function coachChoices(response,ctx,request) {
+export function coachChoices(response,ctx,request,allowFallback=true) {
   if (ctx.workout?.date < ctx.today) return [];
   const options=[];
-  const injury=/hurt|pain|sore|injur|strain|ache|tweak|swollen/i.test(request);
+  const injury=soreness(request) || /hurt|pain|sore|injur|strain|ache|tweak|swollen/i.test(request);
   function add(actions, recommended=false) {
     if (!Array.isArray(actions) || !actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) return;
     if (ctx.workout?.is_completed && !ctx.loadTarget && actions.some(a=>a.type!=='swapDay')) return;
@@ -87,7 +90,7 @@ export function coachChoices(response,ctx,request) {
   }
   for (const o of response.options || []) if(o) add(o.actions || [o.action], o.recommended);
   add(response.actions);
-  const wantsSwap=/swap|replace|different|change|switch/i.test(request);
+  const wantsSwap=allowFallback && /swap|replace|different|change|switch/i.test(request);
   if (!injury && !ctx.loadTarget && wantsSwap && options.length<2 && !options.some(o=>o.actions.some(a=>a.type==='swapDay'))) {
     const blocks=ctx.workout?.blocks || [];
     const w=blocks.find(b=>b.is_amrap);
@@ -224,7 +227,11 @@ export async function commitChoice(actions,ctx,sessionId) {
     if(!diff.length) throw new Error('No change');
     const content='Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
     await data.saveCoachMessage(sessionId,'assistant',content,actions);
-    receipt={diff,content};
+    const swap=actions.find(a=>a.type==='swapDay');
+    const undoContent=swap
+      ? 'Restored · '+[swap.date1,swap.date2].map(date=>dayLabel(date)+' → '+ctx.swapTargets[date].title).join('\n')
+      : 'Undone · '+content.slice(8);
+    receipt={diff,content,undoContent};
   });
   return receipt;
 }
@@ -250,6 +257,6 @@ export async function undoChoice(receipt,sessionId) {
       if(!current) await db.runAsync('INSERT INTO '+table+' ('+cols.join(',')+') VALUES ('+cols.map(()=>'?').join(',')+')',Object.values(old));
       else await db.runAsync('UPDATE '+table+' SET '+cols.map(k=>k+'=?').join(',')+' WHERE id=?',[...Object.values(old),id]);
     }
-    await data.saveCoachMessage(sessionId,'assistant','Undone · '+receipt.content.slice(8),null);
+    await data.saveCoachMessage(sessionId,'assistant',receipt.undoContent,null);
   });
 }

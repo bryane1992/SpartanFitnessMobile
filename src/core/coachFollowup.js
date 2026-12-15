@@ -1,8 +1,21 @@
-import {getDatabase, getWorkoutForDate} from '../data/database';
+import {getDatabase} from '../data/database';
 
 export function started(day) {
   return !day || day.is_completed || day.blocks.some(b=>b.amrap_rounds != null || b.wod_elapsed != null ||
     b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null));
+}
+
+// Affirmation is only consent to one complete, displayed schedule exchange.
+// A bare yes must never approve a batch, an inferred edit, or an old prose reply.
+export const affirmative = input => /^(?:yes|yep|yup|yeah|sure|ok(?:ay)?|sounds good|go ahead|do it|let['’]?s do it|yes[, ]+do it)(?:[ ,]+(?:please|coach|charlie))?[.!]*$/i.test(input.trim());
+
+export function singleVerifiedSwap(message) {
+  const choices=message?.options?.slice(0,-2);
+  if (message?.context?.requireSelection || choices?.length!==1 || choices[0].actions?.length!==1) return null;
+  const action=choices[0].actions[0];
+  const targets=message.context?.swapTargets;
+  return action.type==='swapDay' && targets?.[action.date1]?.date===action.date1 &&
+    targets?.[action.date2]?.date===action.date2 ? choices[0] : null;
 }
 
 // Only resolve an unambiguous reply to the currently displayed buttons.
@@ -10,10 +23,11 @@ export function started(day) {
 export function resolveChoice(message, input) {
   const options=message?.options;
   if (!options?.length || !message.context) return null;
+  if (affirmative(input)) return singleVerifiedSwap(message);
   const text=input.toLowerCase().trim().replace(/[.,!?]+$/,'').replace(/^(?:ok(?:ay)?[ ,]+|please |charlie[ ,]+|coach[ ,]+|i don['’]?t know[ ,]+)+/,'')
     .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
   const choices=options.slice(0,-2);
-  if (/^(?:keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
+  if (/^(?:no|nope|keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
   const number=text.match(/^(?:(?:go with|let['’]?s do|i choose|i['’]?ll take|choose|pick) )?(?:option ?|#)?([1-9]|one|two|three)$/);
   if (number) return choices[(Number(number[1]) || ['','one','two','three'].indexOf(number[1]))-1] || null;
   if (/^(?:let charlie decide|(?:you )?(?:decide|choose|pick)(?: (?:the )?best(?: option)?| (?:which|what)(?: is|['’]s) (?:the )?best(?: option)?| for me)?|your call|do (?:what|whatever) you (?:think|feel) is best|do what['’]s best|go with your recommendation|i trust you)$/.test(text)) {
@@ -29,8 +43,13 @@ export function historyText(message) {
   return [message.content,...(labels || [])].join('\n');
 }
 
-export const soreness = input => /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input) &&
-  !/\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
+export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
+
+export function soreness(input) {
+  if (injuryLanguage(input)) return false;
+  const fatigue=/\b(?:legs?|quads?|hamstrings?|glutes?|calves|arms?|chest|shoulders?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|feel|feels|totally|absolutely|really|completely|pretty|so)\s+)*(?:toast|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead)\b/i;
+  return fatigue.test(input) || /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input);
+}
 
 // Bind the scope to concrete, untouched strength rows. Never use a model-supplied row ID.
 export async function upcomingLoads(day,exerciseId) {

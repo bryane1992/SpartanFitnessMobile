@@ -1,9 +1,10 @@
 import {getWorkoutForDate} from '../data/database';
 import {addDays,weekday} from './planDates';
-import {started, soreness} from './coachFollowup';
+import {started, soreness, injuryLanguage} from './coachFollowup';
 
 const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-export const dayLabel=date=>weekdays[weekday(date)]+' '+date;
+const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export const dayLabel=date=>weekdays[weekday(date)]+', '+months[Number(date.slice(5,7))-1]+' '+Number(date.slice(8,10));
 
 // Compare training targets, excluding warmups, cooldowns and incidental core work.
 export function muscleTargets(day) {
@@ -61,7 +62,7 @@ export function swapConflicts(schedule,a,b) {
 }
 
 export function dayRequest(input,ctx) {
-  if (!ctx.workout || !/\b(swap|switch|exchange|trade|move|flip|shuffle|reschedule)\b/i.test(input) ||
+  if (!ctx.workout || soreness(input) || injuryLanguage(input) || !/\b(swap|switch|exchange|trade|move|flip|shuffle|reschedule)\b/i.test(input) ||
       /\b(pain\w*|sore\w*|injur\w*|hurt\w*|exercise|sets?|reps?|instead of)\b/i.test(input)) return null;
   const tokens=input.toLowerCase().replace(/days\b/g,'day').match(/\b(?:today|tomorrow|mon(?:day)?|tue(?:sday|s)?|wed(?:nesday)?|thu(?:rsday|rs)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d\d-\d\d)\b/g) || [];
   if (!tokens.length && !/\b(?:days?|(?:whole|full|entire) workout)\b/i.test(input)) return null;
@@ -95,6 +96,8 @@ export async function dayOptions(ctx,request,cache=new Map()) {
   const available=date=>date>=ctx.today && ctx.fullPlanContext.some(d=>d.date===date && !d.is_completed);
   if (!available(source) || (target && (!available(target) || source===target)))
     return {options,message:'Choose two different unfinished dates in this plan.'};
+  if (source===ctx.workout.date && started(ctx.workout))
+    return {options,message:'You’ve already logged work on '+dayLabel(source)+'. I left both the workout and your log in place.'};
   const dates=ctx.fullPlanContext.filter(d=>available(d.date) && d.date!==source && d.date!==target &&
     d.date>=addDays(source,-7) && d.date<=addDays(source,7)).sort((a,b)=>a.is_rest_day-b.is_rest_day ||
       Math.abs(Date.parse(a.date)-Date.parse(source))-Math.abs(Date.parse(b.date)-Date.parse(source))).map(d=>d.date);
@@ -110,7 +113,7 @@ export async function dayOptions(ctx,request,cache=new Map()) {
     options.push({recommended:!options.length,action:{type:'swapDay',date1:source,date2:date}});
     if (options.length===3) break;
   }
-  return {options,message:reason+(options.length?'These exchanges avoid consecutive training targets around both dates.':
+  return {options,message:reason+(options.length?'Here’s how the schedule would look after each swap.':
     'I couldn’t find a clear swap within a week of '+dayLabel(source)+'. Your plan is unchanged.')};
 }
 
@@ -130,7 +133,7 @@ export async function recoveryChoices(ctx,input,cache=new Map()) {
     if (!target.is_rest_day) {
       const work=target.blocks.filter(b=>!/warm|cool/i.test(b.name));
       const rows=work.flatMap(b=>b.exercises);
-      if (!rows.length || work.some(b=>b.is_amrap) ||
+      if (!rows.length || work.some(b=>b.is_amrap || b.has_gps) || muscleTargets(target).has('legs') ||
           !rows.every(e=>/^(back|chest|shoulders|arms|biceps|triceps|core|abs|lats)$/i.test(e.muscle_group) &&
             !/deadlift|squat|lunge|jump|clean|snatch|carry|thruster|swing|run/i.test(e.name))) continue;
     }
