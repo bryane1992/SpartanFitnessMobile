@@ -80,13 +80,15 @@ export function describe(a,ctx) {
     case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
     case 'replaceSession': {
       const candidate=ctx.program.candidates.find(c=>c.id===a.candidateId);
+      if (candidate.kind==='mobility') return 'Active recovery · '+candidate.minutes+' min\n'+candidate.title+' instead of '+ctx.workout.title;
       return candidate.title+' · '+candidate.minutes+' min · replaces '+ctx.workout.title+' on '+dayLabel(ctx.workout.date);
     }
     case 'moveAndRest': return dayLabel(a.date1)+' → '+ctx.moveTarget.title+'\n'+dayLabel(a.date2)+' → REST DAY\nSkip '+ctx.workout.title+' this week';
-    case 'restToday': return 'Rest today instead of '+ctx.workout.title+' · keep all other days';
+    case 'restToday': return 'Full rest · No exercises\nSkip '+ctx.workout.title+' today. Other days stay the same.';
     case 'swapDay': {
       const title=date=>ctx.swapTargets?.[date]?.title || ctx.fullPlanContext.find(d=>d.date===date)?.title || 'Workout';
-      return dayLabel(a.date1)+' → '+title(a.date2)+'\n'+dayLabel(a.date2)+' → '+title(a.date1);
+      const rest=ctx.swapTargets?.[a.date2]?.is_rest_day ? 'Move rest day · No exercises\n' : '';
+      return rest+dayLabel(a.date1)+' → '+title(a.date2)+'\n'+dayLabel(a.date2)+' → '+title(a.date1);
     }
     case 'clearStrengthOnDate': return 'Remove strength exercises'+date;
     case 'clearWarmupOnDate': return 'Clear warmup'+date;
@@ -215,6 +217,25 @@ function changes(before,after) {
   }
   return diff;
 }
+// Only the explicit injury review dialog can mark a single flag recovered.
+// Neither a model action nor a delegated workout choice can call this path.
+export async function recoverReviewedFlag(flag,sessionId) {
+  const db=await data.getDatabase();
+  let receipt;
+  await db.withTransactionAsync(async()=>{
+    const old=await db.getFirstAsync('SELECT * FROM injuries WHERE id=? AND is_active=1',[flag.id]);
+    if (!old || old.reported_at!==flag.reported_at || old.body_part!==flag.body_part ||
+        old.severity!==flag.severity) throw new Error('Injury flag changed');
+    await data.recoverInjury(old.id);
+    const current=await db.getFirstAsync('SELECT * FROM injuries WHERE id=?',[old.id]);
+    if (current?.is_active!==0) throw new Error('Could not confirm injury update');
+    const content='Marked '+old.body_part+' recovered. Tap “Recovery workout” to check again. Your schedule is unchanged.';
+    receipt={content,diff:[{table:'injuries',id:old.id,old,current}],undoContent:'Restored · '+old.body_part+' injury flag'};
+    await data.saveCoachMessage(sessionId,'assistant',content,null);
+  });
+  return receipt;
+}
+
 export async function commitChoice(actions,ctx,sessionId) {
   if(!actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) throw new Error('Invalid proposal');
   if (actions.length>1 && actions.some(a=>['restToday','moveAndRest','replaceSession'].includes(a.type))) throw new Error('Separate rest from other edits');
@@ -264,7 +285,7 @@ export async function commitChoice(actions,ctx,sessionId) {
     const diff=changes(before,await snapshot(db));
     if(!diff.length) throw new Error('No change');
     const rest=actions[0].type==='restToday';
-    const content=rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. The rest of your schedule is unchanged.'
+    const content=rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. No exercises scheduled. Other days are unchanged.'
       : 'Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
     await data.saveCoachMessage(sessionId,'assistant',content,actions);
     const swap=actions.find(a=>a.type==='swapDay');

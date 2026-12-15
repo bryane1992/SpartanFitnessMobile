@@ -8,13 +8,14 @@ import {
   TextInput,
   ScrollView,
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sendCoachMessage } from '../data/coachApi';
 import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
-import { commitChoice, undoChoice } from '../core/coachHarness';
+import { commitChoice, recoverReviewedFlag, undoChoice } from '../core/coachHarness';
 import { resolveChoice, historyText } from '../core/coachFollowup';
 import { clarifyChoice, prepareCoachReply } from '../core/coachTurn';
 import { trainingCatalog } from '../core/trainingCatalog';
@@ -25,7 +26,8 @@ import { buildExerciseMenu } from '../core/menuBuilder';
 import { detectArchetype, adjustArchetypeForEquipment } from '../core/archetypes';
 
 const QUICK_ACTIONS = [
-  { label: 'Recovery', prompt: 'Build a recovery workout for today' },
+  { label: 'Recovery workout', prompt: 'Build a recovery workout for today' },
+  { label: 'Injury flags', review: true },
   { label: 'New workout', prompt: 'Build a different workout for today' },
   { label: 'Swap days', prompt: 'Swap full days' },
   { label: 'Swap this', prompt: 'I need to swap the current exercise for something else.' },
@@ -283,7 +285,6 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     busy.current=false;
     if (!mountedRef.current) return;
     setIsLoading(false);
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
   };
 
   const handleChoice = async (option, index, reply) => {
@@ -326,11 +327,50 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     } finally {
       busy.current=false;
       setIsLoading(false);
-      setTimeout(()=>scrollRef.current?.scrollToEnd({animated:true}),100);
+    }
+  };
+
+  const reviewFlags = async () => {
+    if (!ready || busy.current || isLoading) return;
+    const markRecovered = async flag => {
+      if (busy.current || !mountedRef.current) return;
+      busy.current=true;
+      setIsLoading(true);
+      try {
+        const receipt=await recoverReviewedFlag(flag,sessionId);
+        setUndoStack(prev=>[...prev.slice(-4),receipt]);
+        setMessages(prev=>[...prev,{role:'assistant',content:receipt.content}]);
+      } catch {
+        Alert.alert('Couldn’t confirm the injury update','Review the current injury flags and try again.');
+      } finally {
+        busy.current=false;
+        setIsLoading(false);
+      }
+    };
+    try {
+      const flags=await getActiveInjuries();
+      if (!flags.length) return Alert.alert('No active injury flags');
+      const show = index => {
+        const flag=flags[index];
+        const buttons=[{text:'Keep active',style:'cancel'}];
+        if (flags.length>1) buttons.push({text:'Next flag',onPress:()=>show((index+1)%flags.length)});
+        buttons.push({text:'Mark recovered',onPress:()=>markRecovered(flag)});
+        Alert.alert(flag.body_part+' · '+flag.severity,
+          'This flag blocks new workouts. Only mark it recovered if it no longer applies.',buttons);
+      };
+      show(0);
+    } catch {
+      Alert.alert('Couldn’t load injury flags','Try again in a moment.');
     }
   };
 
   if (!visible) return null;
+
+  const latest=messages[messages.length-1];
+  const firstAction=latest?.options?.[0]?.actions?.[0];
+  const oneRestChoice=latest?.options?.length===3 && (firstAction?.type==='restToday' ||
+    (firstAction?.type==='swapDay' && latest.context?.swapTargets?.[firstAction.date2]?.is_rest_day));
+  const showFromStart=latest?.role==='assistant' && (latest.options?.length || latest.content.includes('\n\n'));
 
   return (
     <Modal visible={visible} animationType="slide" transparent>
@@ -371,8 +411,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           {canUseCoach ? (<><ScrollView
             ref={scrollRef}
             style={styles.messageList}
-            showsVerticalScrollIndicator={false}
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() => { if (!showFromStart) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
             {messages.length === 0 ? (
               <View style={styles.emptyState}>
@@ -382,7 +422,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
             ) : null}
 
             {messages.map((msg, i) => (
-              <View key={i} style={[styles.msgRow, msg.role === 'user' ? styles.msgUser : styles.msgAssistant]}>
+              <View key={i} style={[styles.msgRow, msg.role === 'user' ? styles.msgUser : styles.msgAssistant]}
+                onLayout={i===messages.length-1 && showFromStart
+                  ? e=>scrollRef.current?.scrollTo({y:Math.max(0,e.nativeEvent.layout.y-6),animated:true}) : undefined}>
                 <Text style={[styles.msgText, msg.role === 'user' ? styles.msgTextUser : styles.msgTextAssistant]}>
                   {msg.content}
                 </Text>
@@ -394,6 +436,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
                 {i === messages.length-1 && msg.options?.length > 0 ? (
                   <View style={styles.optionsList}>
                     {msg.options.map((opt, j) => (
+                      // The delegate would just repeat the only rest button.
+                      j===1 && oneRestChoice ? null :
                       <TouchableOpacity
                         key={j}
                         style={[styles.optionButton, opt.recommended && styles.optionButtonRecommended]}
@@ -402,7 +446,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
                         {opt.recommended ? (
                           <Text style={styles.optionRecommendedTag}>RECOMMENDED</Text>
                         ) : null}
-                        <Text style={styles.optionLabel}>{j<msg.options.length-2 ? (j+1)+'. ' : ''}{opt.label}</Text>
+                        <Text style={styles.optionLabel}>{!oneRestChoice && j<msg.options.length-2 ? (j+1)+'. ' : ''}{opt.label}</Text>
                         {opt.description ? <Text style={styles.optionDesc}>{opt.description}</Text> : null}
                       </TouchableOpacity>
                     ))}
@@ -425,9 +469,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           </ScrollView>
 
           {/* Quick Actions */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
+          <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
             {QUICK_ACTIONS.map((qa, i) => (
-              <TouchableOpacity key={i} style={styles.quickChip} onPress={() => sendMessage(qa.prompt)}>
+              <TouchableOpacity key={i} style={styles.quickChip} onPress={qa.review ? reviewFlags : () => sendMessage(qa.prompt)}>
                 <Text style={styles.quickText}>{qa.label}</Text>
               </TouchableOpacity>
             ))}
@@ -482,7 +526,7 @@ const styles = StyleSheet.create({
 
   msgRow: { marginVertical: 6, maxWidth: '85%' },
   msgUser: { alignSelf: 'flex-end' },
-  msgAssistant: { alignSelf: 'flex-start' },
+  msgAssistant: { alignSelf: 'flex-start', maxWidth: '96%' },
   msgText: { padding: 12, borderRadius: 14, fontSize: 14, lineHeight: 20 },
   msgTextUser: { backgroundColor: '#FF4136', color: '#fff', borderBottomRightRadius: 4 },
   msgTextAssistant: { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff', borderBottomLeftRadius: 4 },

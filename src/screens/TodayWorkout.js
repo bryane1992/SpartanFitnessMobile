@@ -199,8 +199,8 @@ export default function TodayWorkout({ navigation }) {
         {dayNavContent}
         <View style={styles.centerContainer}>
           <Text style={styles.restTitle}>REST DAY</Text>
-          <Text style={styles.restSub}>Recovery & mobility</Text>
-          <Text style={styles.restTip}>Stretch, foam roll, or go for a light walk</Text>
+          <Text style={styles.restSub}>No workout scheduled</Text>
+          <Text style={styles.restTip}>For optional movement, open Charlie and tap “Recovery workout.”</Text>
         </View>
       </SafeAreaView>
     );
@@ -921,8 +921,8 @@ const styles = StyleSheet.create({
   completedBadgeText: { color: '#4CAF50', fontSize: 10, fontWeight: '700', letterSpacing: 1, fontFamily: 'monospace' },
   // Rest
   restTitle: { color: '#fff', fontSize: 24, fontWeight: '800', letterSpacing: 1 },
-  restSub: { color: 'rgba(255,255,255,0.3)', fontSize: 13, marginTop: 6 },
-  restTip: { color: 'rgba(255,255,255,0.15)', fontSize: 12, marginTop: 20, fontStyle: 'italic' },
+  restSub: { color: '#D0D0D0', fontSize: 15, marginTop: 6 },
+  restTip: { color: '#A0A0A0', fontSize: 14, lineHeight: 20, marginTop: 18, maxWidth: 290, textAlign: 'center' },
   // Blocks
   block: {
     margin: 10,

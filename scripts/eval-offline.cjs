@@ -158,7 +158,9 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/components/CoachChat.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
   });
-  const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'}};
+  let dialog;
+  const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'},
+    Alert:{alert:(title,body,buttons)=>{dialog={title,body,buttons};}}};
   let index=0,slots=[],mount=true,workout=original,refresh=0,calls=0;
   const react={
     createElement:(type,props,...children)=>({type,props,children}),
@@ -200,13 +202,29 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   await remount();
   await send(message);
   if (blocked) {
+    await send('My legs are toasted today. Should I be doing a leg workout?');
+    await send('My legs are tired');
+    assert.match(screen(),/I’d skip QUAD DESTROYER today\.\n\n/);
+    assert.match(screen(),/1\. Full rest · No exercises/);
+    assert.match(screen(),/2\. Active recovery · 10 min\nUpper-body mobility instead of QUAD DESTROYER/);
+    await remount();
+    await press('Active recovery · 10 min');
+    assert(!workout.is_rest_day && workout.blocks.some(b=>b.name==='MOBILITY'));
+    assert.deepEqual(await day(wednesday),tomorrow);
+    await press('UNDO');
+    assert.deepEqual(workout,original);
+    await send(message);
     await send('Why can’t we swap today with tomorrow’s pool?');
-    assert.match(screen(),/Wednesday and Thursday \(legs\)/);
+    assert.match(screen(),/Legs · Wednesday and Thursday/);
     await send('What do I do?');
     await remount();
-    assert.match(screen(),/My pick is rest today/);
+    assert.match(screen(),/My pick is full rest today/);
     await press('Let Charlie decide');
     assert(workout.is_rest_day);
+    assert.match(screen(),/is a rest day. No exercises scheduled/);
+    await press('Recovery workout');
+    assert.match(screen(),/Optional active recovery · Your rest day stays in place\.\n\nUpper-body mobility · 10 min/);
+    assert(workout.is_rest_day && !workout.blocks.length);
     assert.deepEqual(await day(wednesday),tomorrow);
     await press('UNDO');
     assert.deepEqual(workout,original);
@@ -217,7 +235,37 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     await press('UNDO');
     assert.deepEqual(workout,original);
     assert.deepEqual(await day(wednesday),tomorrow);
+    const data=load('../src/data/database');
+    const leg=sql.prepare("INSERT INTO plan_exercises(plan_block_id,exercise_id,sort_order) VALUES (?,'db_lunges',3)").run(tomorrow.blocks[0].id).lastInsertRowid;
+    await data.saveInjury('shin','mild',null);
+    const [flag]=await data.getActiveInjuries();
+    await send('My legs are toasted today. Should I be doing a leg workout?');
+    await send('My legs are tired');
+    assert.match(screen(),/Active recovery unavailable\nAn active injury flag \(shin\)/);
+    const choices=()=>render().filter(n=>n.type==='button').map(n=>JSON.stringify(n.children)).join(' ');
+    assert.doesNotMatch(choices(),/Let Charlie decide|Active recovery ·/);
+    assert.match(choices(),/Full rest · No exercises/);
+    await press('Full rest');
+    assert(workout.is_rest_day);
+    await press('Recovery workout');
+    assert.doesNotMatch(screen().split('No exercises scheduled').at(-1),/Optional active recovery/);
+    await press('Injury flags');
+    assert.equal(dialog.title,'shin · mild');
+    assert.deepEqual(await data.getActiveInjuries(),[flag]);
+    await dialog.buttons.find(b=>b.text==='Mark recovered').onPress();
+    assert.deepEqual(await data.getActiveInjuries(),[]);
+    await press('Recovery workout');
+    assert.match(screen().split('Marked shin recovered').at(-1),/Optional active recovery.*\n\nUpper-body mobility/);
+    assert(workout.is_rest_day);
+    await press('UNDO');
+    assert.deepEqual(await data.getActiveInjuries(),[flag]);
+    await press('UNDO');
+    assert.deepEqual(workout,original);
+    sql.prepare('DELETE FROM injuries WHERE id=?').run(flag.id);
+    sql.prepare('DELETE FROM plan_exercises WHERE id=?').run(leg);
+    assert.deepEqual(await day(wednesday),tomorrow);
     assert.equal(calls,0);
+    log('PASS toasted legs, guided recovery vs rest, optional guide, blocked shin flag, individual review and undo');
     log('PASS CoachChat blocked day conversation, restored buttons, rest, move with skip, undo and refresh');
     return;
   }
@@ -242,8 +290,8 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   assert.equal(workout.title,'PULL NATION');
   await press('UNDO');
   assert.deepEqual(workout,original);
-  await press('Recovery');
-  assert.match(screen(),/10 min · replaces QUAD DESTROYER/);
+  await press('Recovery workout');
+  assert.match(screen(),/Active recovery · 10 min/);
   await remount();
   await press('Let Charlie decide');
   assert(workout.blocks.some(b=>b.name==='MOBILITY'));
@@ -511,13 +559,23 @@ async function run() {
     const {prepareCoachReply}=load('../src/core/coachTurn');
     const {resolveChoice}=load('../src/core/coachFollowup');
     const fullPlanContext=await data.getFullPlanContext(result.planId);
-    let exchanges=0,restDays=0;
+    let exchanges=0,restDays=0,mobility=0,protectedDays=0;
     for (const d of overview.filter(d=>!d.is_rest_day)) {
       const workout=await data.getWorkoutForDate(d.date,result.planId);
-      const response=await prepareCoachReply({today:d.date,workout,fullPlanContext},
-        'My legs are toast. What do you recommend I do?',[],()=>assert.fail('Recovery should be local'));
+      const response=await prepareCoachReply({today:d.date,workout,fullPlanContext,profile},
+        'My legs are toasted today. Should I be doing a leg workout?',[],()=>assert.fail('Recovery should be local'));
       const pick=resolveChoice(response,'you decide')?.actions[0];
       assert(pick && !response.content.includes('find a clear swap'),d.date);
+      if (pick.type==='restToday' || response.context.swapTargets?.[pick.date2]?.is_rest_day) {
+        if (workout.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) {
+          assert.match(response.content,/Active recovery unavailable\nThis is a benchmark/);
+          protectedDays++;
+        } else {
+          const option=resolveChoice(response,'choose active recovery');
+          assert.equal(option?.actions[0].candidateId,'restore-upper',d.date+' · '+response.content);
+          mobility++;
+        }
+      }
       if (pick.type==='swapDay') {
         exchanges++;
         assert.equal(pick.date1,d.date);
@@ -530,7 +588,8 @@ async function run() {
       assert.deepEqual(await data.getWorkoutForDate(d.date,result.planId),workout);
     }
     assert(exchanges && restDays && exchanges+restDays===overview.filter(d=>!d.is_rest_day).length);
-    log('PASS hybrid recovery recommendations across every training day',exchanges,'exchanges and',restDays,'rest suggestions');
+    assert(mobility>0);
+    log('PASS hybrid recovery across every training day',exchanges,'exchanges,',restDays,'rest suggestions,',mobility,'guided alternatives and',protectedDays,'protected days');
     const week4=overview.filter(d=>d.week_number===4);
     assert.equal(weekPhaseLabel('BUILD',week4),'BUILD · DELOAD');
     const combinations=new Set(),circuits=new Set();
@@ -680,6 +739,9 @@ async function run() {
       const original=await day(tuesday),tomorrow=await day(wednesday),later=await day(friday);
       await testChatSwap({day,message,original,tomorrow,later});
       assert(soreness(message));
+      assert(soreness('My legs are toasted today. Should I be doing a leg workout?'));
+      assert(!soreness("My legs aren’t toasted"));
+      assert(!soreness("My legs are toasted and I have sharp pain"));
       assert(soreness('my quads are cooked'));
       assert(!soreness('toast for breakfast on leg day'));
       assert(!soreness('my legs are toast and I have sharp pain'));
@@ -746,10 +808,10 @@ async function run() {
       const turn=(text,reply)=>[{role:'user',content:text},{role:'assistant',...reply}];
       await testChatSwap({day,message:tired,original,tomorrow,later,blocked:true});
       const blocked=await offer(tired);
-      assert.match(blocked.content,/back-to-back/);
+      assert.match(blocked.content,/back-to-back/i);
       assert(!blocked.options.some(o=>o.actions[0]?.type==='swapDay'));
       const explanation=await offer(why,turn(tired,blocked));
-      assert.match(explanation.content,/PULL NATION.*QUAD DESTROYER.*Wednesday and Thursday \(legs\)/);
+      assert.match(explanation.content,/QUAD DESTROYER and PULL NATION\.\nBack-to-back.*\n• Legs · Wednesday and Thursday/);
       const advice=await offer(now,[...turn(tired,blocked),...turn(why,explanation)]);
       assert.match(advice.content,/rest today.*Keep PULL NATION on Wednesday/);
       assert.equal(new Set([blocked.content,explanation.content,advice.content]).size,3);
@@ -796,7 +858,14 @@ async function run() {
       await assert.rejects(commitChoice(pullToday.actions,persisted.context,'neighbor'),/Stale/);
       const less=await offer(why,turn(tired,blocked));
       assert.deepEqual(less.options.slice(0,-2).map(o=>o.actions[0].type),['restToday']);
-      assert.match(less.content,/Monday and Tuesday \(pull\)/);
+      assert.match(less.content,/Pulling · Monday and Tuesday/);
+      sql.prepare("UPDATE plan_exercises SET exercise_id='back_squat' WHERE id=?").run(monday);
+      const add=sql.prepare("INSERT INTO plan_exercises(plan_block_id,exercise_id,sort_order) VALUES (?,?,3)");
+      const extraRows=[add.run(original.blocks[0].id,'pull_ups'),add.run(pullBlock,'db_lunges')];
+      const many=await offer('Swap today and tomorrow');
+      assert.match(many.content,/• Legs · Monday through Thursday \(4 days in a row\)\n• Pulling · Tuesday and Wednesday/);
+      assert.equal(many.content.match(/• Legs/g).length,1);
+      for (const r of extraRows) sql.prepare('DELETE FROM plan_exercises WHERE id=?').run(r.lastInsertRowid);
       sql.prepare("UPDATE plan_exercises SET exercise_id='bench_press' WHERE id=?").run(monday);
       const extra=await offer('My upper body is sore too.',turn(tired,blocked));
       assert.match(extra.content,/upper-body soreness/);
@@ -811,7 +880,7 @@ async function run() {
       const limited=await ctx();
       limited.fullPlanContext=limited.fullPlanContext.filter(d=>[tuesday,wednesday,'2026-12-19'].includes(d.date));
       const different=await prepareCoachReply(limited,'swap Tuesday and Saturday',[],offline);
-      assert.match(different.content,/back-to-back/);
+      assert.match(different.content,/back-to-back/i);
       assert.equal(different.options.length,3);
       assert.equal(resolveChoice(different,'yup'),null);
       assert.equal(resolveChoice(different,'option 1').actions[0].date2,wednesday);
@@ -892,13 +961,13 @@ async function run() {
     assert.deepEqual(request,{source:tu,target:fr});
     assert.equal(dayRequest('swap this exercise on Tuesday',planning),null);
     const blocked=await dayOptions(planning,request);
-    assert.match(blocked.message,/Monday and Tuesday \(push\)/);
-    assert.match(blocked.message,/Friday and Saturday \(legs\)/);
+    assert.match(blocked.message,/Pushing · Monday and Tuesday/);
+    assert.match(blocked.message,/Legs · Friday and Saturday/);
     assert(blocked.options.length && !blocked.options.some(o=>o.action.date2===fr));
     assert((await dayOptions(planning,dayRequest('swap full days',planning))).options.length);
     const changeMuscle=(id,ex)=>sql.prepare('UPDATE plan_exercises SET exercise_id=? WHERE id=?').run(ex,id);
     changeMuscle(mondayRow,'barbell_row');
-    assert.deepEqual((await inspectSwap(followPlan,tu,fr)).conflicts,['Friday and Saturday (legs)']);
+    assert.deepEqual((await inspectSwap(followPlan,tu,fr)).conflicts,[{left:fr,right:sa,groups:['legs']}]);
     changeMuscle(saturdayRow,'pull_ups');
     planning.workout=await getDay(mon);
     const safe=await dayOptions(planning,request);

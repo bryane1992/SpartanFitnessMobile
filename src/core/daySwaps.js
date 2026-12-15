@@ -65,7 +65,7 @@ export function swapConflicts(schedule,a,b) {
     if ([...x,...y].some(g=>g==='unknown' || g==='full body')) same.push('possible overlap');
     if ((x.has('arms') && (y.has('push') || y.has('pull'))) ||
         (y.has('arms') && (x.has('push') || x.has('pull')))) same.push('arms');
-    if (same.length) conflicts.push(weekdays[weekday(left)]+' and '+weekdays[weekday(right)]+' ('+same.join(', ')+')');
+    if (same.length) conflicts.push({left,right,groups:[...new Set(same)]});
   }
   return conflicts;
 }
@@ -98,6 +98,30 @@ export async function inspectSwap(planId,a,b,cache=new Map()) {
   return {source,target,conflicts:swapConflicts(cache,a,b)};
 }
 
+// Combine consecutive pairs per muscle group, without spanning a rest day.
+function conflictSummary(conflicts) {
+  const names={legs:'Legs',pull:'Pulling',push:'Pushing',arms:'Arms',core:'Core'};
+  const runs=[];
+  const current=new Map();
+  for (const {left,right,groups} of [...conflicts].sort((a,b)=>a.left.localeCompare(b.left))) {
+    const labels=groups.map(g=>names[g]).filter(Boolean);
+    for (const label of new Set(labels.length ? labels : ['Possible overlap'])) {
+      const previous=current.get(label);
+      if (previous?.end===left) {
+        previous.end=right;
+        previous.count++;
+      } else {
+        const run={label,start:left,end:right,count:2};
+        runs.push(run);
+        current.set(label,run);
+      }
+    }
+  }
+  return runs.sort((a,b)=>b.count-a.count).map(({label,start,end,count})=>
+    '• '+label+' · '+weekdays[weekday(start)]+(count===2 ? ' and ' : ' through ')+weekdays[weekday(end)]+
+    (count>2 ? ' ('+count+' days in a row)' : '')).join('\n');
+}
+
 function blockedReason(source,date,pair,cache) {
   const day=cache.get(source),other=cache.get(date);
   if (!day || !other) return 'I don’t have workouts for both dates.';
@@ -107,8 +131,7 @@ function blockedReason(source,date,pair,cache) {
   }
   if (day.is_rest_day && other.is_rest_day) return 'Both days are already rest days.';
   if (!pair?.conflicts.length) return '';
-  const move='Moving '+other.title+' to '+dayLabel(source)+' puts '+day.title+' on '+dayLabel(date)+'. ';
-  return move+'That would mean back-to-back training on '+pair.conflicts.join(' and ')+'.';
+  return 'I’d avoid swapping '+day.title+' and '+other.title+'.\nBack-to-back training would overlap.\n'+conflictSummary(pair.conflicts);
 }
 
 export async function dayOptions(ctx,request,cache=new Map()) {
@@ -129,22 +152,22 @@ export async function dayOptions(ctx,request,cache=new Map()) {
   for (const date of dates) {
     const pair=await inspectSwap(ctx.workout.plan_id,source,date,cache);
     if (!pair || pair.conflicts.length) {
-      if (date===target || !reason) reason=blockedReason(source,date,pair,cache)+' ';
+      if (date===target || !reason) reason=blockedReason(source,date,pair,cache)+'\n\n';
       continue;
     }
     options.push({recommended:!options.length,action:{type:'swapDay',date1:source,date2:date}});
     if (options.length===3) break;
   }
   if (options.length) return {options,message:(target?reason:'')+'Here’s how the schedule would look after each swap.'};
-  return {options,message:(reason || 'There isn’t another unfinished day in this plan within seven days. ')+
-    'I’d keep the other days in place. If you need recovery, tell me what feels tired and I’ll adapt today.'};
+  return {options,message:(reason || 'There isn’t another unfinished day in this plan within seven days.\n\n')+
+    'Your schedule is unchanged. For a lighter option, tap “Recovery workout.”'};
 }
 
 // Check the actual contents of a candidate, including its conditioning and accessories.
 // A session named "Pull" may still include lower-body work.
 function recoveryBlocker(target,input,injuries) {
   if (target.is_rest_day) return '';
-  const upper=/\b(?:upper[ -]body|arms?|shoulders?|chest|bench|back|elbows?)\b/i.test(input);
+  const upper=/\b(?:upper[ -]body|arms?|shoulders?|chest|bench|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(input);
   const lower=/\b(?:legs?|quads?|shins?|calves|hamstrings?|glutes?|lower[ -]body)\b/i.test(input);
   if (upper) return 'You mentioned upper-body soreness, so I’d avoid bringing '+target.title+' forward.';
   if (injuries?.some(i=>i.severity==='severe')) return 'There’s an active injury on your profile, so I’d avoid adding training today.';

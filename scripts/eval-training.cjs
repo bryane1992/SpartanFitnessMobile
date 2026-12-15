@@ -174,6 +174,29 @@ module.exports=async function evaluateTraining({load,sql,storage,profiles,profil
   const blocked=await ask('my legs are toast');
   assert(blocked.options.some(o=>o.actions[0]?.type==='replaceSession'));
   assert.equal(resolveChoice(blocked,'your call').actions[0].type,'restToday');
+  const toasted=await ask('My legs are toasted today. Should I be doing a leg workout?');
+  const mobilityOption=resolveChoice(toasted,'do the recovery workout');
+  assert.equal(mobilityOption.actions[0].candidateId,'restore-upper');
+  assert.equal(resolveChoice(toasted,'do the recovery workout?'),null);
+  assert.equal(resolveChoice(toasted,'yes'),null);
+  assert.equal(resolveChoice(toasted,'full rest').actions[0].type,'restToday');
+  assert.match((await ask('My legs are tired, give me a 5 minute recovery workout')).content,/shortest routine takes 10 minutes/);
+  assert.match((await ask('My legs and upper body are sore')).content,/Neither mobility routine/);
+  const afterPain=await prepareCoachReply({...base,workout:day},'Build a recovery workout for today',
+    [{role:'user',content:'My knee has sharp pain'}],()=>assert.fail('Unexpected model call after pain'));
+  assert.match(afterPain.content,/Active recovery unavailable/);
+  assert.equal(afterPain.options.length,0);
+  const deliberate=await ask('I want active recovery. My legs are toasted.');
+  assert.equal(resolveChoice(deliberate,'your call').actions[0].candidateId,'restore-upper');
+  await data.saveInjury('shin','mild',null);
+  const [flag]=await data.getActiveInjuries();
+  await assert.rejects(commitChoice(mobilityOption.actions,toasted.context,session),/Stale/);
+  const {recoverReviewedFlag}=load('../src/core/coachHarness');
+  await assert.rejects(recoverReviewedFlag({...flag,body_part:'elbow'},session),/changed/);
+  assert.deepEqual(await data.getActiveInjuries(),[flag]);
+  sql.prepare('DELETE FROM injuries WHERE id=?').run(flag.id);
+  assert.deepEqual(await fresh(),day);
+  log('PASS recovery consent, limited time, multi-area fatigue and stale injury checks');
   const model=async menu=>{
     assert(menu.length);
     return {message:'Try a local option',actions:[{type:'chooseWorkout',candidateId:menu[0].id}]};

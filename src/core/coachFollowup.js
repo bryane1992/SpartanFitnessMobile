@@ -28,8 +28,13 @@ export function resolveChoice(message, input) {
     .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
   const choices=options.slice(0,-2);
   if (/^(?:no|nope|keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
-  if (/^(?:rest|rest today|take today off|make today a rest day)$/.test(text))
+  if (/^(?:rest|rest today|full rest|full rest today|take today off|make today a rest day)$/.test(text))
     return choices.find(o=>o.actions.length===1 && o.actions[0].type==='restToday') || null;
+  if (!input.includes('?') && /^(?:do|choose|pick|start|go with|let['’]?s do) (?:the )?(?:active recovery|recovery workout|mobility workout)$/.test(text)) {
+    const sessions=choices.filter(o=>o.actions.length===1 && o.actions[0].type==='replaceSession' &&
+      message.context.program?.candidates?.some(c=>c.id===o.actions[0].candidateId && c.kind==='mobility'));
+    return sessions.length===1 ? sessions[0] : null;
+  }
   const number=text.match(/^(?:(?:go with|let['’]?s do|i choose|i['’]?ll take|choose|pick) )?(?:option ?|#)?([1-9]|one|two|three)$/);
   if (number) return choices[(Number(number[1]) || ['','one','two','three'].indexOf(number[1]))-1] || null;
   if (/^(?:let charlie decide|(?:you )?(?:decide|choose|pick)(?: (?:the )?best(?: option)?| (?:which|what)(?: is|['’]s) (?:the )?best(?: option)?| for me)?|your call|do (?:what|whatever) you (?:think|feel) is best|do what['’]s best|go with your recommendation|i trust you)$/.test(text)) {
@@ -48,8 +53,8 @@ export function historyText(message) {
 export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
 
 export function soreness(input) {
-  if (injuryLanguage(input) || /\b(?:not|no longer|aren['’]?t|isn['’]?t)\s+(?:sore|tired|toast|cooked)\b|\btired of\b/i.test(input)) return false;
-  const fatigue=/\b(?:legs?|quads?|hamstrings?|glutes?|calves|arms?|chest|shoulders?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|feel|feels|totally|absolutely|really|completely|pretty|so)\s+)*(?:toast|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead)\b/i;
+  if (injuryLanguage(input) || /\b(?:not|no longer|aren['’]?t|isn['’]?t)\s+(?:sore|tired|toast(?:ed)?|cooked)\b|\btired of\b/i.test(input)) return false;
+  const fatigue=/\b(?:legs?|quads?|hamstrings?|glutes?|calves|arms?|chest|shoulders?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|feel|feels|feeling|totally|absolutely|really|completely|pretty|so)\s+)*(?:toast(?:ed)?|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead)\b/i;
   return fatigue.test(input.replace(/[’']re\b/gi,' are').replace(/[\s,.-]+/g,' ')) || /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input);
 }
 

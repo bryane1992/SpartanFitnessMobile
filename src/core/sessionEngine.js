@@ -50,7 +50,7 @@ export function workoutRequest(text,concern='') {
   if (/\b(?:explain|why|don't|don’t|do not|never|next week|tomorrow)\b/i.test(text) && !concern) return null;
   const fatigue=concern || (recovery && /sore|tired|fatigue|toast|cooked|avoid/i.test(text) ? text : '');
   const legs=/\b(?:legs?|lower[ -]body|quads?|shins?|calves|hamstrings?|glutes?|knees?)\b/i.test(fatigue);
-  const upper=/\b(?:upper[ -]body|arms?|shoulders?|bench|chest|back|elbows?)\b/i.test(fatigue);
+  const upper=/\b(?:upper[ -]body|arms?|shoulders?|bench|chest|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(fatigue);
   const focus=/upper[ -]body/i.test(text)?'upper':/lower[ -]body/i.test(text)?'lower':null;
   const kind=recovery?'mobility':modify?'modified':/hybrid/i.test(text)?'hybrid':/wod|conditioning|crossfit/i.test(text)?'wod':
     /spartan|obstacle|grip/i.test(text)?'spartan':/\brun\b/i.test(text)?'run':/strength|lifting|upper[ -]body|lower[ -]body/i.test(text)?'strength':null;
@@ -137,7 +137,7 @@ function build(template,ctx) {
   const end=pick(lower?lowerCool:cool,day.week_number);
   if (!warm || !end) return null;
   const bookend=mobility?2:3;
-  const blocks=[block('WARM-UP','MOVEMENT PREP',bookend,[station(warm,2,'30s','BW','20s')])];
+  const blocks=[block('WARM-UP','MOVEMENT PREP',bookend,[station(warm,2,'30s','BW',mobility?'30s':'20s')])];
   if (main.length) {
     const minutes=mobility?6:running?Math.min(25,budget-6):main.length*(reduced || beginner?4:5);
     blocks.push(block(mobility?'MOBILITY':running?'EASY RUN':'STRENGTH',mobility?'MOBILITY':running?'EASY_RUN':'STRENGTH',
@@ -154,7 +154,7 @@ function build(template,ctx) {
       ...e,sets:e.reps,rest:null,notes:i===0?circuit.guide:null
     })),{timed:true}));
   }
-  blocks.push(block('COOLDOWN','MOBILITY',bookend,[station(end,2,'30s','BW','20s')]));
+  blocks.push(block('COOLDOWN','MOBILITY',bookend,[station(end,2,'30s','BW',mobility?'30s':'20s')]));
   return {id:template.id,title:template.title,kind:template.kind,blocks,minutes:blocks.reduce((n,b)=>n+b.minutes,0)};
 }
 
@@ -226,13 +226,31 @@ function rank(session,ctx) {
   return {...session,score,factors};
 }
 
-export function generateWorkoutCandidates({profile,day,request,history=[],injuries=[],today}) {
-  if (!profile || !request || !day || day.is_rest_day || started(day) || day.date<today ||
-      day.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return [];
+const timeBudget=(profile,request)=>Math.min(parseInt(profile.sessionDuration)||60,request.minutes??(request.kind==='modified'?20:120));
+
+// Keep the reason shown in chat in sync with the gates used to build the preview.
+export function sessionBlocker({profile,day,request,injuries=[],today,guideOnly=false}) {
+  if (!day || day.date<today) return 'Open today’s workout or a future training day.';
+  if (day.is_rest_day && !guideOnly) return 'This is a rest day. Tap “Recovery workout” for an optional guide.';
+  if (guideOnly && request?.kind!=='mobility') return 'I couldn’t verify a mobility routine with the restrictions you mentioned.';
+  if (started(day)) return 'You’ve logged work here. I’ll keep those sets intact.';
+  if (day.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return 'This is a benchmark. I can move it, but I won’t replace it.';
+  if (injuries.length) {
+    const flags=[...new Set(injuries.map(i=>i.body_part).filter(Boolean))].join(', ');
+    return 'An active injury flag'+(flags?' ('+flags+')':'')+' blocks new workouts. Tap “Injury flags” to review.';
+  }
+  if (!request) return 'I couldn’t verify a routine with the restrictions you mentioned.';
+  if (request.upper && request.legs) return 'You mentioned both upper and lower body soreness. Neither mobility routine avoids both areas.';
+  if (!profile || !day.week_number) return 'I couldn’t load your training profile or plan week.';
+  if (timeBudget(profile,request)<10) return 'The shortest routine takes 10 minutes, more than the time available.';
+  return '';
+}
+
+export function generateWorkoutCandidates(input) {
+  if (sessionBlocker(input)) return [];
+  const {profile,day,request,history=[],injuries=[],today}=input;
   const context=getRecoveryContext(day,request,history,injuries);
-  if (context.blocked || !day.week_number) return [];
-  const budget=Math.min(parseInt(profile.sessionDuration)||60,request.minutes??(request.kind==='modified'?20:120));
-  if (!(budget>=10)) return [];
+  const budget=timeBudget(profile,request);
   const athlete=getAthleteProfile(profile,request);
   const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
   let choices=templates.filter(t=>(request.kind?t.kind===request.kind:t.kind!=='mobility') &&
@@ -259,6 +277,12 @@ export function generateWorkoutCandidates({profile,day,request,history=[],injuri
     return generateWorkoutCandidates({profile,day,request:{...request,kind:'mobility'},history,injuries,today});
   return valid
     .map(s=>rank(s,ctx)).sort((a,b)=>b.score-a.score || (a.id<b.id?-1:1)).slice(0,3);
+}
+
+export function mobilityGuide(session) {
+  return session.title+' · '+session.minutes+' min\n'+
+    'Two rounds per movement. Move for 30 seconds, then rest for 30 seconds. Stop if it hurts.\n\n'+
+    session.blocks.map(b=>b.name+' · '+b.minutes+' min\n'+b.moves.map(m=>'• '+catalog[m.id].name).join('\n')).join('\n\n');
 }
 
 export function previewChanges(session) {

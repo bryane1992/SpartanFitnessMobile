@@ -26,6 +26,14 @@ A workout ID identifies a template in a particular preview. The database write u
 - A new loaded variant without a comparable log, prescription or direct working weight displays “Choose load”. A missed target reduces the ceiling. Working sets are preserved when a plan extends.
 - When no matching session qualifies, keep the existing day. Generic requests may offer mobility. A recovery request can also offer a rest day or an explicitly labeled move that skips a session.
 
+### Recovery in chat
+
+- “My legs are toasted” and “my legs are tired” use the same local checks. A schedule conflict is summarized once per consecutive run of days for each training group.
+- **Full rest** skips today's session and keeps the other dates. **Move rest day** exchanges two dates. Both leave zero exercises on the new rest day. Charlie hides the duplicate delegation button when rest is the only change available.
+- **Active recovery** shows the duration, body area and movements. Confirming it replaces one eligible session with guided mobility. When offered alongside rest, the default remains rest unless the athlete specifically requests active recovery.
+- On a rest day, **Recovery workout** can display a read-only routine in chat. It never writes a replacement, exposes hidden blocks or marks the day complete.
+- If the routine is unavailable, Charlie explains the restriction. **Injury flags** lets the athlete review individual records. Marking a flag recovered requires a separate tap and supports Undo. Rechecking recovery is a separate request.
+
 ### Ranking
 
 | Factor | Maximum points |
