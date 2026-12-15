@@ -167,8 +167,8 @@ export async function dayOptions(ctx,request,cache=new Map()) {
 // A session named "Pull" may still include lower-body work.
 function recoveryBlocker(target,input,injuries) {
   if (target.is_rest_day) return '';
-  const upper=/\b(?:upper[ -]body|arms?|shoulders?|chest|bench|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(input);
-  const lower=/\b(?:legs?|quads?|shins?|calves|hamstrings?|glutes?|lower[ -]body)\b/i.test(input);
+  const upper=typeof input==='object' ? input.upper : /\b(?:upper[ -]body|arms?|shoulders?|chest|bench|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(input);
+  const lower=typeof input==='object' ? input.legs : /\b(?:legs?|quads?|shins?|calves|hamstrings?|glutes?|lower[ -]body)\b/i.test(input);
   if (upper) return 'You mentioned upper-body soreness, so I’d avoid bringing '+target.title+' forward.';
   if (injuries?.some(i=>i.severity==='severe')) return 'There’s an active injury on your profile, so I’d avoid adding training today.';
   if (!lower) return 'I don’t know which muscles are tired, so I’d avoid bringing another workout forward.';
@@ -197,7 +197,8 @@ export async function inspectMoveAndRest(planId,source,target,cache=new Map()) {
 export async function recoveryOptions(ctx,input,cache=new Map(),requested) {
   const day=ctx.workout;
   const options=[];
-  if (!soreness(input) || started(day) || day.is_rest_day || day.date<ctx.today) return {options};
+  const fatigued=typeof input==='string' ? soreness(input) : input?.type==='fatigue';
+  if (!fatigued || started(day) || day.is_rest_day || day.date<ctx.today) return {options};
   if (!ctx.fullPlanContext?.length) return {options,reason:'I can’t see the upcoming schedule to verify a swap.'};
   const candidates=ctx.fullPlanContext.filter(d=>d.date>day.date && d.date<=addDays(day.date,7));
   // Explain the exact date first, even if another day would make a better choice.

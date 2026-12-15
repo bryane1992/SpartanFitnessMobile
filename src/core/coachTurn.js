@@ -85,42 +85,45 @@ function restDayReply(ctx,request) {
 
 // Prepare the same checked proposal for button taps, typed replies and restored chat.
 // Never store an actionable exchange until both workouts and their neighbors are checked.
-export async function prepareCoachReply(ctx,text,history,askModel) {
+export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
   // Per-turn approvals come only from the local checks below.
   ctx={...ctx,program:undefined,offerRest:false,moveTarget:undefined,recoveryDates:[]};
   const {workout,today,alternatives,allowedIds,weightCaps,availableWods=[],injuries=[],fullPlanContext=[]}=ctx;
   const last=history[history.length-1];
-  const oldOffer=(affirmative(text) || /^(?:you decide|your call|you pick|do what you think is best(?: coach)?)[.!]*$/i.test(text.trim())) && last?.role==='assistant' && !last.options?.length &&
+  const oldOffer=!route && (affirmative(text) || /^(?:you decide|your call|you pick|do what you think is best(?: coach)?)[.!]*$/i.test(text.trim())) && last?.role==='assistant' && !last.options?.length &&
     mentionsExchange(last.content) && !/^(Saved|Undone|Restored) ·/.test(last.content);
   const recentUser=history.slice(-6).reverse().filter(m=>m.role==='user' && !affirmative(m.content));
   const requestText=oldOffer && recentUser.length ? recentUser[0].content : text;
   const cache=new Map();
-  let request=dayRequest(requestText,ctx);
-  const prior=recoveryThread(history,workout?.is_rest_day);
-  const advice=asksForPlan(text) && prior.length>0 && !soreness(text) && !request;
+  let request=route ? route.request : dayRequest(requestText,ctx);
+  const prior=route?[]:recoveryThread(history,workout?.is_rest_day);
+  const advice=route ? !!route.advice : asksForPlan(text) && prior.length>0 && !soreness(text) && !request;
   const exerciseEdit=/\b(?:swap|switch|replace|skip|remove|change|adjust)\b.{0,40}\b(?:exercise|sets?|reps?|weight)\b/i.test(requestText);
   const sameDay=request?.source===workout?.date && !!request?.source;
   const related=advice || sameDay || /^(?:and |but )?(?:why(?: not)?|what about tomorrow(?:['’]s (?:pull|pool))?)\??$/i.test(text.trim());
-  const recovery=!exerciseEdit && !injuryLanguage(text) && (soreness(requestText) || (related && prior.length>0));
-  if (recovery && !request && /\btomorrow\b/i.test(requestText) && workout?.date===today)
+  const recovery=route ? !!route.signal : !exerciseEdit && !injuryLanguage(text) && (soreness(requestText) || (related && prior.length>0));
+  if (!route && recovery && !request && /\btomorrow\b/i.test(requestText) && workout?.date===today)
     request={source:today,target:addDays(today,1)};
   const retryPrefix=oldOffer ? 'That suggestion didn’t have a confirmed swap. I checked your schedule again. ' : '';
   if (oldOffer && !recovery && !request && workout && !injuryLanguage(requestText)) request={source:workout.date};
 
   const asksAboutRecovery=/\b(?:why|where|what about|can i|could i)\b.*\b(?:active recovery|recovery workout|mobility routine)\b/i.test(text);
-  const requestedSession=!request && !exerciseEdit && !oldOffer &&
+  const requestedSession=route ? route.session : !request && !exerciseEdit && !oldOffer &&
     (workoutRequest(text) || (asksAboutRecovery && !injuryLanguage(text) ? workoutRequest('recovery workout') : null));
   if ((recovery || requestedSession?.kind==='mobility') && prior.some(injuryLanguage)) {
     return {content:'Active recovery unavailable\nYou mentioned pain or an injury. I’ll leave today’s workout unchanged.',options:[]};
   }
-  const constraints=[soreness(requestText) ? requestText : '',...prior].filter(Boolean).join(' ');
+  const constraints=route ? route.signal : [soreness(requestText) ? requestText : '',...prior].filter(Boolean).join(' ');
   if (workout?.is_rest_day && (recovery || requestedSession?.kind==='mobility')) {
-    return restDayReply(ctx,constraints ? workoutRequest(text,constraints) : requestedSession);
+    if (route?.restOnly) return {content:'This is already a rest day. No exercises are scheduled.',options:[]};
+    return restDayReply(ctx,route?.session || (constraints ? workoutRequest(text,constraints) : requestedSession));
   }
   let sessionReply=false;
   let response;
   if (recovery) {
-    const {options:choices,reason,move}=await recoveryOptions(ctx,constraints,cache,request?.target);
+    const {options:choices,reason,move}=route?.restOnly ? {options:[]} :
+      route?.signal?.severity==='high' ? {options:[],reason:'Given how tired you feel, I’d leave the other training days alone.'} :
+      await recoveryOptions(ctx,constraints,cache,request?.target);
     ctx.recoveryDates=choices.map(o=>o.action.date2);
     let message=recoveryMessage(ctx,choices,reason,advice,request?.target);
     ctx.offerRest=!choices.length && workout?.date===today && !started(workout) && !workout.is_rest_day;
@@ -133,10 +136,10 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
     }
     // A swap and a replacement have different consequences. A single
     // verified swap keeps its yes/no prompt. Mobility is also a quick action.
-    const wantsMobility=requestedSession?.kind==='mobility';
+    const wantsMobility=route ? route.preferMobility : requestedSession?.kind==='mobility';
     const restExchange=choices.some(o=>o.rest);
-    if (ctx.offerRest || wantsMobility || (restExchange && !request?.target)) {
-      const intent=workoutRequest(text,constraints);
+    if (!route?.restOnly && (ctx.offerRest || wantsMobility || (restExchange && !request?.target))) {
+      const intent=route?.session || workoutRequest(text,constraints);
       await proposeWorkouts(ctx,intent);
       const sessions=sessionOptions(ctx);
       if (!sessions.length) {
@@ -150,11 +153,13 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
         if (restExchange) message+='\n\nActive recovery replaces this workout instead of moving it.';
       }
     } else if (choices.length && !request?.target) {
-      const intent=workoutRequest(text,constraints);
+      const intent=route?.session || workoutRequest(text,constraints);
       message+='\n\n'+(sessionBlocker({...ctx,day:workout,request:intent}) ? unavailable(ctx,intent)
         : 'Want guided movement instead? Tap “Recovery workout.”');
     }
     response={options:choices,message};
+  } else if (route?.response) {
+    response=route.response;
   } else if (request) {
     response=await dayOptions(ctx,request,cache);
     if (request.target && response.options[0]?.action?.date2===request.target) {
@@ -163,7 +168,7 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
     }
   } else if (oldOffer) {
     return {content:'There was no confirmed swap to apply. Your schedule is unchanged.',options:[]};
-  } else if (asksForPlan(text) && !injuryLanguage(text) && last?.role==='assistant' &&
+  } else if (!route && asksForPlan(text) && !injuryLanguage(text) && last?.role==='assistant' &&
              /clear swap|back-to-back days|keep the other days in place/i.test(last.content)) {
     return {content:'I’d leave the other dates alone and adjust today. What’s getting in the way — tired muscles, equipment, or time?',options:[]};
   } else if (requestedSession && (ctx.profile || requestedSession.kind==='mobility')) {
@@ -182,6 +187,7 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' : '';
     response={options:sessionOptions(ctx),message:why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
   } else {
+    if (route) return {content:'I need more detail before changing this workout. Nothing changed.',options:[]};
     const canSuggest=ctx.profile && !/\b(?:benchmark|retest)\b/i.test(text) && !injuryLanguage(text) && !prior.length && !exerciseEdit &&
       /\b(?:session|training|workout|routine|work out)\b/i.test(text);
     const menu=canSuggest ? await proposeWorkouts(ctx,workoutRequest('Build a workout')) : [];
@@ -222,7 +228,7 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
     // Rebuild the recommendation and delegation button after removing blocked pairs.
     return coachChoices({options:checked},{...ctx,swapTargets:Object.fromEntries(days)},requestText,false);
   }
-  let options=await verify(response,!sessionReply && !request && !recovery && !modelDay && !proseDay);
+  let options=await verify(response,!route && !sessionReply && !request && !recovery && !modelDay && !proseDay);
   if (!options.length && (modelDay || proseDay) && !recovery && !request && workout && !injuryLanguage(requestText)) {
     // Never execute dates from model prose. Only offer freshly verified exchanges.
     request={source:workout.date};
@@ -248,7 +254,7 @@ export async function prepareCoachReply(ctx,text,history,askModel) {
   const reason=request || recovery || sessionReply ? response.message
     : loads.length ? 'I’d try the lower weight for one session first.'
     : days.size ? 'Each swap shows both days after the change.'
-    : (response.local ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || today)+'.';
+    : (response.local && !route ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || today)+'.';
   const instruction=ctx.offerRest || sessionReply ? 'Tap a choice or say “you decide.”'
     : singleVerifiedSwap({options,context})
     ? 'Reply “yes” to swap just these two days, or “no” to keep your plan.'

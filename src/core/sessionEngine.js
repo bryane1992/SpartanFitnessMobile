@@ -60,7 +60,9 @@ export function workoutRequest(text,concern='') {
 }
 
 export function getAthleteProfile(profile,request) {
-  const user=request.bodyweight ? {...profile,equipment:[]} : profile;
+  // A temporary gear restriction can only remove items from the actual profile.
+  const user=request.bodyweight ? {...profile,equipment:[]} : request.gear ?
+    {...profile,equipment:(profile.equipment || []).filter(id=>request.gear.includes(id))} : profile;
   const archetype=adjustArchetypeForEquipment(detectArchetype(user),user.equipment || []);
   const menu=buildExerciseMenu(user,archetype,true);
   const allowed=new Set(menu.filter(e=>!request.bodyweight || !catalog[e.id].equipment_required?.length &&
@@ -242,6 +244,7 @@ export function sessionBlocker({profile,day,request,injuries=[],today,guideOnly=
   if (!request) return 'I couldn’t verify a routine with the restrictions you mentioned.';
   if (request.upper && request.legs) return 'You mentioned both upper and lower body soreness. Neither mobility routine avoids both areas.';
   if (!profile || !day.week_number) return 'I couldn’t load your training profile or plan week.';
+  if (request.gear?.some(id=>!profile.equipment?.includes(id))) return 'That equipment isn’t in your current profile.';
   if (timeBudget(profile,request)<10) return 'The shortest routine takes 10 minutes, more than the time available.';
   return '';
 }

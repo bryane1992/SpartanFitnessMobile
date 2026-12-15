@@ -174,7 +174,12 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     'react':react,'react-native':native,
     '../store/useSubscriptionStore':{default:selector=>selector({tier:'pro'})},
     '../store/useWorkoutStore':{__esModule:true,default:{getState:()=>state}},
-    '../data/coachApi':{sendCoachMessage(){calls++; throw Error('Remote coach invoked');}},
+    '../data/coachApi':{requestCoachIntent(history){
+      calls++;
+      if (history.at(-1).content==='Those stairs won this round.')
+        return {intent:'fatigue',region:'lower',severity:'moderate'};
+      throw Error('Network unavailable');
+    }},
     '../core/planDates':{localDay:()=>tuesday}
   };
   const mod={};
@@ -201,7 +206,23 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   const screen=()=>render().filter(n=>n.type==='text').map(n=>n.children.join('')).join('\n');
   await remount();
   await send(message);
+  assert.match(screen(),/Using local rules/);
   if (blocked) {
+    const initialCalls=calls;
+    await send('Those stairs won this round.');
+    assert.equal(calls,initialCalls+1);
+    assert(!screen().split('Those stairs won this round.').at(-1).includes('Using local rules'));
+    assert.match(screen(),/Upper-body mobility instead of QUAD DESTROYER/);
+    await remount();
+    await press('Recovery workout');
+    assert.equal(calls,initialCalls+1);
+    const last=screen().split('Build a recovery workout for today').at(-1);
+    assert.match(last,/Upper-body mobility/);
+    assert.doesNotMatch(last,/Lower-body mobility/);
+    await press('Keep my workout');
+    assert.equal(calls,initialCalls+1);
+    assert.deepEqual(workout,original);
+    log('PASS actual chat with novel wording, one interpreter call, restored fatigue, local quick action and no write');
     await send('My legs are toasted today. Should I be doing a leg workout?');
     await send('My legs are tired');
     assert.match(screen(),/I’d skip QUAD DESTROYER today\.\n\n/);
@@ -264,7 +285,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     sql.prepare('DELETE FROM injuries WHERE id=?').run(flag.id);
     sql.prepare('DELETE FROM plan_exercises WHERE id=?').run(leg);
     assert.deepEqual(await day(wednesday),tomorrow);
-    assert.equal(calls,0);
+    assert(calls>0);
     log('PASS toasted legs, guided recovery vs rest, optional guide, blocked shin flag, individual review and undo');
     log('PASS CoachChat blocked day conversation, restored buttons, rest, move with skip, undo and refresh');
     return;
@@ -272,7 +293,9 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   assert.match(screen(),/1\. Tuesday, Dec 15 → PULL NATION\nWednesday, Dec 16 → QUAD DESTROYER/);
   await remount();
   assert.match(screen(),/Let Charlie decide/);
+  const beforeYes=calls;
   await send('yup');
+  assert.equal(calls,beforeYes);
   assert.match(screen(),/Saved · Tuesday, Dec 15 → PULL NATION/);
   assert.equal(workout.title,'PULL NATION');
   assert.equal((await day(wednesday)).title,'QUAD DESTROYER');
@@ -301,7 +324,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   assert.match(screen(),/Only this workout would change/);
   await press('Keep my workout');
   assert.deepEqual(workout,original);
-  assert.equal(calls,0);
+  assert(calls>0);
   log('PASS CoachChat Send, preview, remount, yup, save, refresh, Keep, delegation and Undo without network');
 }
 
@@ -658,7 +681,7 @@ async function run() {
   const row=workout.blocks.find(b=>b.name==='MAIN LIFTS').exercises.find(e=>e.exercise_id==='bench_press');
   const ctx={workout,today:date,alternatives:{[row.id]:[{id:'push_ups',name:'Push-ups'},{id:'db_bench_press',name:'DB Bench Press'}]},weightCaps:{[row.exercise_id]:155}};
   const swap={type:'swap',planExerciseId:row.id,newExerciseId:'push_ups'};
-  const {sendCoachMessage}=load('../src/data/coachApi');
+  const {requestCoachIntent}=load('../src/data/coachApi');
   const planFetch=global.fetch;
   let raw,body;
   global.fetch=async (url,opts)=>{
@@ -667,22 +690,31 @@ async function run() {
     return {ok:true,json:async()=>({content:[{text:raw}]})};
   };
   const history=Array.from({length:11},(_,i)=>({role:i%2?'assistant':'user',content:'swap exercise '+i}));
-  const ask=()=>sendCoachMessage(null,history,{...ctx,profile},'elite');
-  raw=JSON.stringify({message:'Choose a swap',options:[{recommended:true,action:swap}]});
+  const ask=()=>requestCoachIntent(history,{...ctx,profile},'elite');
+  raw=JSON.stringify({intent:'exercise',row:row.id,change:'swap'});
   const answer=await ask();
   assert.equal(body.task,'coach');
   assert.equal(body.messages.length,8);
   assert(body.messages.some(m=>m.content.includes('SELECTED WORKOUT '+date)));
   assert.equal(body.messages.at(-1).content,'swap exercise 10');
-  assert.equal(coachChoices(answer,ctx,'swap exercise')[0].actions[0].newExerciseId,'push_ups');
+  assert.deepEqual(answer,{intent:'exercise',row:row.id,change:'swap'});
+  assert.match(body.system,/fatigue/);
+  const {prepareChatTurn}=load('../src/core/semanticCoach');
+  const preview=await prepareChatTurn({...ctx,profile},'could we sub that out?',[],ask);
+  assert.equal(preview.options[0].actions[0].newExerciseId,'push_ups');
   for (raw of ['{"message":"Truncated","actions":[', '{"message":5,"actions":[]}', '']) {
     const response=await ask();
-    assert.deepEqual(response.actions,[]);
-    assert(!response.message.includes('{'));
-    assert.equal(coachChoices(response,ctx,'change workout').at(-2).label,'Let Charlie decide');
+    assert.equal(response,null);
+    const fallback=await prepareChatTurn(ctx,'change workout',[],ask);
+    assert.equal(fallback.options.length,0);
+    assert(!fallback.content.includes('{'));
   }
   const wodCtx={...ctx,workout:{blocks:[{id:1,is_amrap:1,name:'WOD: FRAN'}]},availableWods:[{name:'FRAN',id:'fran'},{name:'CINDY',id:'cindy'},{name:'HELEN',id:'helen'}]};
   assert.deepEqual(coachChoices({},wodCtx,'change workout').slice(0,2).map(o=>o.actions[0].newWodId),['cindy','helen']);
+  global.fetch=async()=>({ok:false,status:401,json:async()=>({error:'Claude API error: 401'})});
+  assert.equal(await ask(),null);
+  global.fetch=async()=>({ok:false,status:401,json:async()=>({error:'Invalid token'})});
+  await assert.rejects(ask(),/401/);
   global.fetch=planFetch;
   log('PASS coach prompt, history window, truncated output and workout options');
   const opts=coachChoices({actions:[swap]},ctx,'Swap this exercise');
@@ -710,6 +742,7 @@ async function run() {
   await assert.rejects(commitChoice([note,{...note,note:'rollback'}],ctx,'fixture'),/rollback/);
   assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   log('PASS coach buttons, IDs, limits, injury routing, stale edits, receipt, undo and batch rollback');
+  await require('./eval-semantic.cjs')({load,sql,profile,data,log,storage});
   let swapReport;
   {
     const {resolveChoice,historyText,loadChoices,upcomingLoads}=load('../src/core/coachFollowup');

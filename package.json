@@ -4,6 +4,7 @@
   "main": "index.js",
   "scripts": {
     "eval:offline": "node scripts/eval-offline.cjs",
+    "eval:coach:live": "node scripts/eval-coach-live.cjs",
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",

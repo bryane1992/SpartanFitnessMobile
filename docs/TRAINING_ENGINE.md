@@ -1,17 +1,39 @@
 # Training engine and Coach Charlie
 
-The phone builds training sessions locally. Charlie can interpret a conversation, ask for clarification and recommend a session from a list the engine has already checked. No model or server response is required for a new program, an ongoing extension, a direct replacement request or a recovery request.
+Charlie interprets a free-form message once. The phone computes the workout, checks each option, and saves only a confirmed choice. Existing local plan generation and ongoing extensions work offline.
+
+```mermaid
+flowchart TD
+    Chat[Message and recent history] --> Claude[Claude interprets the request]
+    Claude --> Schema{Valid interpretation?}
+    Schema -->|Yes| Rules[Check the selected day, constraints and available movements]
+    Schema -->|No or unavailable| Local[Local fallback or clarification]
+    Local --> Rules
+    Shortcuts[Local quick actions] --> Rules
+    Rules -->|Ambiguous or blocked| Explain[Ask a question or explain the restriction]
+    Rules -->|Eligible| Options[Rank options and preview the changes]
+    Options --> Consent[Tap or explicit local confirmation]
+    Consent --> Check[Recheck the current plan and save atomically]
+    Check --> Undo[Receipt and Undo]
+```
+
+### How Charlie understands a turn
+
+The authenticated proxy passes the last eight messages and a bounded plan window to Claude Haiku. The model returns one JSON object. For example, “my legs are toast” and “yesterday’s squats destroyed me” can both map to `{"intent":"fatigue","region":"lower","severity":"moderate"}`. The model can also ask for clarification, identify a swap, identify an exercise and direction, constrain a new session, or answer a general question. `coachIntent.js` rejects unknown fields, invalid dates and arbitrary model-supplied quantities or approvals.
+
+`semanticCoach.js` carries the relevant restriction through follow-ups in the selected plan and date. A correction ends conversational fatigue without clearing injury records. New pain takes priority over a choice. A paraphrased selection can highlight a verified option and asks for confirmation. Only explicit, unambiguous replies resolved on the device can save directly. Exact approvals, Recovery workout, Swap days, New workout and Short on time can run without a model request.
+
+A network failure, provider outage or malformed interpretation uses the supported local rules or requests clarification. The chat labels this fallback. Authentication, subscription and weekly quota failures are surfaced separately. No second request is made to rewrite an explanation. The app formats schedule conflicts and workout previews from the verified results.
 
 ## From request to workout
 
 | Step | Owner | Inputs and result |
 |---|---|---|
-| 1. Identify intent | `coachTurn.js` and `sessionEngine.js` | The selected day, current request and recent conversation distinguish a day swap, recovery, a shorter workout and a new session. A new concern supersedes an earlier choice. |
+| 1. Identify intent | `coachApi.js`, `coachIntent.js` and `semanticCoach.js` | The selected day, current request and recent conversation distinguish a day swap, recovery, a shorter workout and a new session. A new concern supersedes an earlier choice. |
 | 2. Assemble the training context | `coachTools.js` | Read the selected plan’s preceding seven days of work and the next calendar day. The athlete profile supplies equipment, limits, experience, preferences, exclusions and available time. |
 | 3. Build candidates | `sessionEngine.js` | Fill ordered exercise slots from the local catalog. Assign sets, reps, load, rest, block duration, timer mode and GPS flags. |
 | 4. Validate and rank | `sessionEngine.js` | Reject incompatible choices before scoring. Keep up to three eligible options. |
-| 5. Recommend | `coachApi.js` and `coachTurn.js` | Direct requests use the local ranking. For conversational suggestions, the model receives only session IDs, titles, time and score as the session menu. It can favor a candidate within three points of the leader. |
-| 6. Confirm | `CoachChat.js` and `coachFollowup.js` | Show the day being replaced and the proposed movements. The athlete can tap, choose a number, delegate or keep the current workout. A bare yes is reserved for one verified two-day swap. |
+| 5. Recommend | `coachTurn.js` and `coachTools.js` | Local ranking, recovery constraints and the athlete’s preference determine the recommended option. |\n| 6. Confirm | `CoachChat.js` and `coachFollowup.js` | Show the day being replaced and the proposed movements. The athlete can tap, choose a number, delegate or keep the current workout. A bare yes is reserved for one verified two-day swap. |
 | 7. Commit and verify | `coachHarness.js` and `coachTools.js` | Check the current workout snapshot, rebuild the candidate with fresh equipment, injury and training data, compare with the saved preview, replace just the selected day inside a transaction, then read back blocks and prescriptions. A mismatch rolls everything back. |
 
 A workout ID identifies a template in a particular preview. The database write uses the freshly rebuilt candidate. A model cannot submit blocks or exercises for a replacement. Existing single-exercise, WOD and schedule edits have their own checks. The app retains the last five undo receipts during the current chat session. A subsequent edit or logged work can invalidate Undo.
@@ -45,7 +67,7 @@ A workout ID identifies a template in a particular preview. The database write u
 | Movement variety | 10 |
 | Continuity with the selected day | 10 |
 
-These weights and the three-point recommendation window are product settings. They have no clinical interpretation. The ranking applies to replacement sessions. Full-day exchanges use schedule and recovery constraints separately.
+These weights are product settings. They have no clinical interpretation. The ranking applies to replacement sessions. Full-day exchanges use schedule and recovery constraints separately.
 
 ## Longer programs
 
@@ -58,3 +80,11 @@ The ongoing plan appends a 12-week block to the same plan. Each extension rebuil
 Run `npm run eval:offline` with Node 22.13 or later. The suite uses an in-memory SQLite database and simulated native controls. `scripts/eval-training.cjs` exercises different profiles, time budgets, stale approvals, tampered previews, model recommendations, repeatability, recovery restrictions and transaction failure. The parent suite covers long-term rollover, workout guides, scaling, benchmark retests, coach history and Undo.
 
 The model responses in these evaluations are fixtures. A human review of exercise selection, dose and combined workload, live-model conversation testing and a physical-device pass are separate release checks.
+
+
+### Language regression tests
+
+- `npm run eval:offline` includes 1,000 synthetic conversations covering 100 base examples in 10 forms. Each supplies a labelled model result, validates the schema, checks the decision against SQLite and verifies that previewing made zero writes. Passing these tests measures application behavior given an interpretation.
+- `npm run eval:coach:live -- 100` sends metered synthetic examples to the provider using the same model, prompt, payload builder and parser. Set `ANTHROPIC_API_KEY` in the environment or ignored local `.env`. The local `CLAUDE_TOKEN` is also supported. The default runs 28 examples. Use 1000 for the full corpus. No real messages or account records are loaded.
+- `npm run eval:coach:live -- 28 --cli` is an optional check via the signed-in Claude CLI with tools disabled. The CLI receives a text transcript, so transport differs from production. Set `CLAUDE_CLI_PATH` if needed.
+- Live checks report results by category and fail below 95% agreement, for malformed output or for a missed injury route. These are initial engineering thresholds. The live scripts do not exercise proxy authentication or TestFlight. For a device check, send “my legs feel like concrete”, reopen chat and tap Recovery workout. Check the preview, then add a new symptom and confirm the old selection is unavailable. “Using local rules” indicates a fallback.

@@ -118,7 +118,7 @@ Stack Navigator
 
 ## Training engine (v6)
 
-See [Training engine and Coach Charlie](docs/TRAINING_ENGINE.md) for the current architecture. The app builds and validates programs locally, including ongoing extensions. Only the exercise catalog and deterministic rules supply new workout prescriptions. Charlie can select a checked candidate from the session menu.
+See [Training engine and Coach Charlie](docs/TRAINING_ENGINE.md) for the current architecture. The app builds and validates programs locally, including ongoing extensions. Only the exercise catalog and deterministic rules supply new workout prescriptions. Charlie interprets free-form requests into validated intents. The phone ranks and previews candidates.
 
 ## Historical AI Plan Generator (v5 — superseded by v6)
 
@@ -288,11 +288,10 @@ Includes weekly split analysis, key lift progression chart, and 4 sample weeks.
 - **API routing**: Supabase Edge Function proxy (API key server-side, never in client)
 - **Chat UI**: `src/components/CoachChat.js` — bottom sheet, quick action chips, option cards
 - **Entry point**: Floating "AI" button on all screens
-- **Session**: date-based (`coach-2026-04-15`), fresh conversation each day
-- **Response format**: JSON with `message` + `actions` + `options`
-- **Actions**: swap, adjustWeight, adjustReps, flagInjury, removeExercise, addNote, swapWod, swapDay, clearInjuries
+- The chat session is scoped to plan and selected day.
+- See [Charlie’s routing and evals](docs/TRAINING_ENGINE.md). Claude produces a typed interpretation. Local rules produce and validate workout options. Free-form input uses at most one model request.
 - **Undo system**: every action captures before-state snapshot, red UNDO button on last message
-- **Injury auto-modify**: detects body part from user text, shows lighten/swap/skip buttons
+- Pause exercise changes on possible injury. Review individual active flags separately.
 - **Day swapping**: can swap today's workout with any other day's workout
 - **Week awareness**: sees full 7-day schedule, prevents bad adjacencies on swaps
 - **Date awareness**: knows today + tomorrow's workout for contextual advice

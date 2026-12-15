@@ -7,7 +7,9 @@
 
 import { getDatabase } from '../data/database';
 import { TEST_PROFILES, getTestProfile } from './testProfiles';
-import { sendCoachMessage } from '../data/coachApi';
+import { requestCoachIntent } from '../data/coachApi';
+import {prepareChatTurn} from './semanticCoach';
+import {historyText} from './coachFollowup';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // 5 key profiles covering the main archetypes + short-plan regression
@@ -235,7 +237,9 @@ export async function runPlanSuite(onLog, onStatus) {
 
       try {
         const messages = [{ role: 'user', content: scenario.message }];
-        const response = await sendCoachMessage(null, messages, { profile, workout, injuries: [], alternatives });
+        const context={profile,workout,today:workout.date,injuries:[],alternatives,fullPlanContext:[]};
+        const reply=await prepareChatTurn(context,scenario.message,[],()=>requestCoachIntent(messages,context));
+        const response={message:historyText(reply),options:reply.options};
 
         // Truncate response for output (keep first 200 chars)
         const shortReply = response.message.length > 200 ? response.message.substring(0, 200) + '...' : response.message;

@@ -24,13 +24,14 @@ export function resolveChoice(message, input) {
   const options=message?.options;
   if (!options?.length || !message.context) return null;
   if (affirmative(input)) return singleVerifiedSwap(message);
+  if (input.includes('?')) return null;
   const text=input.toLowerCase().trim().replace(/[.,!?]+$/,'').replace(/^(?:ok(?:ay)?[ ,]+|please |charlie[ ,]+|coach[ ,]+|i don['’]?t know[ ,]+)+/,'')
     .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
   const choices=options.slice(0,-2);
   if (/^(?:no|nope|keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
   if (/^(?:rest|rest today|full rest|full rest today|take today off|make today a rest day)$/.test(text))
     return choices.find(o=>o.actions.length===1 && o.actions[0].type==='restToday') || null;
-  if (!input.includes('?') && /^(?:do|choose|pick|start|go with|let['’]?s do) (?:the )?(?:active recovery|recovery workout|mobility workout)$/.test(text)) {
+  if (/^(?:do|choose|pick|start|go with|let['’]?s do) (?:the )?(?:active recovery|recovery workout|mobility workout)$/.test(text)) {
     const sessions=choices.filter(o=>o.actions.length===1 && o.actions[0].type==='replaceSession' &&
       message.context.program?.candidates?.some(c=>c.id===o.actions[0].candidateId && c.kind==='mobility'));
     return sessions.length===1 ? sessions[0] : null;
@@ -50,7 +51,7 @@ export function historyText(message) {
   return [message.content,...(labels || [])].join('\n');
 }
 
-export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
+export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|swelling|sharp|severe|tweak\w*|numb(?:ness)?|pins and needles|(?:can['’]?t|cannot|can barely) (?:walk|bear weight|put weight))\b/i.test(input);
 
 export function soreness(input) {
   if (injuryLanguage(input) || /\b(?:not|no longer|aren['’]?t|isn['’]?t)\s+(?:sore|tired|toast(?:ed)?|cooked)\b|\btired of\b/i.test(input)) return false;

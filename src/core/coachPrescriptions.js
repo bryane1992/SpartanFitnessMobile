@@ -1,6 +1,6 @@
 // The coach may identify a target row. Magnitudes must come from a user request
 // or the local adjustment rule. Never turn a model's arbitrary number into a load.
-export function prescribeEdits(reply,ctx,input) {
+export function prescribeEdits(reply,ctx,input,directionHint=0) {
   const rows=ctx.workout?.blocks?.flatMap(b=>b.exercises || []) || [];
   const lower=/too heavy|too hard|lighter|reduce|lower|easier|decrease|missed|couldn['’]?t/i.test(input);
   const higher=/too easy|too light|heavier|harder|increase/i.test(input);
@@ -18,7 +18,7 @@ export function prescribeEdits(reply,ctx,input) {
     const row=rows.find(r=>r.id===Number(a.planExerciseId));
     if (!row) return null;
     const target={type:a.type,planExerciseId:row.id};
-    const direction=lower===higher?0:lower?-1:1;
+    const direction=directionHint || (lower===higher?0:lower?-1:1);
     if (a.type==='adjustWeight') {
       const weight=parseFloat(row.weight);
       const step=weight>=50 ? 5 : 2.5;

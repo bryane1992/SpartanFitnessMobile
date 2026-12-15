@@ -13,11 +13,12 @@ import {
   Platform,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { sendCoachMessage } from '../data/coachApi';
+import { requestCoachIntent } from '../data/coachApi';
 import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
 import { commitChoice, recoverReviewedFlag, undoChoice } from '../core/coachHarness';
 import { resolveChoice, historyText } from '../core/coachFollowup';
-import { clarifyChoice, prepareCoachReply } from '../core/coachTurn';
+import { clarifyChoice } from '../core/coachTurn';
+import { prepareChatTurn } from '../core/semanticCoach';
 import { trainingCatalog } from '../core/trainingCatalog';
 import { catalogSlot } from '../core/benchmarkPlan';
 import { localDay } from '../core/planDates';
@@ -26,14 +27,14 @@ import { buildExerciseMenu } from '../core/menuBuilder';
 import { detectArchetype, adjustArchetypeForEquipment } from '../core/archetypes';
 
 const QUICK_ACTIONS = [
-  { label: 'Recovery workout', prompt: 'Build a recovery workout for today' },
+  { label: 'Recovery workout', shortcut: {intent:'session',kind:'mobility'}, prompt: 'Build a recovery workout for today' },
   { label: 'Injury flags', review: true },
-  { label: 'New workout', prompt: 'Build a different workout for today' },
-  { label: 'Swap days', prompt: 'Swap full days' },
+  { label: 'New workout', shortcut: {intent:'session',kind:'any'}, prompt: 'Build a different workout for today' },
+  { label: 'Swap days', shortcut: {intent:'swap_days'}, prompt: 'Swap full days' },
   { label: 'Swap this', prompt: 'I need to swap the current exercise for something else.' },
   { label: 'Too heavy', prompt: 'This weight feels too heavy. Can you adjust it down?' },
   { label: 'Too easy', prompt: 'This is too easy. Can you make it harder?' },
-  { label: 'Short on time', prompt: "I'm short on time. Can you trim this workout to the essentials?" },
+  { label: 'Short on time', shortcut: {intent:'session',kind:'modified'}, prompt: "I'm short on time. Can you trim this workout to the essentials?" },
   { label: 'How am I doing?', prompt: "How's my progress looking? Give me a quick summary." },
   { label: 'Form check', prompt: 'Give me form cues for my current exercise.' },
 ];
@@ -63,7 +64,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         if (role==='assistant' && actions) {
           try {
             const saved=JSON.parse(actions);
-            if(saved.version===1 && i!==rows.length-1) return {role,content,options:saved.options};
+            if(saved.version===1 && (i!==rows.length-1 || !saved.options?.length))
+              return {role,content,options:saved.options,signal:saved.signal,fallback:saved.fallback};
             if(saved.version===1 && saved.context?.workout?.id===workout?.id &&
                 JSON.stringify(saved.context.workout)===JSON.stringify(workout)) return {role,content,...saved};
             if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.'};
@@ -85,7 +87,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     }
   },[ready,visible,canUseCoach]);
 
-  const sendMessage = async (text) => {
+  const sendMessage = async (text,shortcut) => {
     if (!text.trim() || !ready || !canUseCoach || busy.current || isLoading) return;
 
     const pending=messages[messages.length-1];
@@ -108,7 +110,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
       if (clarification) {
         const content=clarification;
-        await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options});
+        await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options,signal:pending.signal});
         setMessages(prev=>[...prev,{...pending,content}]);
         busy.current=false;
         setIsLoading(false);
@@ -255,22 +257,21 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         mentionedWod,
       };
 
-      const {content,options,context:compact}=await prepareCoachReply(context,text,messages,async(sessionMenu=[])=>{
-        try {
-          return await sendCoachMessage(null, newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})), {...context,sessionMenu}, tier);
-        } catch (error) {
-          if (!/swap|change|different|replace|switch/i.test(text) || /401|403|429|authenticated/.test(error.message)) throw error;
-          return {message:'Charlie is offline. Try again in a moment.',local:true};
-        }
-      });
+      const local=shortcut?.intent==='swap_days' ? {...shortcut,source:workout?.date} : shortcut;
+      const reply=await prepareChatTurn(context,text.trim(),messages,()=>requestCoachIntent(
+        newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})),context,tier
+      ),local);
       if (!mountedRef.current) return;
-      await saveCoachMessage(sessionId,'assistant',content,options.length ? {version:1,options,context:compact} : null);
-      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact}]);
+      const {content,options,context:compact,signal,fallback}=reply;
+      await saveCoachMessage(sessionId,'assistant',content,{version:1,options,context:compact,signal,fallback});
+      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact,signal,fallback}]);
     } catch (e) {
       console.error('Coach error:', e);
       if (!mountedRef.current) return;
       const msg = e.message || '';
-      const content = msg.includes('403') || msg.includes('Pro subscription')
+      const content = msg.includes('401') || msg.includes('authenticated')
+        ? 'I couldn’t verify your coach session. Check your sign-in and try again.'
+        : msg.includes('403') || msg.includes('Pro subscription')
         ? 'AI Coach requires a Pro subscription. Upgrade in Settings to unlock.'
         : msg.includes('429') || msg.includes('limit')
         ? 'Weekly message limit reached. Upgrade to Elite for unlimited access.'
@@ -425,6 +426,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
               <View key={i} style={[styles.msgRow, msg.role === 'user' ? styles.msgUser : styles.msgAssistant]}
                 onLayout={i===messages.length-1 && showFromStart
                   ? e=>scrollRef.current?.scrollTo({y:Math.max(0,e.nativeEvent.layout.y-6),animated:true}) : undefined}>
+                {msg.fallback ? <Text style={styles.localLabel}>Using local rules</Text> : null}
                 <Text style={[styles.msgText, msg.role === 'user' ? styles.msgTextUser : styles.msgTextAssistant]}>
                   {msg.content}
                 </Text>
@@ -471,7 +473,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           {/* Quick Actions */}
           <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
             {QUICK_ACTIONS.map((qa, i) => (
-              <TouchableOpacity key={i} style={styles.quickChip} onPress={qa.review ? reviewFlags : () => sendMessage(qa.prompt)}>
+              <TouchableOpacity key={i} style={styles.quickChip} onPress={qa.review ? reviewFlags : () => sendMessage(qa.prompt,qa.shortcut)}>
                 <Text style={styles.quickText}>{qa.label}</Text>
               </TouchableOpacity>
             ))}
@@ -527,6 +529,7 @@ const styles = StyleSheet.create({
   msgRow: { marginVertical: 6, maxWidth: '85%' },
   msgUser: { alignSelf: 'flex-end' },
   msgAssistant: { alignSelf: 'flex-start', maxWidth: '96%' },
+  localLabel: {color:'#C5C5C5',fontSize:12,marginBottom:5,marginLeft:8},
   msgText: { padding: 12, borderRadius: 14, fontSize: 14, lineHeight: 20 },
   msgTextUser: { backgroundColor: '#FF4136', color: '#fff', borderBottomRightRadius: 4 },
   msgTextAssistant: { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff', borderBottomLeftRadius: 4 },
