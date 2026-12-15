@@ -15,6 +15,10 @@
 <div id="week"></div><article id="session" aria-live="polite"></article></section>
 <section class="grid"><article><small>01　 /　 BUILD THE MENU</small><h2>“Change this workout”</h2><p id="start"></p><div id="options"></div></article>
 <article><small>02　 /　 PREVIEW THE RESULT</small><h2 id="chosen"></h2><div id="receipt" aria-live="polite"></div><p>This example uses a local fallback with no model recommendation. Let Charlie decide picks the first valid option. No changes here affect your phone.</p></article></section>
+<section><small>FULL DAYS　 /　 SCHEDULE CHECK</small><h2>“Swap Tuesday and Friday”</h2>
+<div class="grid"><article><small>REQUESTED EXCHANGE</small><h2>Legs ↔ Push</h2>
+<p id="conflicts"></p><p>The eval also changes the neighboring sessions, retries the exchange, verifies all blocks and reverses the swap.</p></article>
+<article><small>ALTERNATIVES FROM THE EVAL</small><ol id="otherDays"></ol></article></div></section>
 <section><h2>What the phone checks</h2><div class="grid">
 <article><small>LOAD SCALING</small><h2>225 lb deadlift fixture</h2><p>With a 155 lb equipment cap and no logged working weight, the experience setting changes the result. These are test values.</p><div id="bars"></div></article>
 <article><small>CONTINUITY</small><h2 id="timeline"></h2><p id="days"></p><ol><li>Load once outside the 14-day window.</li><li>Advance time and reopen twice at each boundary with the network off.</li><li>Require the same plan ID and unique dates. Reject a malformed replacement without losing the plan.</li></ol></article></div></section>
@@ -24,6 +28,12 @@
 const r=/*RESULTS*/null;
 const el=id=>document.getElementById(id);
 if(r){
+el('conflicts').textContent=r.swapReport.reason;
+for(const label of r.swapReport.alternatives){
+  const item=document.createElement('li');
+  item.textContent=label;
+  el('otherDays').append(item);
+}
 function showDay(index){
   const session=el('session'), day=r.sample[index];
   Array.from(el('week').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));

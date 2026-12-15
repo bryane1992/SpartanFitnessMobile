@@ -15,11 +15,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sendCoachMessage } from '../data/coachApi';
 import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
 import { coachChoices, commitChoice, undoChoice } from '../core/coachHarness';
+import { resolveChoice, historyText, loadChoices, soreness } from '../core/coachFollowup';
+import { dayRequest, dayOptions, inspectSwap, recoveryChoices } from '../core/daySwaps';
+import { localDay } from '../core/planDates';
 import useWorkoutStore from '../store/useWorkoutStore';
 import { buildExerciseMenu } from '../core/menuBuilder';
 import { detectArchetype, adjustArchetypeForEquipment } from '../core/archetypes';
 
 const QUICK_ACTIONS = [
+  { label: 'Swap days', prompt: 'Swap full days' },
   { label: 'Swap this', prompt: 'I need to swap the current exercise for something else.' },
   { label: 'Too heavy', prompt: 'This weight feels too heavy. Can you adjust it down?' },
   { label: 'Too easy', prompt: 'This is too easy. Can you make it harder?' },
@@ -50,9 +54,10 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     let active=true;
     getCoachMessages(sessionId).then(rows=>{
       if(active) setMessages(rows.map(({role,content,actions},i)=>{
-        if (role==='assistant' && i===rows.length-1 && actions) {
+        if (role==='assistant' && actions) {
           try {
             const saved=JSON.parse(actions);
+            if(saved.version===1 && i!==rows.length-1) return {role,content,options:saved.options};
             if(saved.version===1 && saved.context?.workout?.id===workout?.id &&
                 JSON.stringify(saved.context.workout)===JSON.stringify(workout)) return {role,content,...saved};
             if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.'};
@@ -77,6 +82,13 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
   const sendMessage = async (text) => {
     if (!text.trim() || !ready || !canUseCoach || busy.current || isLoading) return;
 
+    const pending=messages[messages.length-1];
+    const choice=resolveChoice(pending,text);
+    if (choice) {
+      setInputText('');
+      return handleChoice(choice,messages.length-1,text.trim());
+    }
+    const repeat=pending?.options?.length && /^(?:maybe\s+)?(?:option\s*|#)\d+\??$|^(?:you decide|do what you think is best(?: coach)?|your call|you pick)[.!?]*$/i.test(text.trim());
     busy.current=true;
     const userMsg = { role: 'user', content: text.trim(), actions: [] };
     const newMessages = [...messages, userMsg];
@@ -87,6 +99,15 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     try {
       // Save user message
       await saveCoachMessage(sessionId, 'user', text.trim(), null);
+
+      if (repeat) {
+        const content='I recommend '+pending.options.find(o=>o.recommended).label+'. Tap a choice to confirm.';
+        await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options});
+        setMessages(prev=>[...prev,{...pending,content}]);
+        busy.current=false;
+        setIsLoading(false);
+        return;
+      }
 
       // Build context
       const profile = await AsyncStorage.getItem('userProfile');
@@ -225,20 +246,52 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       };
 
       let response;
-      try {
-        response = await sendCoachMessage(null, newMessages.slice(-8).map(({role,content})=>({role,content})), context, tier);
+      const requested=dayRequest(text,context);
+      const scheduleCache=new Map();
+      const recovery=await recoveryChoices(context,text,scheduleCache);
+      context.recoveryDates=recovery.map(o=>o.action.date2);
+      const reconsider=soreness(text) && pending?.options?.length;
+      const needsRest=recovery.length>0 || reconsider;
+      if (requested) {
+        response=await dayOptions(context,requested,scheduleCache);
+      } else if (needsRest) {
+        response={options:recovery,message:'I don’t see an unstarted recovery day to swap in. I’ve left your schedule alone. Would you like to skip specific exercises?'};
+      } else try {
+        response = await sendCoachMessage(null, newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})), context, tier);
       } catch (error) {
         if (!/swap|change|different|replace|switch/i.test(text) || /401|403|429|authenticated/.test(error.message)) throw error;
         response={message:'Charlie is offline. Try again in a moment.',local:true};
       }
       if (!mountedRef.current) return;
-      const options=coachChoices(response,context,text);
+      const loads=!requested && !needsRest && workout && !response.local ? await loadChoices(context,text,response.message || '') : [];
+      if (loads.length) response={options:loads};
+      const swapTargets={};
+      const candidates=coachChoices(response,context,requested?'':text);
+      const verified=new Set();
+      for (const option of candidates.slice(0,-2)) {
+        for (const a of option.actions) {
+          if (a.type!=='swapDay') continue;
+          const pair=await inspectSwap(workout.plan_id,a.date1,a.date2,scheduleCache);
+          if (pair && !pair.conflicts.length) {
+            verified.add(a);
+            swapTargets[a.date1]=pair.source;
+            swapTargets[a.date2]=pair.target;
+          }
+        }
+      }
+      const options=candidates.some(o=>o.actions.some(a=>a.type==='swapDay' && !verified.has(a)))
+        ? coachChoices({options:candidates.slice(0,-2).filter(o=>o.actions.every(a=>a.type!=='swapDay' || verified.has(a)))},context,'')
+        : candidates;
       const invalid = response.actions?.length || response.options?.length || /i.ve (added|changed|swapped|adjusted)|done mate/i.test(response.message);
-      const content = options.length ? (response.local ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || todayStr)+'. Nothing has been saved yet.'
-        : invalid ? 'I couldn’t verify that change. Which exercise and day should I update?' : response.message;
-      const compact = {workout, today:todayStr, alternatives, allowedIds:context.allowedIds, weightCaps:caps,
+      const reason=requested ? response.message : loads.length ? 'I’d try the lower weight for one session first.'
+        : needsRest ? (reconsider ? 'Given that soreness, I’d hold off on the earlier choice. ' : '')+
+          (recovery[0]?.rest ? 'I’d bring your rest day forward.' : 'Here’s an upper-body session on your schedule.')
+        : (response.local ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || todayStr)+'.';
+      const content = options.length ? reason+' Nothing saved yet. Tap a choice or reply with its number.'
+        : invalid ? 'I couldn’t match that suggestion to unfinished work on '+(workout?.date || todayStr)+'. Nothing changed. Try asking for a different workout or a specific exercise swap.' : response.message;
+      const compact = {workout,swapTargets,loadTarget:context.loadTarget, today:todayStr, alternatives, allowedIds:context.allowedIds, weightCaps:caps,
         availableWods:availableWods.map(({id,name})=>({id,name})), injuries: injuries.map(({id})=>({id})),
-        fullPlanContext:fullPlanContext.filter(d=>d.date>=todayStr).map(({date,is_completed})=>({date,is_completed}))};
+        fullPlanContext:fullPlanContext.filter(d=>d.date>=todayStr).map(({date,is_completed,title})=>({date,is_completed,title}))};
       await saveCoachMessage(sessionId,'assistant',content,options.length ? {version:1,options,context:compact} : null);
       setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact}]);
     } catch (e) {
@@ -263,12 +316,16 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
   };
 
-  const handleChoice = async (option, index) => {
+  const handleChoice = async (option, index, reply) => {
     if (busy.current || !ready) return;
     busy.current=true;
     setIsLoading(true);
     try {
       let content;
+      if (reply) {
+        await saveCoachMessage(sessionId,'user',reply,null);
+        setMessages(prev=>[...prev,{role:'user',content:reply}]);
+      }
       if (!option) {
         const receipt=undoStack[undoStack.length-1];
         await undoChoice(receipt,sessionId);
@@ -278,6 +335,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         content='Kept this workout unchanged.';
         await saveCoachMessage(sessionId,'assistant',content,null);
       } else {
+        if (messages[index].context.today!==localDay() || workout.plan_id!==useWorkoutStore.getState().currentPlanId)
+          throw new Error('Schedule changed');
         const receipt=await commitChoice(option.actions,messages[index].context,sessionId);
         setUndoStack(prev=>[...prev.slice(-4),receipt]);
         content=receipt.content;
@@ -288,7 +347,11 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       await store.loadPlanOverview();
     } catch {
       setMessages(prev=>[...prev,{role:'assistant',content:'No changes saved. The workout may have changed. Ask for fresh options.'}]);
-    } finally {busy.current=false;setIsLoading(false);}
+    } finally {
+      busy.current=false;
+      setIsLoading(false);
+      setTimeout(()=>scrollRef.current?.scrollToEnd({animated:true}),100);
+    }
   };
 
   if (!visible) return null;
@@ -363,7 +426,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
                         {opt.recommended ? (
                           <Text style={styles.optionRecommendedTag}>RECOMMENDED</Text>
                         ) : null}
-                        <Text style={styles.optionLabel}>{opt.label}</Text>
+                        <Text style={styles.optionLabel}>{j<msg.options.length-2 ? (j+1)+'. ' : ''}{opt.label}</Text>
                         <Text style={styles.optionDesc}>{opt.description}</Text>
                       </TouchableOpacity>
                     ))}

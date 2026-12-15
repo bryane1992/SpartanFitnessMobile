@@ -2180,10 +2180,10 @@ export async function clearAllInjuries() {
   return active.length;
 }
 
-export async function swapWorkoutDays(date1, date2) {
+export async function swapWorkoutDays(date1, date2, planId) {
   const database = await getDatabase();
-  const day1 = await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ?', [date1]);
-  const day2 = await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ?', [date2]);
+  const day1 = await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? AND plan_id = ?', [date1,planId]);
+  const day2 = await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? AND plan_id = ?', [date2,planId]);
   if (!day1 || !day2) return false;
 
   // Swap day-level fields
@@ -2300,7 +2300,6 @@ export async function getFullPlanContext(planId) {
      LEFT JOIN plan_exercises pe ON pe.plan_block_id = pb.id
      LEFT JOIN exercises e ON e.id = pe.exercise_id
      WHERE pd.plan_id = ?
-       AND (e.category IS NULL OR e.category != 'cardio')
      GROUP BY pd.id
      ORDER BY pd.date`,
     [planId]

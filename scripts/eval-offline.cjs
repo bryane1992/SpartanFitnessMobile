@@ -281,12 +281,118 @@ async function run() {
   sql.exec("CREATE TRIGGER fail_second BEFORE UPDATE ON plan_exercises WHEN NEW.notes='rollback' BEGIN SELECT RAISE(ABORT,'rollback'); END");
   await assert.rejects(commitChoice([note,{...note,note:'rollback'}],ctx,'fixture'),/rollback/);
   assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
-  const next=(await data.getPlanOverview(result.planId)).find(d=>d.date>date && !d.is_rest_day);
-  const calendar={...ctx,fullPlanContext:[{date},next]};
-  const moved=await commitChoice([{type:'swapDay',date1:date,date2:next.date}],calendar,'fixture');
-  await undoChoice(moved,'fixture');
-  assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   log('PASS coach buttons, IDs, limits, injury routing, stale edits, receipt, undo and batch rollback');
+  let swapReport;
+  {
+    const {resolveChoice,historyText,loadChoices,upcomingLoads}=load('../src/core/coachFollowup');
+    const {dayRequest,dayOptions,inspectSwap,muscleTargets,recoveryChoices}=load('../src/core/daySwaps');
+    const followPlan='followups';
+    const makeDay=(day,title,exercise,weight)=>{
+      const id=sql.prepare('INSERT INTO plan_days(plan_id,date,title,day_of_week,week_number,phase,is_rest_day) VALUES (?,?,?,0,1,?,?)').run(followPlan,day,title,'build',exercise?0:1).lastInsertRowid;
+      if (!exercise) return;
+      const block=sql.prepare("INSERT INTO plan_blocks(plan_day_id,sort_order,name) VALUES (?,1,'MAIN LIFTS')").run(id).lastInsertRowid;
+      return sql.prepare("INSERT INTO plan_exercises(plan_block_id,exercise_id,sort_order,sets,reps,weight) VALUES (?,?,1,'3','10',?)").run(block,exercise,weight).lastInsertRowid;
+    };
+    const first='2040-01-01',pull='2040-01-02',rest='2040-01-03';
+    makeDay(first,'QUAD DESTROYER','back_squat','135 lb');
+    const pullRow=makeDay(pull,'PULL NATION','pull_ups','BW');
+    makeDay(rest,'REST DAY');
+    const getDay=d=>data.getWorkoutForDate(d,followPlan);
+    const sore={workout:await getDay(first),today:first,fullPlanContext:await data.getFullPlanContext(followPlan),
+      swapTargets:{[first]:await getDay(first),[pull]:await getDay(pull),[rest]:await getDay(rest)}};
+    const recover=await recoveryChoices(sore,'my legs are sore');
+    assert.equal(recover.length,2);
+    sore.recoveryDates=recover.map(o=>o.action.date2);
+    const shown=JSON.parse(JSON.stringify({content:'Choose',context:sore,options:coachChoices({options:recover},sore,'my legs are sore')}));
+    assert.match(historyText(shown),/2\. Move PULL NATION/);
+    const caveat='Maybe option 2? Even though my upper body is a little sore from the bench also';
+    assert.equal(resolveChoice(shown,caveat),null);
+    assert.deepEqual((await recoveryChoices(sore,caveat)).map(o=>o.action.date2),[rest]);
+    assert.equal(resolveChoice(shown,'I don’t know, you decide which is the best option').actions[0].date2,rest);
+    for (const input of ['option 9','don’t choose option 2','you decide but my knee hurts','maybe option 2?']) assert.equal(resolveChoice(shown,input),null);
+    const selected=resolveChoice(shown,'option 2');
+    const swapped=await commitChoice(selected.actions,shown.context,'sore');
+    assert.equal((await getDay(first)).title,'PULL NATION');
+    assert.equal((await getDay(pull)).title,'QUAD DESTROYER');
+    await undoChoice(swapped,'sore');
+    sql.prepare("UPDATE plan_exercises SET actual_reps='4' WHERE id=?").run(pullRow);
+    await assert.rejects(commitChoice(selected.actions,shown.context,'sore'),/Stale/);
+    assert.equal((await getDay(first)).title,'QUAD DESTROYER');
+    const resting=await commitChoice(resolveChoice(shown,'you decide').actions,sore,'sore');
+    assert.equal((await getDay(first)).is_rest_day,1);
+    await undoChoice(resting,'sore');
+    log('PASS leg soreness, option 2, upper-body caveat, delegated recovery day, partial logs and undo');
+    const benchDay='2040-01-04';
+    const logged=makeDay(benchDay,'PRESS','bench_press','130 lb');
+    sql.prepare("UPDATE plan_exercises SET is_completed=1,actual_weight='125' WHERE id=?").run(logged);
+    for(const [d,w] of [['05',135],['06',110],['07',140]]) makeDay('2040-01-'+d,'PRESS','bench_press',w+' lb');
+    const benchCtx={workout:await getDay(benchDay),today:benchDay,weightCaps:{bench_press:155}};
+    const loadOptions=await loadChoices(benchCtx,'What about bench?','Drop to 125, hit all 10 reps. Adjust the bench press for upcoming sessions or just next time?');
+    const offer={context:benchCtx,options:coachChoices({options:loadOptions},benchCtx,'bench')};
+    const loadsNow=async()=> (await upcomingLoads(benchCtx.workout,'bench_press')).map(r=>parseFloat(r.weight));
+    const pick=resolveChoice(offer,'Do what you think is best coach');
+    const trial=await commitChoice(pick.actions,benchCtx,'bench');
+    assert.deepEqual(await loadsNow(),[125,110,140]);
+    assert.deepEqual(await getDay(benchDay),benchCtx.workout);
+    await assert.rejects(commitChoice(pick.actions,benchCtx,'bench'),/Stale/);
+    await undoChoice(trial,'bench');
+    const capped=await commitChoice(resolveChoice(offer,'option two').actions,benchCtx,'bench');
+    assert.deepEqual(await loadsNow(),[125,110,125]);
+    await undoChoice(capped,'bench');
+    assert.deepEqual(await loadsNow(),[135,110,140]);
+    const {addDays,weekday}=load('../src/core/planDates');
+    const mon='2040-01-16';
+    assert.equal(weekday(mon),0);
+    const [tu,we,th,fr,sa,su]=[1,2,3,4,5,6].map(i=>addDays(mon,i));
+    const mondayRow=makeDay(mon,'PUSH','bench_press','135 lb');
+    makeDay(tu,'LEGS','back_squat','130 lb');
+    makeDay(we,'REST DAY');
+    makeDay(th,'PULL','barbell_row','95 lb');
+    makeDay(fr,'PUSH VARIANT','push_ups','BW');
+    const saturdayRow=makeDay(sa,'LEGS','back_squat','105 lb');
+    makeDay(su,'REST DAY');
+    const tue=await getDay(tu);
+    sql.prepare("INSERT INTO plan_blocks(plan_day_id,sort_order,name,type,is_amrap,time_cap) VALUES (?,2,'WOD','EMOM',1,'10 min')").run(tue.id);
+    const planning={today:mon,workout:await getDay(mon),fullPlanContext:await data.getFullPlanContext(followPlan)};
+    const request=dayRequest('swap Tuesdays for Fridays',planning);
+    assert.deepEqual(request,{source:tu,target:fr});
+    assert.equal(dayRequest('swap this exercise on Tuesday',planning),null);
+    const blocked=await dayOptions(planning,request);
+    assert.match(blocked.message,/Monday and Tuesday \(push\)/);
+    assert.match(blocked.message,/Friday and Saturday \(legs\)/);
+    assert(blocked.options.length && !blocked.options.some(o=>o.action.date2===fr));
+    assert((await dayOptions(planning,dayRequest('swap full days',planning))).options.length);
+    const changeMuscle=(id,ex)=>sql.prepare('UPDATE plan_exercises SET exercise_id=? WHERE id=?').run(ex,id);
+    changeMuscle(mondayRow,'barbell_row');
+    assert.deepEqual((await inspectSwap(followPlan,tu,fr)).conflicts,['Friday and Saturday (legs)']);
+    changeMuscle(saturdayRow,'pull_ups');
+    planning.workout=await getDay(mon);
+    const safe=await dayOptions(planning,request);
+    assert.equal(safe.options[0].action.date2,fr);
+    swapReport={reason:blocked.message,alternatives:coachChoices(blocked,planning,'').slice(0,-2).map(o=>o.label)};
+    const beforeTu=await getDay(tu),beforeFr=await getDay(fr);
+    planning.swapTargets={[tu]:beforeTu,[fr]:beforeFr};
+    const choice=coachChoices(safe,planning,'')[0];
+    changeMuscle(saturdayRow,'back_squat');
+    await assert.rejects(commitChoice(choice.actions,planning,'days'),/Stale/);
+    changeMuscle(saturdayRow,'pull_ups');
+    const exchange=await commitChoice(choice.actions,planning,'days');
+    for (const [old,other] of [[beforeTu,beforeFr],[beforeFr,beforeTu]]) {
+      const current=await getDay(old.date);
+      assert.equal(current.title,other.title);
+      for (const k of ['id','date','week_number','day_of_week']) assert.equal(current[k],old[k]);
+      assert.deepEqual(current.blocks.map(b=>({...b})),other.blocks.map(b=>({...b,plan_day_id:old.id})));
+    }
+    await undoChoice(exchange,'days');
+    assert.deepEqual(await getDay(tu),beforeTu);
+    assert.deepEqual(await getDay(fr),beforeFr);
+    assert.deepEqual([...muscleTargets({blocks:[{name:'WARM-UP',exercises:[{muscle_group:'back'}]},
+      {name:'WOD',exercises:[{exercise_id:'wall_balls',muscle_group:'full_body',secondary_muscles:'["legs","shoulders"]'}]}]})],['legs','push']);
+    assert.deepEqual([...muscleTargets({blocks:[{name:'Intervals',has_gps:1,exercises:[]}]})],['legs']);
+    log('PASS Tuesday/Friday full-day exchange, both neighbor conflicts, alternative, stale neighbor, WOD, run, calendar and undo');
+    await data.deletePlan(followPlan);
+    log('PASS delegated 125 lb bench, one session, upcoming cap, deload, history, stale loads and undo');
+  }
   for(const level of ['beginner','intermediate','advanced','elite']) {
     assert(parseFloat(scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:103}}, {},level))<=103);
     assert.equal(scaleWodWeight('135 lb','air_squats',{}, {},level),'BW');
@@ -387,7 +493,7 @@ async function run() {
         format:day.wod_type || (day.is_rest_day?'Rest':work.some(b=>b.has_gps)?'Run':'Strength'),
         blocks:work.map(b=>({name:b.name,cap:b.time_cap,items:b.exercises.map(e=>[e.name,e.sets,e.weight].filter(Boolean).join(' · '))}))});
     }
-    const report={sample,examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
+    const report={swapReport,sample,examples,initial:conditioning.blocks.find(b=>b.is_amrap).name,
       guides:Object.keys(offlineGuides).length, videos:Object.keys(demoPages).length, count:library.length,
       weeks:result.totalWeeks,days:rows.length,eligible:eligible.length,
       loads:['beginner','intermediate','advanced','elite'].map(level=>[level,scaleWodWeight('225 lb','deadlift',{barbell:{maxWeight:155}}, {},level)])};

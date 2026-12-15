@@ -1,0 +1,69 @@
+import {getDatabase, getWorkoutForDate} from '../data/database';
+
+export function started(day) {
+  return !day || day.is_completed || day.blocks.some(b=>b.amrap_rounds != null || b.wod_elapsed != null ||
+    b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null));
+}
+
+// Only resolve an unambiguous reply to the currently displayed buttons.
+// A qualifier like "but my chest is sore" needs a new recommendation.
+export function resolveChoice(message, input) {
+  const options=message?.options;
+  if (!options?.length || !message.context) return null;
+  const text=input.toLowerCase().trim().replace(/[.,!?]+$/,'').replace(/^(?:ok(?:ay)?[ ,]+|please |charlie[ ,]+|coach[ ,]+|i don['’]?t know[ ,]+)+/,'')
+    .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
+  const choices=options.slice(0,-2);
+  if (/^(?:keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
+  const number=text.match(/^(?:(?:go with|let['’]?s do|i choose|i['’]?ll take|choose|pick) )?(?:option ?|#)?([1-9]|one|two|three)$/);
+  if (number) return choices[(Number(number[1]) || ['','one','two','three'].indexOf(number[1]))-1] || null;
+  if (/^(?:let charlie decide|(?:you )?(?:decide|choose|pick)(?: (?:the )?best(?: option)?| (?:which|what)(?: is|['’]s) (?:the )?best(?: option)?| for me)?|your call|do (?:what|whatever) you (?:think|feel) is best|do what['’]s best|go with your recommendation|i trust you)$/.test(text)) {
+    const best=choices.find(o=>o.recommended);
+    // Broad resets, removals and health records always need an explicit tap.
+    if (best?.actions.every(a=>['swap','swapDay','swapWod','swapWodOnDate','nextLoad','adjustReps'].includes(a.type))) return best;
+  }
+  return null;
+}
+
+export function historyText(message) {
+  const labels=message.options?.slice(0,-2).map((o,i)=>(i+1)+'. '+o.label+(o.recommended?' (recommended)':''));
+  return [message.content,...(labels || [])].join('\n');
+}
+
+export const soreness = input => /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input) &&
+  !/\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|sharp|severe|tweak\w*)\b/i.test(input);
+
+// Bind the scope to concrete, untouched strength rows. Never use a model-supplied row ID.
+export async function upcomingLoads(day,exerciseId) {
+  const db=await getDatabase();
+  return db.getAllAsync(
+    'SELECT e.id,d.date,e.weight FROM plan_days d JOIN plan_blocks b ON b.plan_day_id=d.id '+
+    'JOIN plan_exercises e ON e.plan_block_id=b.id WHERE d.plan_id=? AND d.date>? AND d.is_completed=0 '+
+    'AND e.exercise_id=? AND e.is_completed=0 AND e.actual_reps IS NULL AND e.actual_weight IS NULL '+
+    "AND b.is_amrap=0 AND b.name NOT LIKE '%WARM%' AND b.name NOT LIKE '%COOL%' AND CAST(e.weight AS REAL)>0 ORDER BY d.date,e.id",
+    [day.plan_id,day.date,exerciseId]);
+}
+
+export async function loadChoices(ctx,input,reply) {
+  const day=ctx.workout;
+  if (!day || day.date<ctx.today || /sore|pain|injur|hurt|kg\b/i.test(input)) return [];
+  const rows=day.blocks.filter(b=>!b.is_amrap).flatMap(b=>b.exercises)
+    .filter(e=>['barbell','dumbbell'].includes(e.category) && parseFloat(e.weight)>0);
+  const named=text=>rows.filter(e=>text.toLowerCase().includes(e.name.toLowerCase()) ||
+    (e.exercise_id==='bench_press' && /\bbench\b/i.test(text) && !/incline|dumbbell|\bdb\b|decline/i.test(text)));
+  const names=named(input);
+  const targets=names.length ? names : named(reply);
+  const row=targets.length===1 ? targets[0] : !targets.length && rows.length===1 ? rows[0] : null;
+  if (!row) return [];
+  if (/\b(?:today only|just today|don't|don’t|do not|instead of|not|never)\b/i.test(input)) return [];
+  const match=input.match(/\b(?:to|at|use|try|with)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:reps?|sets?|x|minutes?))/i) ||
+    input.match(/\b(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\b/i);
+  const suggestion=reply.match(/\b(?:drop|lower|reduce|adjust|set)\b[^.!?]{0,36}?\bto\s+(\d+(?:\.\d+)?)\b/i);
+  const weight=Number(match?.[1] || (/\b(?:next time|upcoming|next session)\b/i.test(reply) && suggestion?.[1]));
+  if (!(weight>=parseFloat(row.weight)*0.5 && weight<=parseFloat(row.weight) && weight<=(ctx.weightCaps[row.exercise_id] || 1000))) return [];
+  const loads=await upcomingLoads(day,row.exercise_id);
+  if (!loads.length || parseFloat(loads[0].weight)<=weight) return [];
+  ctx.loadTarget={exerciseId:row.exercise_id,name:row.name,weight,loads};
+  const options=[{recommended:true,action:{type:'nextLoad'}}];
+  if (loads.slice(1).some(r=>parseFloat(r.weight)>weight)) options.push({action:{type:'capLoads'}});
+  return options;
+}

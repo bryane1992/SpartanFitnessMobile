@@ -6,7 +6,10 @@ The athlete chooses when to save a change. Charlie proposes actions using IDs th
 flowchart TD
   A["Change today's workout"] --> B["Phone gathers the selected day, profile, gear, injuries and recent loads"]
   B --> C["Build eligible swaps and conditioning workouts"]
-  C --> D["Supabase checks sign-in and calls Claude Haiku"]
+  C -->|Full day or recovery request| S["Simulate both dates and check adjacent sessions"]
+  S -->|Eligible exchange| F
+  S -->|Conflict| G
+  C -->|Other requests| D["Supabase checks sign-in and calls Claude Haiku"]
   D --> E{"Valid proposal?"}
   E -->|Yes| F["Build button labels from validated actions"]
   E -->|No| G{"Local swap possible?"}
@@ -30,6 +33,14 @@ flowchart TD
 ```
 
 **Example**   A request to replace a bench press can yield push-ups and dumbbell bench presses if both are eligible alternatives. Choosing push-ups clears the barbell load. A dumbbell substitution asks the athlete to choose a load. Let Charlie decide applies the first valid recommended option, or the first valid option if no recommendation survived validation. It does not make a second model call.
+
+## Follow-ups and full days
+
+Numbered replies and explicit delegation use the latest visible choices. Added constraints trigger a new assessment. For a lower bench weight, Charlie can offer a single upcoming session or a cap that preserves lighter sessions. The recommendation defaults to one session.
+
+A day exchange compares both proposed workouts to their calendar neighbors, including days across a week boundary. Push, pull and legs are broad movement groups. Runs and conditioning contribute, while warmups and cooldowns are excluded. When a conflict blocks a requested swap, Charlie looks within seven days of the first date for alternatives. These are schedule heuristics. They cannot establish recovery or diagnose an injury.
+
+The phone rechecks the saved days, logs and neighboring muscles before writing. Calendar dates and week numbers stay put. Workout titles, focus, phase, styling, rest status and all training blocks move together. A later log can block undo.
 
 ## The action interface
 
