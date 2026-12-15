@@ -29,8 +29,8 @@ const squatSlot=slot('squat',squat),hingeSlot=slot('hinge',hinge),coreSlot=slot(
 const templates=[
   {id:'restore-upper',title:'Upper-body mobility',kind:'mobility',area:'upper',slots:[
     slot('upperMobility',['wall_angels']),slot('upperMobility',['thoracic_rotation']),slot('upperMobility',['cat_cow'])]},
-  {id:'restore-lower',title:'Lower-body mobility',kind:'mobility',area:'lower',slots:[
-    slot('lowerMobility',['hip_90_90']),slot('lowerMobility',['ankle_circles']),slot('lowerMobility',['glute_stretch_seated'])]},
+  {id:'restore-lower',title:'Gentle leg mobility',kind:'mobility',area:'lower',slots:[
+    slot('lowerMobility',['hip_90_90']),slot('lowerMobility',['glute_stretch_seated']),slot('lowerMobility',['hamstring_stretch'])]},
   {id:'upper',title:'Upper-body strength',kind:'strength',area:'upper',slots:[pressSlot,rowSlot,coreSlot]},
   {id:'lower',title:'Lower-body strength',kind:'strength',area:'lower',slots:[squatSlot,hingeSlot,coreSlot]},
   {id:'strength',title:'Full-body strength',kind:'strength',area:'full',slots:[squatSlot,pressSlot,rowSlot]},
@@ -41,22 +41,27 @@ const templates=[
   {id:'hybrid',title:'Strength and conditioning',kind:'hybrid',area:'full',slots:[squatSlot,rowSlot]},
 ];
 
+export const avoidLegWork=text=>/\b(?:(?:no|avoid|skip|rest|spare|(?:don['’]?t|do not) (?:use|train|work|stretch)) (?:any |my |the )?(?:legs?|lower[ -]body)|leave my legs alone|give my legs a break)\b/i.test(text);
+
 export function workoutRequest(text,concern='') {
   if (injuryLanguage(text) || injuryLanguage(concern) || /\b(?:benchmark|retest)\b/i.test(text)) return null;
   const time=text.match(/\b(\d{1,3})\s*[- ]?(?:minutes?|mins?|m)\b/i);
-  const recovery=!!concern || /\b(?:recovery|mobility|recover|stretching)\b/i.test(text);
+  const legMobility=/\b(?:stretch(?:ing)?(?: out)? (?:my |the )?(?:legs?|quads?|calves|hamstrings?|glutes?)|(?:legs?|lower[ -]body) (?:stretches|stretching|recovery|mobility)|(?:recovery|mobility|stretches)(?: workout| routine)? for (?:my |the )?(?:legs?|lower[ -]body|quads?|glutes?|hamstrings?))\b/i.test(text);
+  const recovery=legMobility || !!concern || /\b(?:recovery|mobility|recover|stretching)\b/i.test(text);
   const modify=/short on time|trim (?:my|this|today)|shorter|cut .*short|only (?:have|got) \d+|shorten|lighten|deload|lighter (?:session|workout)/i.test(text);
   if (!modify && !recovery && !/\b(?:build|create|generate|replace|give me|design|make|plan|need|want|prefer|different)\b.{0,42}\b(?:session|workout|wod|routine|training|run|strength|upper body|lower body)\b/i.test(text)) return null;
-  if (/\b(?:explain|why|don't|don’t|do not|never|next week|tomorrow)\b/i.test(text) && !concern) return null;
+  const noLegs=avoidLegWork(text) || avoidLegWork(concern);
+  if (!concern && (/\b(?:explain|why|never|next week|tomorrow)\b/i.test(text) ||
+      (!noLegs && /\b(?:don't|don’t|do not)\b/i.test(text)))) return null;
   const fatigue=concern || (recovery && /sore|tired|fatigue|toast|cooked|avoid/i.test(text) ? text : '');
   const legs=/\b(?:legs?|lower[ -]body|quads?|shins?|calves|hamstrings?|glutes?|knees?)\b/i.test(fatigue);
   const upper=/\b(?:upper[ -]body|arms?|shoulders?|bench|chest|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(fatigue);
-  const focus=/upper[ -]body/i.test(text)?'upper':/lower[ -]body/i.test(text)?'lower':null;
+  const focus=legMobility?'lower':/upper[ -]body/i.test(text)?'upper':/lower[ -]body/i.test(text)?'lower':null;
   const kind=recovery?'mobility':modify?'modified':/hybrid/i.test(text)?'hybrid':/wod|conditioning|crossfit/i.test(text)?'wod':
     /spartan|obstacle|grip/i.test(text)?'spartan':/\brun\b/i.test(text)?'run':/strength|lifting|upper[ -]body|lower[ -]body/i.test(text)?'strength':null;
-  return {kind,focus:legs||upper?null:focus,legs,upper,minutes:time?Number(time[1]):null,
+  return {kind,focus:noLegs && recovery?'upper':legMobility?'lower':legs||upper?null:focus,legs,upper,minutes:time?Number(time[1]):null,
     bodyweight:/body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights)/i.test(text),
-    easy:/light|easy|deload/i.test(text),noLegs:/no legs|avoid (?:my )?legs|no lower body/i.test(text)};
+    easy:/light|easy|deload/i.test(text),noLegs};
 }
 
 export function getAthleteProfile(profile,request) {
@@ -72,7 +77,7 @@ export function getAthleteProfile(profile,request) {
 
 export function getRecoveryContext(day,request,history,injuries) {
   const adjacent=history.filter(d=>Math.abs(Date.parse(day.date)-Date.parse(d.date))===86400000);
-  const recent=history.filter(d=>d.date<day.date && !d.is_rest_day)
+  const recent=history.filter(d=>d.date<day.date && !d.is_rest_day && d.focus!=='mobility')
     .flatMap(d=>d.blocks.flatMap(b=>b.exercises.filter(e=>e.actual_reps!=='SKIP' && (e.is_completed || e.actual_weight!=null))));
   return {adjacent:new Set(adjacent.flatMap(d=>[...muscleTargets(d)])),recent,
     blocked:!!injuries.length || (request.upper && request.legs)};
@@ -135,8 +140,8 @@ function build(template,ctx) {
       main.push(station(id,reduced || beginner?2:3,reps,calculateProgression(e,ctx),'60s'));
     }
   }
-  const warm=pick(lower?lowerPrep:prep,day.week_number);
-  const end=pick(lower?lowerCool:cool,day.week_number);
+  const warm=mobility && lower ? pick(['ankle_circles']) : pick(lower?lowerPrep:prep,day.week_number);
+  const end=mobility && lower ? pick(['seated_calf_stretch']) : pick(lower?lowerCool:cool,day.week_number);
   if (!warm || !end) return null;
   const bookend=mobility?2:3;
   const blocks=[block('WARM-UP','MOVEMENT PREP',bookend,[station(warm,2,'30s','BW',mobility?'30s':'20s')])];
@@ -165,6 +170,13 @@ function trainingGroups(session) {
     exercises:b.moves.map(m=>({...catalog[m.id],exercise_id:m.id}))}))});
 }
 
+// A local exception for the curated, unloaded leg routine only. A request to
+// avoid legs, high fatigue or a second sore area always wins over preference.
+function gentleLegs(request,template) {
+  return request.kind==='mobility' && request.offerLegMobility===true && !request.noLegs &&
+    !request.upper && request.severity!=='high' && template.id==='restore-lower';
+}
+
 // Hard gates run before scoring. A candidate is also fully rebuilt at commit time.
 export function validateWorkout(session,ctx) {
   const template=ctx.templates.find(t=>t.id===session?.id);
@@ -180,7 +192,9 @@ export function validateWorkout(session,ctx) {
       const e=catalog[m.id];
       if (!e || !ctx.allowed.has(m.id) || seen.has(m.id) || !m.reps || !m.sets || !m.weight) return false;
       seen.add(m.id);
-      if ((ctx.request.legs || ctx.request.noLegs) && (e.lowerBodyDemand==='high' || e.impact==='high')) return false;
+      if (session.kind==='mobility' && (m.weight!=='BW' || e.impact!=='low' ||
+          !e.eligibleBlocks.includes(template.area==='upper'?'upperMobility':'lowerMobility'))) return false;
+      if (!gentleLegs(ctx.request,template) && (ctx.request.legs || ctx.request.noLegs) && (e.lowerBodyDemand==='high' || e.impact==='high')) return false;
       if (ctx.request.upper && !e.eligibleBlocks.includes('lowerMobility')) return false;
       if (b.name==='WARM-UP' && !e.eligibleBlocks.includes('warmup')) return false;
       if (b.name==='COOLDOWN' && !e.eligibleBlocks.includes('cooldown')) return false;
@@ -231,10 +245,9 @@ function rank(session,ctx) {
 const timeBudget=(profile,request)=>Math.min(parseInt(profile.sessionDuration)||60,request.minutes??(request.kind==='modified'?20:120));
 
 // Keep the reason shown in chat in sync with the gates used to build the preview.
-export function sessionBlocker({profile,day,request,injuries=[],today,guideOnly=false}) {
+export function sessionBlocker({profile,day,request,injuries=[],today}) {
   if (!day || day.date<today) return 'Open today’s workout or a future training day.';
-  if (day.is_rest_day && !guideOnly) return 'This is a rest day. Tap “Recovery workout” for an optional guide.';
-  if (guideOnly && request?.kind!=='mobility') return 'I couldn’t verify a mobility routine with the restrictions you mentioned.';
+  if (day.is_rest_day && request?.kind!=='mobility') return 'This is a rest day. Tap “Recovery workout” to schedule gentle mobility.';
   if (started(day)) return 'You’ve logged work here. I’ll keep those sets intact.';
   if (day.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return 'This is a benchmark. I can move it, but I won’t replace it.';
   if (injuries.length) {
@@ -242,6 +255,8 @@ export function sessionBlocker({profile,day,request,injuries=[],today,guideOnly=
     return 'An active injury flag'+(flags?' ('+flags+')':'')+' blocks new workouts. Tap “Injury flags” to review.';
   }
   if (!request) return 'I couldn’t verify a routine with the restrictions you mentioned.';
+  if (request.focus==='lower' && (request.noLegs || (request.severity==='high' && request.legs)))
+    return 'I’d leave your legs out today. Choose upper-body mobility or keep full rest.';
   if (request.upper && request.legs) return 'You mentioned both upper and lower body soreness. Neither mobility routine avoids both areas.';
   if (!profile || !day.week_number) return 'I couldn’t load your training profile or plan week.';
   if (request.gear?.some(id=>!profile.equipment?.includes(id))) return 'That equipment isn’t in your current profile.';
@@ -257,7 +272,7 @@ export function generateWorkoutCandidates(input) {
   const athlete=getAthleteProfile(profile,request);
   const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
   let choices=templates.filter(t=>(request.kind?t.kind===request.kind:t.kind!=='mobility') &&
-    (!request.focus || request.focus===t.area) && (!request.legs || t.area==='upper') &&
+    (!request.focus || request.focus===t.area) && (!request.legs || t.area==='upper' || gentleLegs(request,t)) &&
     (!request.upper || t.area==='lower') && (!request.noLegs || t.area==='upper') &&
     !(t.kind==='run' && (profile.exclusions?.includes('running') || reduced)));
   // Add the pair together when both patterns and their full time budget fit.
@@ -278,14 +293,10 @@ export function generateWorkoutCandidates(input) {
   // candidate would repeat a neighboring session. Never silently change a named goal.
   if (!valid.length && !request.kind && !request.focus)
     return generateWorkoutCandidates({profile,day,request:{...request,kind:'mobility'},history,injuries,today});
-  return valid
-    .map(s=>rank(s,ctx)).sort((a,b)=>b.score-a.score || (a.id<b.id?-1:1)).slice(0,3);
-}
-
-export function mobilityGuide(session) {
-  return session.title+' · '+session.minutes+' min\n'+
-    'Two rounds per movement. Move for 30 seconds, then rest for 30 seconds. Stop if it hurts.\n\n'+
-    session.blocks.map(b=>b.name+' · '+b.minutes+' min\n'+b.moves.map(m=>'• '+catalog[m.id].name).join('\n')).join('\n\n');
+  const preferred=request.legs && request.kind==='mobility' ?
+    (request.severity==='mild' ? 'restore-lower' : 'restore-upper') : null;
+  return valid.map(s=>rank(s,ctx)).sort((a,b)=>Number(b.id===preferred)-Number(a.id===preferred) ||
+    b.score-a.score || (a.id<b.id?-1:1)).slice(0,3);
 }
 
 export function previewChanges(session) {

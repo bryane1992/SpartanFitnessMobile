@@ -648,14 +648,14 @@ export async function addExerciseToBlock(planBlockId, exerciseId, sets, reps, we
   return result.lastInsertRowId;
 }
 
-export async function getWorkoutForDate(date, planId) {
+export async function getWorkoutForDate(date, planId, {reviewRestBlocks=false}={}) {
   const database = await getDatabase();
   const day = planId
     ? await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? AND plan_id = ?', [date, planId])
     : await database.getFirstAsync('SELECT * FROM plan_days WHERE date = ? ORDER BY id DESC', [date]);
   if (!day) return null;
   // A coach recovery day keeps its original rows for undo, hidden from active workouts.
-  if (day.is_rest_day) return { ...day, blocks: [] };
+  if (day.is_rest_day && !reviewRestBlocks) return { ...day, blocks: [] };
 
   const blocks = await database.getAllAsync(
     'SELECT * FROM plan_blocks WHERE plan_day_id = ? ORDER BY sort_order',
@@ -1295,13 +1295,13 @@ export async function getPersonalRecords() {
 
 export async function getWorkoutStats() {
   const database = await getDatabase();
-  // Count days that have at least 1 completed exercise (not just fully-completed days)
+  // A timed recovery session can be finished without checking off individual moves.
   const workouts = await database.getFirstAsync(
     `SELECT COUNT(DISTINCT pd.id) as completed
      FROM plan_days pd
      JOIN plan_blocks pb ON pb.plan_day_id = pd.id
      JOIN plan_exercises pe ON pe.plan_block_id = pb.id
-     WHERE pd.is_rest_day = 0 AND pe.is_completed = 1`
+     WHERE pd.is_rest_day = 0 AND (pe.is_completed = 1 OR (pd.focus = 'mobility' AND pd.is_completed = 1))`
   );
   const total = await database.getFirstAsync(
     `SELECT COUNT(*) as total FROM plan_days WHERE is_rest_day = 0`
@@ -2022,7 +2022,7 @@ export async function getMuscleGroupVolume(weeks = 8) {
      JOIN plan_blocks pb ON pb.id = pe.plan_block_id
      JOIN plan_days pd ON pd.id = pb.plan_day_id
      JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pe.is_completed = 1 AND pd.date >= ?
+     WHERE pe.is_completed = 1 AND pd.date >= ? AND COALESCE(pd.focus, '') != 'mobility'
      GROUP BY pd.week_number, e.muscle_group`,
     [cutoffStr]
   );
@@ -2053,7 +2053,8 @@ export async function getWeeklyActivitySummary() {
      FROM plan_days pd
      JOIN plan_blocks pb ON pb.plan_day_id = pd.id
      JOIN plan_exercises pe ON pe.plan_block_id = pb.id
-     WHERE pd.date >= ? AND pe.is_completed = 1`,
+     WHERE pd.date >= ? AND pd.is_rest_day = 0
+       AND (pe.is_completed = 1 OR (pd.focus = 'mobility' AND pd.is_completed = 1))`,
     [cutoffStr]
   );
   const customSessions = await database.getFirstAsync(
@@ -2294,39 +2295,41 @@ export async function savePlanRationales(planId, archetype, selections) {
 export async function getWorkoutLog(limit = 30) {
   const database = await getDatabase();
   const rows = await database.getAllAsync(
-    `SELECT pd.date, pd.title, pd.week_number, pd.phase,
+    `SELECT pd.id AS day_id, pd.date, pd.title, pd.week_number, pd.phase, pd.focus, pe.is_completed AS logged,
             COALESCE(e.name, pe.exercise_id) as exercise_name,
             pe.sets, pe.weight as prescribed, pe.actual_weight, pe.actual_reps, pe.notes
      FROM plan_days pd
      JOIN plan_blocks pb ON pb.plan_day_id = pd.id
      JOIN plan_exercises pe ON pe.plan_block_id = pb.id
      LEFT JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pd.is_completed = 1
-       AND pe.is_completed = 1
-       AND (e.category IS NULL OR e.category != 'cardio')
-       AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != ''
-       AND pe.actual_weight != 'BW'
+     WHERE pd.is_completed = 1 AND pd.is_rest_day = 0
+       AND (pd.focus = 'mobility' OR (
+         pe.is_completed = 1 AND (e.category IS NULL OR e.category != 'cardio')
+         AND pe.actual_weight IS NOT NULL
+         AND pe.actual_weight != ''
+         AND pe.actual_weight != 'BW'
+       ))
      ORDER BY pd.date DESC, pb.sort_order, pe.sort_order
      LIMIT ?`,
     [limit * 10]
   );
-  // Group by date
-  const byDate = {};
+  // A completed session can appear without claiming any unchecked movements.
+  const byDay = new Map();
   for (const row of rows) {
-    if (!byDate[row.date]) byDate[row.date] = { date: row.date, title: row.title, week: row.week_number, phase: row.phase, exercises: [] };
-    byDate[row.date].exercises.push(row);
+    if (!byDay.has(row.day_id)) byDay.set(row.day_id, { id: row.day_id, date: row.date, title: row.title, week: row.week_number, phase: row.phase, focus: row.focus, exercises: [] });
+    if (row.logged) byDay.get(row.day_id).exercises.push(row);
   }
-  return Object.values(byDate).slice(0, limit);
+  return [...byDay.values()].slice(0, limit);
 }
 
 export async function getFullPlanContext(planId) {
   const database = await getDatabase();
   // Get all plan days past + future with exercise summaries
   const days = await database.getAllAsync(
-    `SELECT pd.date, pd.title, pd.week_number, pd.phase, pd.is_rest_day, pd.is_completed,
+    `SELECT pd.date, pd.title, pd.week_number, pd.phase, pd.focus, pd.is_rest_day, pd.is_completed,
             GROUP_CONCAT(
-              CASE WHEN pb.is_amrap = 1 THEN pb.name
+              CASE WHEN pd.focus = 'mobility' THEN COALESCE(e.name, pe.exercise_id) || ' ' || pe.sets
+                   WHEN pb.is_amrap = 1 THEN pb.name
                    ELSE COALESCE(e.name, pe.exercise_id) || ' ' || COALESCE(pe.actual_weight, pe.weight, '') || 'lb x' || COALESCE(pe.actual_reps, pe.reps, '')
               END, ' | '
             ) as summary

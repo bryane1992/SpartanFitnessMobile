@@ -1,5 +1,5 @@
 import {prescribeEdits} from './coachPrescriptions';
-import {generateWorkoutCandidates,mobilityGuide,sessionBlocker,workoutRequest} from './sessionEngine';
+import {sessionBlocker,workoutRequest} from './sessionEngine';
 import {proposeWorkouts,sessionOptions} from './coachTools';
 import {addDays} from './planDates';
 import {coachChoices} from './coachHarness';
@@ -51,8 +51,8 @@ function recoveryThread(history,onRestDay) {
 
 const asksForPlan=input=>/\b(?:what (?:do|should|can|would) (?:i|we|you) (?:do|recommend|suggest|advise)|what (?:now|then|next)|what['’]s (?:your|the) (?:advice|plan|recommendation)|any (?:suggestions|ideas)|help me decide|you decide|your call|i (?:don['’]?t know|am unsure)|what else|now what|so what)\b/i.test(input);
 
-function unavailable(ctx,request,guideOnly=false) {
-  const reason=sessionBlocker({...ctx,day:ctx.workout,request,guideOnly}) ||
+function unavailable(ctx,request) {
+  const reason=ctx.restBlocker || sessionBlocker({...ctx,day:ctx.workout,request}) ||
     'I couldn’t build a complete routine with your available movements.';
   return 'Active recovery unavailable\n'+reason;
 }
@@ -75,12 +75,17 @@ function recoveryMessage(ctx,choices,reason,advice,requested) {
   return (requested ? [reason,pick] : [pick,reason]).filter(Boolean).join('\n\n');
 }
 
-// A guide on a rest day is read-only. Never expose the hidden original blocks
-// to a replacement action, or count an optional routine as a training day.
-function restDayReply(ctx,request) {
-  const [session]=generateWorkoutCandidates({...ctx,day:ctx.workout,request,guideOnly:true});
-  return {content:session ? 'Optional active recovery · Your rest day stays in place.\n\n'+mobilityGuide(session)
-    : unavailable(ctx,request,true),options:[]};
+function mobilityMessage(ctx,restDay=false) {
+  const {candidates,request}=ctx.program;
+  const legs=candidates.some(c=>c.id==='restore-lower');
+  const upper=candidates.some(c=>c.id==='restore-upper');
+  const intro=restDay ? 'Choose a 10-minute routine to add to Workout for '+dayLabel(ctx.workout.date)+'.' :
+    'I’d choose '+candidates[0].title+'. Only the selected workout changes.';
+  const guidance=legs && upper ? 'Choose gentle leg mobility if easy movement feels comfortable. Pick upper-body mobility to give your legs a break.' :
+    legs ? 'Keep leg movements easy and stay in a comfortable range.' :
+    request.legs || request.noLegs ? 'This keeps the focus on your upper body so your legs can rest.' :
+    'Move at an easy pace.';
+  return intro+'\n\n'+guidance+' Stop if it hurts.';
 }
 
 // Prepare the same checked proposal for button taps, typed replies and restored chat.
@@ -114,13 +119,17 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     return {content:'Active recovery unavailable\nYou mentioned pain or an injury. I’ll leave today’s workout unchanged.',options:[]};
   }
   const constraints=route ? route.signal : [soreness(requestText) ? requestText : '',...prior].filter(Boolean).join(' ');
-  if (workout?.is_rest_day && (recovery || requestedSession?.kind==='mobility')) {
-    if (route?.restOnly) return {content:'This is already a rest day. No exercises are scheduled.',options:[]};
-    return restDayReply(ctx,route?.session || (constraints ? workoutRequest(text,constraints) : requestedSession));
-  }
   let sessionReply=false;
   let response;
-  if (recovery) {
+  if (workout?.is_rest_day && (recovery || requestedSession?.kind==='mobility')) {
+    if (route?.restOnly) return {content:'This is already a rest day. No exercises are scheduled.',options:[]};
+    const intent=route?.session || (constraints ? workoutRequest(text,constraints) : requestedSession);
+    if (!intent || intent.kind!=='mobility') return {content:unavailable(ctx,intent),options:[]};
+    const sessions=await proposeWorkouts(ctx,{...intent,offerLegMobility:true});
+    if (!sessions.length) return {content:unavailable(ctx,intent),options:[]};
+    sessionReply=true;
+    response={options:sessionOptions(ctx),message:mobilityMessage(ctx,true)};
+  } else if (recovery) {
     const {options:choices,reason,move}=route?.restOnly ? {options:[]} :
       route?.signal?.severity==='high' ? {options:[],reason:'Given how tired you feel, I’d leave the other training days alone.'} :
       await recoveryOptions(ctx,constraints,cache,request?.target);
@@ -140,14 +149,14 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     const restExchange=choices.some(o=>o.rest);
     if (!route?.restOnly && (ctx.offerRest || wantsMobility || (restExchange && !request?.target))) {
       const intent=route?.session || workoutRequest(text,constraints);
-      await proposeWorkouts(ctx,intent);
+      await proposeWorkouts(ctx,wantsMobility && intent ? {...intent,offerLegMobility:true} : intent);
       const sessions=sessionOptions(ctx);
       if (!sessions.length) {
         message+='\n\n'+unavailable(ctx,intent);
       } else if (wantsMobility) {
         for (const choice of choices) choice.recommended=false;
         choices.unshift(...sessions);
-        message='I’d choose '+ctx.program.candidates[0].title+'. Only the selected workout changes.';
+        message=mobilityMessage(ctx);
       } else {
         choices.splice(1,0,...sessions.map(o=>({...o,recommended:false})));
         if (restExchange) message+='\n\nActive recovery replaces this workout instead of moving it.';
@@ -174,7 +183,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
   } else if (requestedSession && (ctx.profile || requestedSession.kind==='mobility')) {
     // Preserve recent constraints if the athlete asks for a different session.
     const intent=prior.length ? workoutRequest(text,prior.join(' ')) : requestedSession;
-    const candidates=await proposeWorkouts(ctx,intent);
+    const candidates=await proposeWorkouts(ctx,intent?.kind==='mobility'?{...intent,offerLegMobility:true}:intent);
     if (!candidates.length) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
@@ -185,7 +194,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     const best=candidates[0];
     const why=best.kind==='mobility' && !intent.kind ? 'I’d keep training light given your schedule. ' :
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' : '';
-    response={options:sessionOptions(ctx),message:why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
+    response={options:sessionOptions(ctx),message:best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) : why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
   } else {
     if (route) return {content:'I need more detail before changing this workout. Nothing changed.',options:[]};
     const canSuggest=ctx.profile && !/\b(?:benchmark|retest)\b/i.test(text) && !injuryLanguage(text) && !prior.length && !exerciseEdit &&

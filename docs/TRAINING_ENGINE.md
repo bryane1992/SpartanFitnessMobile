@@ -40,7 +40,7 @@ A workout ID identifies a template in a particular preview. The database write u
 
 ## What counts as a valid candidate
 
-- The day is current or upcoming, unstarted, and eligible for replacement. Rest days, benchmark tests and retests are protected.
+- The day is current or upcoming and unstarted. Rest days only accept confirmed active recovery. Benchmark tests and retests stay protected, including sessions hidden by a previous change to full rest.
 - The selected equipment and allowed exercise IDs must satisfy every slot. The equipment filter also covers warm-ups and cooldowns.
 - A session includes preparation and cooldown. Its planned block time may be shorter than the available time. A requested time is an upper bound.
 - A recovery request can select upper-body or lower-body mobility according to the reported restriction. Active injury records block new session construction. Pain or injury language routes away from automatic recovery planning.
@@ -53,7 +53,9 @@ A workout ID identifies a template in a particular preview. The database write u
 - “My legs are toasted” and “my legs are tired” use the same local checks. A schedule conflict is summarized once per consecutive run of days for each training group.
 - **Full rest** skips today's session and keeps the other dates. **Move rest day** exchanges two dates. Both leave zero exercises on the new rest day. Charlie hides the duplicate delegation button when rest is the only change available.
 - **Active recovery** shows the duration, body area and movements. Confirming it replaces one eligible session with guided mobility. When offered alongside rest, the default remains rest unless the athlete specifically requests active recovery.
-- On a rest day, **Recovery workout** can display a read-only routine in chat. It never writes a replacement, exposes hidden blocks or marks the day complete.
+- On a rest day, **Choose active recovery** in Workout or **Recovery workout** in chat previews two 10-minute routines when eligible. For mild leg soreness Charlie ranks gentle leg mobility first. For moderate leg fatigue he ranks upper-body mobility first. High leg fatigue and explicit requests to avoid leg work exclude the leg routine. These are preferences for easy movement, with no promise that stretching will reduce soreness.
+- **Add to Workout** saves the chosen warm-up, mobility block and cooldown on the same date. **Keep full rest** leaves the day empty. Saving rechecks the original session, including any hidden work, in the same transaction as the replacement. Undo restores the previous day before any new work is logged.
+- Workout and the plan overview show **Active recovery**. The workout log includes the completed session and only the movements checked off. Recovery counts as activity and contributes no strength volume or consecutive-day muscle load.
 - If the routine is unavailable, Charlie explains the restriction. **Injury flags** lets the athlete review individual records. Marking a flag recovered requires a separate tap and supports Undo. Rechecking recovery is a separate request.
 
 ### Ranking

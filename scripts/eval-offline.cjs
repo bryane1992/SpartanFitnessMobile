@@ -92,13 +92,13 @@ function testTimer() {
 }
 // Render the workout screen and its exercise rows with simulated hooks. A plan
 // row's numeric ID is distinct from the exercise ID used by the media player.
-function testWorkoutDemos(library, animatedGuides) {
+function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
   const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/screens/TodayWorkout.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
   });
   const exercises=library.map((e,i)=>({ ...e, id:i+1, exercise_id:e.id }));
   exercises.push({id:1000,exercise_id:'remote',name:'Imported',gif_url:'https://fixture.invalid/demo.gif'});
-  const workout={id:1,blocks:[
+  const workout=recoveryDay || {id:1,blocks:[
     {id:1,name:'WARM-UP',exercises:exercises.filter(e=>['inchworm','wall_angels','arm_circles'].includes(e.exercise_id))},
     {id:2,name:'Strength',exercises:exercises.slice(0,70)},
     {id:3,name:'WOD',is_amrap:1,exercises:exercises.slice(70)},
@@ -118,7 +118,8 @@ function testWorkoutDemos(library, animatedGuides) {
   const imports={
     react,'react-native':{StyleSheet:{create:x=>x},PanResponder:{create:()=>({})},TouchableOpacity:'button',Text:'text'},
     '@react-navigation/native':{useFocusEffect(){}},
-    '../store/useWorkoutStore':()=>({todayWorkout:workout,selectedDate:'2026-12-14'}),
+    '../store/useWorkoutStore':()=>({todayWorkout:workout,selectedDate:'2026-12-14',
+      requestActiveRecovery:()=>load('../src/store/useWorkoutStore').default.getState().requestActiveRecovery()}),
     '../utils/units':{contentWidth:()=>390,displayWeight:x=>x,convertDistanceText:x=>x},
     '../core/planDates':{localDay:()=> '2026-12-14'},
     '../core/phaseCalculator':load('../src/core/phaseCalculator'),
@@ -134,19 +135,34 @@ function testWorkoutDemos(library, animatedGuides) {
     return nodes(mod.default({}));
   }
   screen(); // expand workout blocks
+  if (workout.is_rest_day) {
+    const button=screen().find(n=>n.type==='button' && JSON.stringify(n.children).includes('Choose active recovery'));
+    assert(button);
+    button.props.onPress();
+    return;
+  }
   const rows=screen().filter(node=>node.props?.exercise);
-  assert.equal(rows.length,exercises.length+6);
+  if (recoveryDay) {
+    assert.equal(rows.length,5);
+    const text=screen().filter(n=>n.type==='text').map(n=>n.children.join('')).join(' ');
+    assert.match(text,/Active recovery · 10 min/);
+    assert.match(text,/COMPLETE WORKOUT/);
+    assert.doesNotMatch(text,/REST DAY/);
+    assert(rows.every(n=>n.props.recovery));
+  } else assert.equal(rows.length,exercises.length+6);
   for(const row of rows){
     const {exercise}=row.props;
     const id=exercise.exercise_id;
     const button=nodes(row.type(row.props)).find(n=>n.type==='button'&&n.children.some(c=>c?.children?.includes('GIF')));
     assert.equal(!!button,!!animatedGuides[id]||!!exercise.gif_url,id);
+    if(recoveryDay) assert(button,id);
     if(!button)continue;
     button.props.onPress();
     const detail=screen().find(node=>node.type==='detail');
     assert(detail.props.visible && detail.props.exerciseId===id,id);
     detail.props.onClose();
   }
+  if (recoveryDay) return;
   log('PASS warm-up, workout, WOD and cooldown GIF buttons open matching exercise IDs, including imported media');
 }
 // Exercise the chat handlers and persisted options against the same SQLite fixture.
@@ -161,14 +177,20 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   let dialog;
   const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'},
     Alert:{alert:(title,body,buttons)=>{dialog={title,body,buttons};}}};
-  let index=0,slots=[],mount=true,workout=original,refresh=0,calls=0;
+  let index=0,slots=[],workout=original,refresh=0,calls=0;
+  const effects=[];
   const react={
     createElement:(type,props,...children)=>({type,props,children}),
     useRef(value){const i=index++;return slots[i]??={current:value};},
     useState(value){const i=index++;slots[i]??=value;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
-    useEffect(f){if(mount)f();}
+    useEffect(f,deps){
+      const i=index++,previous=slots[i];
+      slots[i]=deps;
+      if (!previous || deps.some((v,j)=>v!==previous[j])) effects.push(f);
+    }
   };
-  const state={currentPlanId:followPlan,loadTodayWorkout:async()=>{workout=await day(tuesday);},loadPlanOverview:async()=>{refresh++;}};
+  const state={currentPlanId:followPlan,loadTodayWorkout:async()=>{workout=await day(tuesday);},loadPlanOverview:async()=>{refresh++;},
+    clearPendingCoachMessage:()=>{state.pendingCoachMessage=null;}};
   class Tuesday extends Date {constructor(...args){super(...(args.length?args:[tuesday+'T12:00:00']));}}
   const deps={
     'react':react,'react-native':native,
@@ -184,16 +206,16 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   };
   const mod={};
   new Function('require','exports','Date',code)(id=>deps[id]||load(id.replace(/^\.\.\//,'../src/')),mod,Tuesday);
-  const render=()=>{
+  const render=(visible=true)=>{
     index=0;
-    const root=mod.default({visible:true,workout,sessionId:'chat-swap-screen'});
-    mount=false;
+    const root=mod.default({visible,workout,sessionId:'chat-swap-screen'});
+    for (const effect of effects.splice(0)) effect();
     const nodes=[];
     function visit(v){if(Array.isArray(v))v.forEach(visit);else if(v?.children){nodes.push(v);visit(v.children);}}
     visit(root);
     return nodes;
   };
-  const remount=async()=>{slots=[];mount=true;render();await new Promise(r=>setImmediate(r));};
+  const remount=async()=>{slots=[];render();await new Promise(r=>setImmediate(r));};
   const press=async label=>{
     const button=render().find(n=>n.type==='button' && JSON.stringify(n.children).includes(label));
     assert(button && !button.props.disabled,label);
@@ -218,7 +240,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     assert.equal(calls,initialCalls+1);
     const last=screen().split('Build a recovery workout for today').at(-1);
     assert.match(last,/Upper-body mobility/);
-    assert.doesNotMatch(last,/Lower-body mobility/);
+    assert.match(last,/Gentle leg mobility/);
     await press('Keep my workout');
     assert.equal(calls,initialCalls+1);
     assert.deepEqual(workout,original);
@@ -243,10 +265,27 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     await press('Let Charlie decide');
     assert(workout.is_rest_day);
     assert.match(screen(),/is a rest day. No exercises scheduled/);
-    await press('Recovery workout');
-    assert.match(screen(),/Optional active recovery · Your rest day stays in place\.\n\nUpper-body mobility · 10 min/);
+    const beforeRecovery=calls;
+    render(false);
+    state.pendingCoachMessage={kind:'mobility',dayId:workout.id};
+    render();
+    await new Promise(r=>setImmediate(r));
+    assert.equal(state.pendingCoachMessage,null);
+    assert.equal(calls,beforeRecovery);
+    assert.match(screen(),/Choose a 10-minute routine to add to Workout/);
+    assert.match(screen(),/Upper-body mobility · 10 min/);
+    assert.match(screen(),/Gentle leg mobility · 10 min/);
     assert(workout.is_rest_day && !workout.blocks.length);
+    await press('Gentle leg mobility');
+    assert.match(screen(),/Saved · Active recovery on Tuesday, Dec 15/);
+    assert.equal(workout.focus,'mobility');
+    assert(!workout.is_rest_day);
+    assert.equal(workout.title,'GENTLE LEG MOBILITY');
+    assert.deepEqual(workout.blocks.map(b=>b.name),['WARM-UP','MOBILITY','COOLDOWN']);
+    assert.deepEqual(await day(tuesday),workout);
     assert.deepEqual(await day(wednesday),tomorrow);
+    await press('UNDO');
+    assert(workout.is_rest_day && !workout.blocks.length);
     await press('UNDO');
     assert.deepEqual(workout,original);
     await send(message);
@@ -269,14 +308,15 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     await press('Full rest');
     assert(workout.is_rest_day);
     await press('Recovery workout');
-    assert.doesNotMatch(screen().split('No exercises scheduled').at(-1),/Optional active recovery/);
+    assert.doesNotMatch(screen().split('No exercises scheduled').at(-1),/(Upper-body|Gentle leg) mobility/);
     await press('Injury flags');
     assert.equal(dialog.title,'shin · mild');
     assert.deepEqual(await data.getActiveInjuries(),[flag]);
     await dialog.buttons.find(b=>b.text==='Mark recovered').onPress();
     assert.deepEqual(await data.getActiveInjuries(),[]);
     await press('Recovery workout');
-    assert.match(screen().split('Marked shin recovered').at(-1),/Optional active recovery.*\n\nUpper-body mobility/);
+    assert.match(screen().split('Marked shin recovered').at(-1),/Upper-body mobility/);
+    await press('Keep full rest');
     assert(workout.is_rest_day);
     await press('UNDO');
     assert.deepEqual(await data.getActiveInjuries(),[flag]);
@@ -286,7 +326,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     sql.prepare('DELETE FROM plan_exercises WHERE id=?').run(leg);
     assert.deepEqual(await day(wednesday),tomorrow);
     assert(calls>0);
-    log('PASS toasted legs, guided recovery vs rest, optional guide, blocked shin flag, individual review and undo');
+    log('PASS toasted legs, guided recovery vs rest, scheduled mobility, blocked shin flag, individual review and undo');
     log('PASS CoachChat blocked day conversation, restored buttons, rest, move with skip, undo and refresh');
     return;
   }
@@ -743,6 +783,7 @@ async function run() {
   assert.deepEqual(await data.getWorkoutForDate(date,result.planId),workout);
   log('PASS coach buttons, IDs, limits, injury routing, stale edits, receipt, undo and batch rollback');
   await require('./eval-semantic.cjs')({load,sql,profile,data,log,storage});
+  await require('./eval-rest-day.cjs')({load,sql,profile,data,log,storage,render:day=>testWorkoutDemos(library,animatedGuides,day)});
   let swapReport;
   {
     const {resolveChoice,historyText,loadChoices,upcomingLoads}=load('../src/core/coachFollowup');

@@ -244,7 +244,7 @@ export default function ProgressionPlan({ navigation }) {
                   {day.wod_name && /^(BENCHMARK|RETEST) · /.test(day.wod_name) ? day.wod_name : day.title}
                 </Text>
                 {!day.is_rest_day ? (
-                  <Text style={[styles.dayPhase,day.wod_type && {color:'#FF756B',fontWeight:'800'}]}>
+                  <Text style={[styles.dayPhase,day.focus==='mobility' && {color:'#59DBC0'},day.wod_type && {color:'#FF756B',fontWeight:'800'}]}>
                     {day.wod_type ? [
                       day.wod_name && !/^(BENCHMARK|RETEST) · /.test(day.wod_name) && !day.wod_name.includes(day.wod_type) ? day.wod_name : null,
                       day.wod_type,day.wod_cap,

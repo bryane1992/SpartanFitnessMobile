@@ -41,6 +41,7 @@ export default function TodayWorkout({ navigation }) {
     pendingHeavy,
     dismissHeavy,
     tellCharlieHeavy,
+    requestActiveRecovery,
     planStartDate, startPlanToday, isGenerating,
   } = useWorkoutStore();
 
@@ -90,7 +91,7 @@ export default function TodayWorkout({ navigation }) {
       workout.blocks.forEach((_, i) => { expanded[i] = true; });
       setExpandedBlocks(expanded);
     }
-  }, [workout?.id]);
+  }, [workout?.id, workout?.blocks?.[0]?.id]);
 
   const toggleBlock = (idx) => {
     setExpandedBlocks(prev => ({ ...prev, [idx]: !prev[idx] }));
@@ -172,6 +173,7 @@ export default function TodayWorkout({ navigation }) {
   }
 
   const isRestDay = !!workout.is_rest_day;
+  const isRecovery = !isRestDay && workout.focus==='mobility';
   const isCompleted = !!workout.is_completed;
   const dateObj = new Date(selectedDate + 'T12:00:00');
   const dayLabel = DAY_LABELS[dateObj.getDay() === 0 ? 6 : dateObj.getDay() - 1];
@@ -200,7 +202,14 @@ export default function TodayWorkout({ navigation }) {
         <View style={styles.centerContainer}>
           <Text style={styles.restTitle}>REST DAY</Text>
           <Text style={styles.restSub}>No workout scheduled</Text>
-          <Text style={styles.restTip}>For optional movement, open Charlie and tap “Recovery workout.”</Text>
+          {!isCompleted && selectedDate>=localDay() ? (
+            <View style={{alignItems:'center'}}>
+              <Text style={styles.restTip}>Want to move a little? Preview a 10-minute routine with Charlie.</Text>
+              <TouchableOpacity accessibilityRole="button" style={styles.recoveryButton} onPress={requestActiveRecovery}>
+                <Text style={styles.recoveryButtonText}>Choose active recovery</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
         </View>
       </SafeAreaView>
     );
@@ -284,8 +293,11 @@ export default function TodayWorkout({ navigation }) {
 
         {/* Header */}
         <View style={[styles.header, { borderLeftColor: workout.color || '#FF4136' }]}>
-          <Text style={styles.phaseText}>{String(workoutFocus(workout))}</Text>
+          <Text style={[styles.phaseText,isRecovery && {color:'#59DBC0'}]}>{String(workoutFocus(workout))}</Text>
           <Text style={styles.titleText}>{String(workout.title || '')}</Text>
+          {isRecovery ? (
+            <Text style={styles.recoveryCue}>Two 30-second rounds per movement. Rest 30 seconds after each round. Stay comfortable and stop if it hurts.</Text>
+          ) : null}
           {isCompleted ? (
             <View style={styles.completedBadge}>
               <Text style={styles.completedBadgeText}>COMPLETED</Text>
@@ -357,6 +369,7 @@ export default function TodayWorkout({ navigation }) {
                     <ExerciseRow
                       key={exercise.id || exIndex}
                       exercise={exercise}
+                      recovery={isRecovery}
                       blockColor={blockColor}
                       onToggle={() => toggleExercise(exercise.id, !!exercise.is_completed)}
                       onLogChange={(field, value) => {
@@ -524,7 +537,7 @@ export default function TodayWorkout({ navigation }) {
 // Exercise Row Component with logging
 // ═══════════════════════════════════════════════════════════════
 
-function ExerciseRow({ exercise, blockColor, onToggle, onLogChange, onLongPress, onNamePress, onRepDropOff }) {
+function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, onLongPress, onNamePress, onRepDropOff }) {
   const isDone = !!exercise.is_completed;
   const [isExpanded, setIsExpanded] = useState(false);
   const rawName = String(exercise.name || 'Exercise');
@@ -594,8 +607,8 @@ function ExerciseRow({ exercise, blockColor, onToggle, onLogChange, onLongPress,
           { borderLeftColor: isDone ? 'rgba(255,255,255,0.08)' : blockColor },
           isDone ? styles.exerciseRowDone : null,
         ]}
-        onPress={() => setIsExpanded(!isExpanded)}
-        onLongPress={onLongPress}
+        onPress={recovery ? onNamePress : () => setIsExpanded(!isExpanded)}
+        onLongPress={recovery ? undefined : onLongPress}
       >
         {/* Checkbox — tap to complete */}
         <TouchableOpacity
@@ -621,7 +634,9 @@ function ExerciseRow({ exercise, blockColor, onToggle, onLogChange, onLongPress,
               <Text style={[styles.exerciseRx, { color: blockColor }, isDone ? styles.exerciseRxDone : null]}>{sets}</Text>
             )}
           </View>
-          {isCardio ? (
+          {recovery ? (
+            <Text style={styles.exerciseLoad}>Easy movement · {rest} rest</Text>
+          ) : isCardio ? (
             <Text style={styles.exerciseLoad}>{String(exercise.weight || 'Cardio')}</Text>
           ) : (
             <Text style={styles.exerciseLoad}>{rest ? `${weight} \u2014 ${rest}` : weight}</Text>
@@ -639,7 +654,7 @@ function ExerciseRow({ exercise, blockColor, onToggle, onLogChange, onLongPress,
       </TouchableOpacity>
 
       {/* Per-set rows — not shown for cardio/run exercises */}
-      {isExpanded && !isCardio ? (
+      {isExpanded && !isCardio && !recovery ? (
         <View style={styles.setLogContainer}>
           {setData.map((s, i) => {
             const repNum = parseInt(s.reps);
@@ -920,6 +935,9 @@ const styles = StyleSheet.create({
   completedBadge: { backgroundColor: 'rgba(76,175,80,0.1)', borderWidth: 1, borderColor: 'rgba(76,175,80,0.2)', paddingVertical: 4, paddingHorizontal: 10, borderRadius: 4, marginTop: 8, alignSelf: 'flex-start' },
   completedBadgeText: { color: '#4CAF50', fontSize: 10, fontWeight: '700', letterSpacing: 1, fontFamily: 'monospace' },
   // Rest
+  recoveryButton: {marginTop:18,paddingHorizontal:20,paddingVertical:14,backgroundColor:'#59DBC0',borderRadius:12},
+  recoveryButtonText: {color:'#071D18',fontSize:15,fontWeight:'800'},
+  recoveryCue: {marginTop:8,color:'#D1DAD8',fontSize:14,lineHeight:20},
   restTitle: { color: '#fff', fontSize: 24, fontWeight: '800', letterSpacing: 1 },
   restSub: { color: '#D0D0D0', fontSize: 15, marginTop: 6 },
   restTip: { color: '#A0A0A0', fontSize: 14, lineHeight: 20, marginTop: 18, maxWidth: 290, textAlign: 'center' },

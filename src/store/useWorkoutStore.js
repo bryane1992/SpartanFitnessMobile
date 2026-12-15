@@ -321,6 +321,12 @@ const useWorkoutStore = create((set, get) => ({
     }
   },
 
+  requestActiveRecovery: () => {
+    const day=get().todayWorkout;
+    if (day?.is_rest_day && !day.is_completed && day.date>=localDay()) {
+      set({pendingCoachMessage:{kind:'mobility',dayId:day.id}});
+    }
+  },
   clearPendingCoachMessage: () => set({ pendingCoachMessage: null }),
 
   saveAmrapRounds: async (planBlockId, rounds, elapsed = null) => {
@@ -344,6 +350,7 @@ const useWorkoutStore = create((set, get) => ({
     try {
       await dbCompleteDay(planDayId);
       await get().loadTodayWorkout();
+      await get().loadPlanOverview();
     } catch (e) {
       console.error('Error completing day:', e);
     }

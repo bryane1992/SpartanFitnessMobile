@@ -8,13 +8,13 @@ import {started} from './coachFollowup';
 export async function getTrainingHistory(day) {
   const db=await getDatabase();
   const rows=await db.getAllAsync(
-    'SELECT d.date,d.is_rest_day,b.id AS block_id,b.name,b.has_gps,b.type,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed '+
+    'SELECT d.date,d.is_rest_day,d.focus,b.id AS block_id,b.name,b.has_gps,b.type,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed '+
     'FROM plan_days d LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id '+
     'WHERE d.plan_id=? AND d.date BETWEEN ? AND ? AND d.date<>? ORDER BY d.date DESC,b.sort_order,e.sort_order',
     [day.plan_id,addDays(day.date,-7),addDays(day.date,1),day.date]);
   const days=new Map(),blocks=new Map();
   for (const r of rows) {
-    if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,blocks:[]});
+    if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,focus:r.focus,blocks:[]});
     if (!r.block_id || r.is_rest_day) continue;
     if (!blocks.has(r.block_id)) {
       const b={name:r.name,type:r.type,has_gps:r.has_gps,exercises:[]};
@@ -26,12 +26,29 @@ export async function getTrainingHistory(day) {
   return [...days.values()];
 }
 
+// A day changed to full rest may still own the old session. Inspect it only
+// locally, and compare again inside the save transaction before replacing it.
+async function reviewRest(day) {
+  const saved=await getWorkoutForDate(day.date,day.plan_id,{reviewRestBlocks:true});
+  if (saved?.id!==day.id || !saved.is_rest_day || started(saved) ||
+      saved.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return null;
+  return saved.blocks;
+}
+
 export async function proposeWorkouts(ctx,request) {
   if (!ctx.workout || !ctx.profile || !request || started(ctx.workout)) return [];
+  let restBlocks;
+  if (ctx.workout.is_rest_day && request.kind==='mobility') {
+    restBlocks=await reviewRest(ctx.workout);
+    if (!restBlocks) {
+      ctx.restBlocker='This day contains logged work or a protected benchmark. I’ll leave it intact.';
+      return [];
+    }
+  }
   const history=await getTrainingHistory(ctx.workout);
   const candidates=generateWorkoutCandidates({profile:ctx.profile,request,day:ctx.workout,
     today:ctx.today,history,injuries:ctx.injuries || []});
-  ctx.program={request,candidates};
+  ctx.program={request,candidates,restBlocks};
   return candidates;
 }
 
@@ -49,8 +66,16 @@ export async function replaceSession(ctx,action,profile,db) {
   const current=generateWorkoutCandidates({profile,day,request:ctx.program.request,today:ctx.today,
     history:await getTrainingHistory(day),injuries:await getActiveInjuries()}).find(c=>c.id===action.candidateId);
   if (!saved || !current || JSON.stringify(saved)!==JSON.stringify(current)) throw new Error('Stale workout candidate');
-  const result=await db.runAsync('UPDATE plan_days SET title=?,focus=? WHERE id=? AND date=? AND plan_id=? AND is_completed=0 AND is_rest_day=0',
-    [current.title.toUpperCase(),current.kind,day.id,day.date,day.plan_id]);
+  const recovery=current.kind==='mobility';
+  if (day.is_rest_day) {
+    const blocks=await reviewRest(day);
+    if (!recovery || ctx.program.request.kind!=='mobility' || !blocks ||
+        JSON.stringify(blocks)!==JSON.stringify(ctx.program.restBlocks)) throw new Error('Stale rest day');
+  }
+  const title=current.title.toUpperCase();
+  const result=await db.runAsync(
+    'UPDATE plan_days SET title=?,focus=?,is_rest_day=0,color=?,emoji=? WHERE id=? AND date=? AND plan_id=? AND is_completed=0 AND is_rest_day=?',
+    [title,current.kind,recovery?'#59DBC0':day.color,recovery?'':day.emoji,day.id,day.date,day.plan_id,day.is_rest_day?1:0]);
   if (result.changes!==1) throw new Error('Stale day');
   await db.runAsync('DELETE FROM plan_exercises WHERE plan_block_id IN (SELECT id FROM plan_blocks WHERE plan_day_id=?)',[day.id]);
   await db.runAsync('DELETE FROM plan_blocks WHERE plan_day_id=?',[day.id]);
@@ -61,7 +86,8 @@ export async function replaceSession(ctx,action,profile,db) {
     }
   }
   const check=await getWorkoutForDate(day.date,day.plan_id);
-  if (check.blocks.length!==current.blocks.length || check.blocks.some((b,i)=>{
+  if (check?.id!==day.id || check.is_rest_day || check.title!==title || check.focus!==current.kind ||
+      check.blocks.length!==current.blocks.length || check.blocks.some((b,i)=>{
     const expected=current.blocks[i];
     return b.name!==expected.name || b.type!==expected.type || b.time_cap!==expected.minutes+' min' ||
       !!b.is_amrap!==!!expected.timed || !!b.has_gps!==!!expected.gps || b.exercises.length!==expected.moves.length ||

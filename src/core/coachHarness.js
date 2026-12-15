@@ -19,6 +19,8 @@ export function validAction(a, ctx) {
   if (rowCommands.includes(a.type) && (!row || row.actual_reps!=null || row.actual_weight!=null)) return false;
   const owner=row && blocks.find(b=>b.exercises?.includes(row));
   if (owner && a.type!=='addNote' && (owner.is_amrap || owner.has_gps)) return false;
+  // The recovery label describes a complete, validated 10-minute routine.
+  if (ctx.workout?.focus==='mobility' && owner && a.type!=='addNote') return false;
   if (blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name)) &&
       !['swapDay','restToday','moveAndRest','addNote','flagInjury','clearInjuries'].includes(a.type)) return false;
   const day = date => ctx.fullPlanContext?.some(d=>d.date===date && !d.is_completed && date>=ctx.today);
@@ -48,8 +50,12 @@ export function validAction(a, ctx) {
     case 'removeExercise': return true;
     case 'swapWod': return !!block?.is_amrap && !!wod;
     case 'swapWodOnDate': return !!wod;
-    case 'replaceSession': return !!ctx.program?.candidates?.some(c=>c.id===a.candidateId) &&
-      !started(ctx.workout) && !ctx.workout.is_rest_day && ctx.workout.date>=ctx.today;
+    case 'replaceSession': {
+      const candidate=ctx.program?.candidates?.find(c=>c.id===a.candidateId);
+      if (!candidate || started(ctx.workout) || ctx.workout.date<ctx.today) return false;
+      return !ctx.workout.is_rest_day || (candidate.kind==='mobility' && ctx.program.request?.kind==='mobility' &&
+        Array.isArray(ctx.program.restBlocks));
+    }
     case 'moveAndRest':
     case 'restToday': return ctx.offerRest===true && ctx.workout?.date===ctx.today &&
       a.dayId===ctx.workout.id && !ctx.workout.is_rest_day && !started(ctx.workout) &&
@@ -80,6 +86,8 @@ export function describe(a,ctx) {
     case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
     case 'replaceSession': {
       const candidate=ctx.program.candidates.find(c=>c.id===a.candidateId);
+      if (candidate.kind==='mobility' && ctx.workout.is_rest_day)
+        return candidate.title+' · '+candidate.minutes+' min\nAdd to Workout';
       if (candidate.kind==='mobility') return 'Active recovery · '+candidate.minutes+' min\n'+candidate.title+' instead of '+ctx.workout.title;
       return candidate.title+' · '+candidate.minutes+' min · replaces '+ctx.workout.title+' on '+dayLabel(ctx.workout.date);
     }
@@ -143,7 +151,8 @@ export function coachChoices(response,ctx,request,allowFallback=true) {
   if (!options.length) return [];
   const best=options.find(o=>o.recommended)||options[0];
   for (const option of options) option.recommended=option===best;
-  return [...options, {label:'Let Charlie decide',description:best.label,actions:best.actions}, {label:'Keep my workout',actions:[]}];
+  const keep=ctx.workout?.is_rest_day && ctx.program?.request?.kind==='mobility' ? 'Keep full rest' : 'Keep my workout';
+  return [...options, {label:'Let Charlie decide',description:best.label,actions:best.actions}, {label:keep,actions:[]}];
 }
 
 async function apply(a,ctx,db,profile) {
@@ -269,8 +278,9 @@ export async function commitChoice(actions,ctx,sessionId) {
     }
     for (const date of new Set(actions.flatMap(a=>[a.date,a.date1,a.date2]).filter(Boolean))) {
       if (move || actions.some(a=>a.type==='swapDay')) continue;
-      const targets=await db.getAllAsync('SELECT plan_id,is_completed FROM plan_days WHERE date=?',[date]);
-      if (targets.length!==1 || targets[0].plan_id!==fresh.plan_id || targets[0].is_completed) throw new Error('Stale target');
+      const targets=await db.getAllAsync('SELECT plan_id,is_completed,is_rest_day,focus FROM plan_days WHERE date=?',[date]);
+      if (targets.length!==1 || targets[0].plan_id!==fresh.plan_id || targets[0].is_completed ||
+        targets[0].is_rest_day || targets[0].focus==='mobility') throw new Error('Stale target');
     }
     for (const action of actions.filter(a=>a.type==='swapDay')) {
       if (actions.length!==1) throw new Error('Separate day swaps from other edits');
@@ -285,7 +295,10 @@ export async function commitChoice(actions,ctx,sessionId) {
     const diff=changes(before,await snapshot(db));
     if(!diff.length) throw new Error('No change');
     const rest=actions[0].type==='restToday';
-    const content=rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. No exercises scheduled. Other days are unchanged.'
+    const recovery=actions[0].type==='replaceSession' &&
+      ctx.program.candidates.find(c=>c.id===actions[0].candidateId && c.kind==='mobility');
+    const content=recovery ? 'Saved · Active recovery on '+dayLabel(fresh.date)+'\n'+recovery.title+' · '+recovery.minutes+' min. Open Workout to begin.'
+      : rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. No exercises scheduled. Other days are unchanged.'
       : 'Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
     await data.saveCoachMessage(sessionId,'assistant',content,actions);
     const swap=actions.find(a=>a.type==='swapDay');

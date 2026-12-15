@@ -42,6 +42,17 @@ function MainTabsWithCoach() {
   const canUseCoach = useSubscriptionStore(s => s.canUse('aiCoach'));
   const presentPaywall = useSubscriptionStore(s => s.presentPaywall);
 
+  const pending=useWorkoutStore(s=>s.pendingCoachMessage);
+  useEffect(()=>{
+    if (pending?.kind!=='mobility') return;
+    if (pending.dayId!==workout?.id || !canUseCoach) {
+      useWorkoutStore.getState().clearPendingCoachMessage();
+      if (!canUseCoach) presentPaywall();
+      return;
+    }
+    setCoachVisible(true);
+  },[pending,workout?.id,canUseCoach,presentPaywall]);
+
   const handleCoachPress = () => {
     setCoachVisible(true);
   };

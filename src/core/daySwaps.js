@@ -9,7 +9,7 @@ export const dayLabel=date=>weekdays[weekday(date)]+', '+months[Number(date.slic
 // Compare training targets, excluding warmups, cooldowns and incidental core work.
 export function muscleTargets(day) {
   const targets=new Set();
-  if (!day || day.is_rest_day) return targets;
+  if (!day || day.is_rest_day || day.focus==='mobility') return targets;
   const add=group=>{
     if (/^(legs|lower_legs|quads|hamstrings|glutes|calves)$/.test(group)) targets.add('legs');
     else if (/^(chest|shoulders|triceps)$/.test(group)) targets.add('push');

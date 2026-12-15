@@ -28,7 +28,7 @@ export function resolveChoice(message, input) {
   const text=input.toLowerCase().trim().replace(/[.,!?]+$/,'').replace(/^(?:ok(?:ay)?[ ,]+|please |charlie[ ,]+|coach[ ,]+|i don['’]?t know[ ,]+)+/,'')
     .replace(/(?:[ ,]+(?:please|coach|charlie))+$/,'').replace(/\s+/g,' ');
   const choices=options.slice(0,-2);
-  if (/^(?:no|nope|keep my workout|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
+  if (/^(?:no|nope|keep my workout|keep full rest|keep it|no change|cancel|never mind)$/.test(text)) return options[options.length-1];
   if (/^(?:rest|rest today|full rest|full rest today|take today off|make today a rest day)$/.test(text))
     return choices.find(o=>o.actions.length===1 && o.actions[0].type==='restToday') || null;
   if (/^(?:do|choose|pick|start|go with|let['’]?s do) (?:the )?(?:active recovery|recovery workout|mobility workout)$/.test(text)) {

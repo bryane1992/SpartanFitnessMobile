@@ -83,7 +83,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     if(store.pendingCoachMessage) {
       const message=store.pendingCoachMessage;
       store.clearPendingCoachMessage();
-      sendMessage(message);
+      if (message.kind==='mobility') {
+        if (message.dayId===workout?.id) sendMessage('Show recovery workouts for this rest day',{intent:'session',kind:'mobility'});
+      } else sendMessage(message);
     }
   },[ready,visible,canUseCoach]);
 
@@ -304,7 +306,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         setUndoStack(prev=>prev.slice(0,-1));
         content=receipt.undoContent;
       } else if (!option.actions.length) {
-        content='Kept this workout unchanged.';
+        content=workout?.is_rest_day ? 'Kept your rest day. Nothing scheduled.' : 'Kept this workout unchanged.';
         await saveCoachMessage(sessionId,'assistant',content,null);
       } else {
         if (messages[index].context.today!==localDay() || workout.plan_id!==useWorkoutStore.getState().currentPlanId)

@@ -1,7 +1,7 @@
 import {validIntent} from './coachIntent';
 import {injuryLanguage, soreness} from './coachFollowup';
 import {dayRequest} from './daySwaps';
-import {workoutRequest} from './sessionEngine';
+import {avoidLegWork,workoutRequest} from './sessionEngine';
 import {prescribeEdits} from './coachPrescriptions';
 import {prepareCoachReply} from './coachTurn';
 
@@ -32,15 +32,21 @@ function previousSignal(history,restDay) {
     } else if (injuryLanguage(m.content)) return pain;
     else if (soreness(m.content)) {
       const request=workoutRequest('',m.content);
-      if (request) return {type:'fatigue',legs:request.legs,upper:request.upper,severity:'moderate'};
+      if (request) return {type:'fatigue',legs:request.legs,upper:request.upper,noLegs:request.noLegs,severity:offlineSeverity(m.content)};
     }
   }
   return null;
 }
 
-function fatigue(v,prior) {
+function offlineSeverity(text) {
+  if (/\b(?:(?:extremely|very|incredibly) (?:sore|tired)|exhausted)\b/i.test(text)) return 'high';
+  return /\b(?:mild(?:ly)?|slight(?:ly)?|a (?:little|bit)) (?:sore(?:ness)?|tired|fatigue)\b/i.test(text)?'mild':'moderate';
+}
+
+function fatigue(v,prior,text) {
   return {type:'fatigue',legs:['lower','both'].includes(v.region) || !!prior?.legs,
     upper:['upper','both'].includes(v.region) || !!prior?.upper,
+    noLegs:!!v.noLegs || !!prior?.noLegs || avoidLegWork(text),
     severity:prior?.severity==='high'?'high':v.severity};
 }
 
@@ -50,10 +56,11 @@ function session(v,signal,text) {
   const limit=text.match(/\b(\d{1,3})\s*[- ]?(?:minutes?|mins?|m)\b/i);
   const budget=limit ? Math.min(Number(limit[1]),v.minutes??Infinity) : v.minutes;
   const bodyweight=v.gear?.length===0 || /\b(?:body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights))\b/i.test(text);
-  return {kind:signal ? 'mobility' : v.kind==='any'?null:v.kind,focus:signal?null:v.focus || null,
+  return {kind:signal ? 'mobility' : v.kind==='any'?null:v.kind,focus:signal && v.kind!=='mobility' && v.preference!=='mobility' ? null : v.focus || null,
+    severity:signal?.severity,
     legs:!!signal?.legs,upper:!!signal?.upper,minutes:budget??null,bodyweight,
     ...(v.gear && !bodyweight ? {gear:v.gear} : {}),
-    easy:!!v.easy,noLegs:!!v.noLegs || /\b(?:no legs|avoid (?:my )?legs|no lower body)\b/i.test(text)};
+    easy:!!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text)};
 }
 
 function pendingReply(ctx,v,last) {
@@ -91,7 +98,8 @@ function offlineIntent(text,ctx,prior) {
     const r=workoutRequest(text,text);
     if (!r) return null;
     return {intent:'fatigue',region:r.legs?(r.upper?'both':'lower'):(r.upper?'upper':'general'),
-      severity:'moderate',preference:request?.kind==='mobility'?'mobility':'auto',
+      severity:offlineSeverity(text),preference:request?.kind==='mobility'?'mobility':'auto',
+      ...(request?.kind==='mobility' && request.focus ? {focus:request.focus}:{}),
       ...(/\btomorrow\b/i.test(text) && ctx.tomorrow?.date?{target:ctx.tomorrow.date}:{})};
   }
   if (prior && /what (?:do|should|can) (?:i|we) do|what now|why\??$/i.test(text)) return {intent:'followup',choice:'explain'};
@@ -149,7 +157,7 @@ async function routeIntent(ctx,text,history,prior,v) {
         (v.target && !ctx.fullPlanContext.some(d=>d.date===v.target))) return info(questions.day,prior);
     route.request={source,target:v.target};
   }
-  const signal=v.intent==='fatigue' ? fatigue(v,prior) : prior;
+  const signal=v.intent==='fatigue' ? fatigue(v,prior,text) : prior;
   if (v.gear?.some(g=>!ctx.profile?.equipment?.includes(g))) return info(questions.equipment,signal);
   if (v.intent==='exercise' || v.intent==='edit') {
     if (!ctx.workout) return info('Open the workout you’d like to change first.',signal);
