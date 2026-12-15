@@ -856,7 +856,8 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate, planId
      JOIN plan_blocks pb ON pb.id = pe.plan_block_id
      JOIN plan_days pd ON pd.id = pb.plan_day_id
      WHERE pe.exercise_id = ?
-       AND pe.is_completed = 0
+       AND pe.is_completed = 0 AND pd.is_completed=0 AND pd.is_rest_day=0
+       AND pe.actual_weight IS NULL AND pe.actual_reps IS NULL AND pb.is_amrap=0 AND pb.has_gps=0
        AND pd.date >= ? AND (? IS NULL OR pd.plan_id = ?)
      ORDER BY pd.date ASC`,
     [exerciseId, today, planId, planId]

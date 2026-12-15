@@ -1,8 +1,4 @@
-// v5 Menu Builder
-// Filters exercise and WOD pools BEFORE sending to Claude
-// Claude picks from the menu — can't hallucinate or pick inappropriate exercises
-// Uses seed exercises for Claude's prompt (compact) + ExerciseDB for pool expansion
-
+// Shared eligibility rules for plan generation and local coach proposals.
 import { seedExercises, getMovementPattern } from '../data/exerciseSeed';
 import { getWods, getWodMetadata } from '../data/wodSeed';
 import { canDoBodyweightPull, canDoBarbell } from './abilityFilter';
@@ -12,7 +8,7 @@ import { getExercisesByFilter } from '../data/database';
 // Exercise Menu — filtered by equipment, ability, difficulty
 // ═══════════════════════════════════════════════════════════════
 
-export function buildExerciseMenu(userProfile, archetype) {
+export function buildExerciseMenu(userProfile, archetype, includePrep=false) {
   // Use seed only — no ExerciseDB. Wrap in try to handle any property access issues.
   let exercises;
   try {
@@ -66,7 +62,7 @@ export function buildExerciseMenu(userProfile, archetype) {
 
     // Exclusion tags
     const exTags = ex.exclusion_tags || [];
-    if (exTags.some(t => excludes.has(t))) return false;
+    if (excludes.has(ex.id) || exTags.some(t => excludes.has(t))) return false;
 
     // Ability checks
     const pattern = getMovementPattern(ex);
@@ -103,7 +99,7 @@ export function buildExerciseMenu(userProfile, archetype) {
     }
 
     // Skip warmup/cooldown exercises from the main menu
-    if (pattern === 'warmup') return false;
+    if (pattern === 'warmup' && !includePrep) return false;
 
     return true;
     } catch (filterErr) {
@@ -112,7 +108,7 @@ export function buildExerciseMenu(userProfile, archetype) {
     }
   });
 
-  // Format for Claude prompt — compact, one line per exercise
+  // Keep the compact menu shape used by plan and coaching callers
   return filtered.map(ex => ({
     id: ex.id,
     name: ex.name || ex.id,
@@ -181,7 +177,6 @@ export function buildWodMenu(userProfile, archetype) {
     return true;
   });
 
-  // Format for Claude prompt
   return filtered.map(wod => {
     const meta = getWodMetadata(wod);
     return {

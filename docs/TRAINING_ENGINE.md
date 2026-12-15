@@ -1,0 +1,52 @@
+# Training engine and Coach Charlie
+
+The phone builds training sessions locally. Charlie can interpret a conversation, ask for clarification and recommend a session from a list the engine has already checked. No model or server response is required for a new program, an ongoing extension, a direct replacement request or a recovery request.
+
+## From request to workout
+
+| Step | Owner | Inputs and result |
+|---|---|---|
+| 1. Identify intent | `coachTurn.js` and `sessionEngine.js` | The selected day, current request and recent conversation distinguish a day swap, recovery, a shorter workout and a new session. A new concern supersedes an earlier choice. |
+| 2. Assemble the training context | `coachTools.js` | Read the selected plan’s preceding seven days of work and the next calendar day. The athlete profile supplies equipment, limits, experience, preferences, exclusions and available time. |
+| 3. Build candidates | `sessionEngine.js` | Fill ordered exercise slots from the local catalog. Assign sets, reps, load, rest, block duration, timer mode and GPS flags. |
+| 4. Validate and rank | `sessionEngine.js` | Reject incompatible choices before scoring. Keep up to three eligible options. |
+| 5. Recommend | `coachApi.js` and `coachTurn.js` | Direct requests use the local ranking. For conversational suggestions, the model receives only session IDs, titles, time and score as the session menu. It can favor a candidate within three points of the leader. |
+| 6. Confirm | `CoachChat.js` and `coachFollowup.js` | Show the day being replaced and the proposed movements. The athlete can tap, choose a number, delegate or keep the current workout. A bare yes is reserved for one verified two-day swap. |
+| 7. Commit and verify | `coachHarness.js` and `coachTools.js` | Check the current workout snapshot, rebuild the candidate with fresh equipment, injury and training data, compare with the saved preview, replace just the selected day inside a transaction, then read back blocks and prescriptions. A mismatch rolls everything back. |
+
+A workout ID identifies a template in a particular preview. The database write uses the freshly rebuilt candidate. A model cannot submit blocks or exercises for a replacement. Existing single-exercise, WOD and schedule edits have their own checks. The app retains the last five undo receipts during the current chat session. A subsequent edit or logged work can invalidate Undo.
+
+## What counts as a valid candidate
+
+- The day is current or upcoming, unstarted, and eligible for replacement. Rest days, benchmark tests and retests are protected.
+- The selected equipment and allowed exercise IDs must satisfy every slot. The equipment filter also covers warm-ups and cooldowns.
+- A session includes preparation and cooldown. Its planned block time may be shorter than the available time. A requested time is an upper bound.
+- A recovery request can select upper-body or lower-body mobility according to the reported restriction. Active injury records block new session construction. Pain or injury language routes away from automatic recovery planning.
+- Loaded training candidates are checked against both neighboring dates. Ambiguous overlapping work rules out the candidate. The full-day swap path in `daySwaps.js` checks both affected dates and their neighbors.
+- A new loaded variant without a comparable log, prescription or direct working weight displays “Choose load”. A missed target reduces the ceiling. Working sets are preserved when a plan extends.
+- When no matching session qualifies, keep the existing day. Generic requests may offer mobility. A recovery request can also offer a rest day or an explicitly labeled move that skips a session.
+
+### Ranking
+
+| Factor | Maximum points |
+|---|---:|
+| Recovery compatibility | 30 |
+| Balance against recent training | 20 |
+| Alignment with profile goals | 20 |
+| Requested style or preference | 10 |
+| Movement variety | 10 |
+| Continuity with the selected day | 10 |
+
+These weights and the three-point recommendation window are product settings. They have no clinical interpretation. The ranking applies to replacement sessions. Full-day exchanges use schedule and recovery constraints separately.
+
+## Longer programs
+
+`generateAIPlan` retains its historical export name. It obtains the day split from `dayTemplates.js`, builds movement pools from `trainingCatalog.js` and uses `aiPlanGenerator.js` for calendar, block and session construction. Existing periodization, race preparation, conditioning, equipment and benchmark rules still apply. Variations are selected by position in the program. Only record identifiers are randomized.
+
+The ongoing plan appends a 12-week block to the same plan. Each extension rebuilds its pools with the current profile. It checks the preceding six weeks of completed non-deload strength work. For the same lift, two distinct dates meeting the target at the same or greater prior load can allow one increment above the latest completed weight. A missed target reduces the ceiling by one increment. Increments are 2.5 lb below 50 lb and 5 lb otherwise. The ceiling only limits the programmed load. Missing data leaves the base progression rules in place. This applies to barbell, dumbbell, cable and machine lifts.
+
+## Verification
+
+Run `npm run eval:offline` with Node 22.13 or later. The suite uses an in-memory SQLite database and simulated native controls. `scripts/eval-training.cjs` exercises different profiles, time budgets, stale approvals, tampered previews, model recommendations, repeatability, recovery restrictions and transaction failure. The parent suite covers long-term rollover, workout guides, scaling, benchmark retests, coach history and Undo.
+
+The model responses in these evaluations are fixtures. A human review of exercise selection, dose and combined workload, live-model conversation testing and a physical-device pass are separate release checks.

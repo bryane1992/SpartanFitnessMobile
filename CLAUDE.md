@@ -3,7 +3,7 @@
 ## Quick Context for New Agents
 
 This is a **React Native fitness app** (Expo SDK 58, Expo Go) with:
-- AI-powered plan generation (v5: Claude picks from filtered menus, code builds everything)
+- Local plan generation (v6: deterministic slots, verified session candidates and optional AI coaching)
 - 196 curated seed exercises + 1500+ from ExerciseDB API with GIF demos
 - 261 verified CrossFit WODs (SugarWOD-sourced) with score tracking
 - GPS run tracker with segment timelines
@@ -116,7 +116,11 @@ Stack Navigator
 - Cache locally in SQLite after sync. App works offline after first sync.
 - GIFs load on-demand via Image component (not pre-downloaded)
 
-## AI Plan Generator (v5 — Constrained AI Selection)
+## Training engine (v6)
+
+See [Training engine and Coach Charlie](docs/TRAINING_ENGINE.md) for the current architecture. The app builds and validates programs locally, including ongoing extensions. Only the exercise catalog and deterministic rules supply new workout prescriptions. Charlie can select a checked candidate from the session menu.
+
+## Historical AI Plan Generator (v5 — superseded by v6)
 
 ### Architecture: "Claude Picks from Menu, Code Builds Everything"
 

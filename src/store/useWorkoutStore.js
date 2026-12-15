@@ -380,7 +380,7 @@ const useWorkoutStore = create((set, get) => ({
     if (get().isGenerating) throw new Error("Already generating a plan.");
     set({ isGenerating: true });
     try {
-      if (onStatus) onStatus('Connecting to AI coach...');
+      if (onStatus) onStatus('Checking your equipment and schedule...');
       const result = await generateAIPlan(userProfile, onStatus, null, get().currentPlanId);
       await AsyncStorage.multiSet([['planMeta', JSON.stringify(result)], ['userProfile', JSON.stringify(userProfile)], ['onboardingComplete', 'true']]);
 

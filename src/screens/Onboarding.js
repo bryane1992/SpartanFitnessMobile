@@ -978,11 +978,11 @@ export default function Onboarding({ navigation }) {
   const renderStep8 = () => (
     <View style={styles.stepContainer}>
       <Text style={styles.stepTitle}>Anything else?</Text>
-      <Text style={styles.stepSubtitle}>Tell our AI coach what matters to you</Text>
+      <Text style={styles.stepSubtitle}>Tell Charlie what matters to you</Text>
 
       <ScrollView showsVerticalScrollIndicator={false} style={styles.optionsScroll}>
         <Text style={styles.sectionDesc}>
-          Injuries, upcoming events, specific goals, preferences — anything that should shape your program. This is optional but helps our AI build a smarter plan.
+          These notes give Charlie context. Set equipment, exclusions and training days in your profile to control what the workout planner can use.
         </Text>
         <TextInput
           style={styles.notesInput}

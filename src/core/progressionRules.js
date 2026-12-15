@@ -163,6 +163,29 @@ export function getExperienceMultiplier(experience) {
 // Weight Calculation with Equipment Awareness
 // ═══════════════════════════════════════════════════════════════
 
+// Rows are latest first. Only completed, comparable working sets from distinct
+// dates earn an increase. This ceiling can never raise a lighter scheduled load.
+export function observedLoadLimits(rows) {
+  const logs=new Map();
+  for (const r of rows) {
+    if (!r.is_completed || !/^\d+(\.\d+)?(?: lb)?$/.test(String(r.actual_weight)) ||
+        !/^\d+$/.test(String(r.actual_reps)) || !/^\d+$/.test(String(r.reps)) ||
+        !(parseFloat(r.actual_weight)>0) || !(Number(r.reps)>0) || isDeloadWeek(r.week_number)) continue;
+    const recent=logs.get(r.exercise_id) || [];
+    if (recent.length>=2 || recent.some(e=>e.date===r.date)) continue;
+    recent.push({date:r.date,load:parseFloat(r.actual_weight),hit:Number(r.actual_reps)>=Number(r.reps)});
+    logs.set(r.exercise_id,recent);
+  }
+  const limits=new Map();
+  for (const [id,[last,prior]] of logs) {
+    const step=last.load>=50 ? 5 : 2.5;
+    const limit=!last.hit ? Math.max(Math.min(step,last.load),last.load-step) :
+      prior?.hit && prior.load>=last.load ? last.load+step : last.load;
+    limits.set(id,limit);
+  }
+  return limits;
+}
+
 export function calculateWeight(exercise, weekNumber, phase, bodyCompGoal, experience, equipmentDetails, workingWeights, sex, totalWeeks) {
   const seedWeight = parseFloat(exercise.default_weight) || 0;
   if (seedWeight === 0 || exercise.default_weight === 'BW') return exercise.default_weight;

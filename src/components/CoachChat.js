@@ -17,6 +17,7 @@ import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives,
 import { commitChoice, undoChoice } from '../core/coachHarness';
 import { resolveChoice, historyText } from '../core/coachFollowup';
 import { clarifyChoice, prepareCoachReply } from '../core/coachTurn';
+import { trainingCatalog } from '../core/trainingCatalog';
 import { catalogSlot } from '../core/benchmarkPlan';
 import { localDay } from '../core/planDates';
 import useWorkoutStore from '../store/useWorkoutStore';
@@ -24,6 +25,8 @@ import { buildExerciseMenu } from '../core/menuBuilder';
 import { detectArchetype, adjustArchetypeForEquipment } from '../core/archetypes';
 
 const QUICK_ACTIONS = [
+  { label: 'Recovery', prompt: 'Build a recovery workout for today' },
+  { label: 'New workout', prompt: 'Build a different workout for today' },
   { label: 'Swap days', prompt: 'Swap full days' },
   { label: 'Swap this', prompt: 'I need to swap the current exercise for something else.' },
   { label: 'Too heavy', prompt: 'This weight feels too heavy. Can you adjust it down?' },
@@ -143,7 +146,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
               const alts = await getAlternatives(ex.exercise_id || ex.id, parsedProfile);
               if (alts && alts.length > 0) {
                 // Filter: not in today's workout AND in the constrained menu
+                const original=trainingCatalog[ex.exercise_id];
                 const filtered = alts.filter(a =>
+                  original && original.pattern===trainingCatalog[a.id]?.pattern &&
                   !todayExerciseIds.has(a.id) &&
                   (!allowedSwapIds || allowedSwapIds.has(a.id))
                 );
@@ -248,9 +253,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         mentionedWod,
       };
 
-      const {content,options,context:compact}=await prepareCoachReply(context,text,messages,async()=>{
+      const {content,options,context:compact}=await prepareCoachReply(context,text,messages,async(sessionMenu=[])=>{
         try {
-          return await sendCoachMessage(null, newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})), context, tier);
+          return await sendCoachMessage(null, newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})), {...context,sessionMenu}, tier);
         } catch (error) {
           if (!/swap|change|different|replace|switch/i.test(text) || /401|403|429|authenticated/.test(error.message)) throw error;
           return {message:'Charlie is offline. Try again in a moment.',local:true};
@@ -311,8 +316,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       await store.loadTodayWorkout();
       await store.loadPlanOverview();
     } catch {
+      const failedSession=option?.actions?.some(action=>action.type==='replaceSession');
       const failedSwap=option?.actions?.some(action=>['swapDay','moveAndRest','restToday'].includes(action.type));
-      const content=failedSwap
+      const content=failedSession ? 'I couldn’t confirm this session. Tap “New workout” for options based on your latest plan.' : failedSwap
         ? 'I couldn’t confirm this swap. A workout, its neighbors, or your logged sets may have changed. Tap “Swap days” to check again.'
         : 'I couldn’t confirm this change. Check the workout and ask for fresh options.';
       await saveCoachMessage(sessionId,'assistant',content,null).catch(()=>{});
@@ -510,7 +516,7 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
   },
   optionLabel: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  optionDesc: { color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 3, lineHeight: 17 },
+  optionDesc: { color: '#D0D0D0', fontSize: 13, marginTop: 6, lineHeight: 19 },
   chosenTag: {
     marginTop: 6,
     backgroundColor: 'rgba(1,255,112,0.08)',

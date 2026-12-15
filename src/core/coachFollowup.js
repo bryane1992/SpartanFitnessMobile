@@ -35,7 +35,7 @@ export function resolveChoice(message, input) {
   if (/^(?:let charlie decide|(?:you )?(?:decide|choose|pick)(?: (?:the )?best(?: option)?| (?:which|what)(?: is|['’]s) (?:the )?best(?: option)?| for me)?|your call|do (?:what|whatever) you (?:think|feel) is best|do what['’]s best|go with your recommendation|i trust you)$/.test(text)) {
     const best=choices.find(o=>o.recommended);
     // Broad resets, removals and health records always need an explicit tap.
-    if (best?.actions.every(a=>['swap','swapDay','restToday','swapWod','swapWodOnDate','nextLoad','adjustReps'].includes(a.type))) return best;
+    if (best?.actions.every(a=>['swap','swapDay','restToday','replaceSession','swapWod','swapWodOnDate','nextLoad','adjustReps'].includes(a.type))) return best;
   }
   return null;
 }
@@ -79,7 +79,10 @@ export async function loadChoices(ctx,input,reply) {
   const match=input.match(/\b(?:to|at|use|try|with)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:reps?|sets?|x|minutes?))/i) ||
     input.match(/\b(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\b/i);
   const suggestion=reply.match(/\b(?:drop|lower|reduce|adjust|set)\b[^.!?]{0,36}?\bto\s+(\d+(?:\.\d+)?)\b/i);
-  const weight=Number(match?.[1] || (/\b(?:next time|upcoming|next session)\b/i.test(reply) && suggestion?.[1]));
+  const current=parseFloat(row.weight);
+  const localStep=current>=50?5:2.5;
+  const inferred=/\b(?:next time|upcoming|next session)\b/i.test(reply) && Number(suggestion?.[1])===current-localStep;
+  const weight=Number(match?.[1] || (inferred && current-localStep));
   if (!(weight>=parseFloat(row.weight)*0.5 && weight<=parseFloat(row.weight) && weight<=(ctx.weightCaps[row.exercise_id] || 1000))) return [];
   const loads=await upcomingLoads(day,row.exercise_id);
   if (!loads.length || parseFloat(loads[0].weight)<=weight) return [];

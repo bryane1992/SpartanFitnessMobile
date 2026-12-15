@@ -1,10 +1,13 @@
+import {trainingCatalog} from './trainingCatalog';
+import {replaceSession} from './coachTools';
+import {previewChanges} from './sessionEngine';
 import * as data from '../data/database';
 
 import {upcomingLoads, soreness, started} from './coachFollowup';
 import {inspectSwap, inspectMoveAndRest, dayLabel} from './daySwaps';
 
 const rowCommands = ['swap','adjustWeight','adjustReps','addNote','removeExercise'];
-const dateCommands = ['swapWodOnDate','removeWodOnDate','clearStrengthOnDate','clearWarmupOnDate','addExerciseOnDate'];
+const dateCommands = ['swapWodOnDate','removeWodOnDate','clearStrengthOnDate','clearWarmupOnDate'];
 const positive = (v, max) => /^\d+(?:\.\d+)?$/.test(String(v)) && Number(v)>0 && Number(v)<=max;
 const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 300;
 
@@ -13,29 +16,40 @@ export function validAction(a, ctx) {
   const blocks = ctx.workout?.blocks || [];
   const row = blocks.flatMap(b=>b.exercises || []).find(e=>e.id===Number(a.planExerciseId) && !e.is_completed);
   const block = blocks.find(b=>b.id===Number(a.planBlockId));
-  if (rowCommands.includes(a.type) && !row) return false;
+  if (rowCommands.includes(a.type) && (!row || row.actual_reps!=null || row.actual_weight!=null)) return false;
+  const owner=row && blocks.find(b=>b.exercises?.includes(row));
+  if (owner && a.type!=='addNote' && (owner.is_amrap || owner.has_gps)) return false;
+  if (blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name)) &&
+      !['swapDay','restToday','moveAndRest','addNote','flagInjury','clearInjuries'].includes(a.type)) return false;
   const day = date => ctx.fullPlanContext?.some(d=>d.date===date && !d.is_completed && date>=ctx.today);
   if (dateCommands.includes(a.type) && !day(a.date)) return false;
   const wod = ctx.availableWods?.some(w=>w.id===a.newWodId);
-  const add = ctx.allowedIds?.includes(a.exerciseId) &&
-    (!a.sets || /^([1-9]|10)(x[0-9]{1,3}(s|sec)?)?$/.test(String(a.sets))) &&
-    (!a.reps || /^[1-9][0-9]{0,2}(s|sec)?$/.test(String(a.reps))) &&
-    (!a.weight || a.weight==='BW' || positive(a.weight,ctx.weightCaps?.[a.exerciseId] || 500));
   switch (a.type) {
     case 'nextLoad': case 'capLoads': {
       const t=ctx.loadTarget;
       return !!t?.loads?.length && t.loads[0].date>ctx.workout.date &&
         positive(t.weight,ctx.weightCaps?.[t.exerciseId] || 1000) && t.weight<parseFloat(t.loads[0].weight);
     }
-    case 'swap': return !!ctx.alternatives?.[row.id]?.some(e=>e.id===a.newExerciseId);
-    case 'adjustWeight': return parseFloat(row.weight)>0 && positive(a.newWeight,ctx.weightCaps?.[row.exercise_id] || 1000);
-    case 'adjustReps': return positive(a.newSets,10) && positive(a.newReps,200) && Number.isInteger(+a.newSets) && Number.isInteger(+a.newReps);
+    case 'swap': {
+      const from=trainingCatalog[row.exercise_id],to=trainingCatalog[a.newExerciseId];
+      return !!from && !!to && from.pattern===to.pattern && row.exercise_id!==a.newExerciseId &&
+        !blocks.some(b=>b.exercises?.some(e=>e.exercise_id===to.id)) &&
+        !!ctx.alternatives?.[row.id]?.some(e=>e.id===a.newExerciseId);
+    }
+    case 'adjustWeight': {
+      const pounds=parseFloat(row.weight);
+      return pounds>0 && positive(a.newWeight,ctx.weightCaps?.[row.exercise_id] || 1000) &&
+        Number(a.newWeight)>=pounds*0.5 && Number(a.newWeight)<=pounds+Math.min(5,pounds*0.1);
+    }
+    case 'adjustReps': return /^\d+$/.test(row.reps) && positive(a.newSets,Math.min(6,parseInt(row.sets)+1)) &&
+      positive(a.newReps,Math.min(30,parseInt(row.reps)+2)) && Number.isInteger(+a.newSets) && Number.isInteger(+a.newReps) &&
+      a.newSets*a.newReps<=Math.ceil(parseInt(row.sets)*parseInt(row.reps)*1.15);
     case 'addNote': return text(a.note);
     case 'removeExercise': return true;
-    case 'addExercise': return !!block && !block.is_amrap && add;
-    case 'addExerciseOnDate': return add && ['main','warmup',undefined].includes(a.blockPreference);
     case 'swapWod': return !!block?.is_amrap && !!wod;
     case 'swapWodOnDate': return !!wod;
+    case 'replaceSession': return !!ctx.program?.candidates?.some(c=>c.id===a.candidateId) &&
+      !started(ctx.workout) && !ctx.workout.is_rest_day && ctx.workout.date>=ctx.today;
     case 'moveAndRest':
     case 'restToday': return ctx.offerRest===true && ctx.workout?.date===ctx.today &&
       a.dayId===ctx.workout.id && !ctx.workout.is_rest_day && !started(ctx.workout) &&
@@ -64,13 +78,16 @@ export function describe(a,ctx) {
     case 'addNote': return name+' · '+a.note;
     case 'removeExercise': return 'Skip '+name;
     case 'swapWod': case 'swapWodOnDate': return 'Choose '+wod+date;
+    case 'replaceSession': {
+      const candidate=ctx.program.candidates.find(c=>c.id===a.candidateId);
+      return candidate.title+' · '+candidate.minutes+' min · replaces '+ctx.workout.title+' on '+dayLabel(ctx.workout.date);
+    }
     case 'moveAndRest': return dayLabel(a.date1)+' → '+ctx.moveTarget.title+'\n'+dayLabel(a.date2)+' → REST DAY\nSkip '+ctx.workout.title+' this week';
     case 'restToday': return 'Rest today instead of '+ctx.workout.title+' · keep all other days';
     case 'swapDay': {
       const title=date=>ctx.swapTargets?.[date]?.title || ctx.fullPlanContext.find(d=>d.date===date)?.title || 'Workout';
       return dayLabel(a.date1)+' → '+title(a.date2)+'\n'+dayLabel(a.date2)+' → '+title(a.date1);
     }
-    case 'addExercise': case 'addExerciseOnDate': return 'Add '+name+date+' · '+(a.sets||2)+' sets, '+(a.reps||15)+' reps, '+(a.weight||'BW');
     case 'clearStrengthOnDate': return 'Remove strength exercises'+date;
     case 'clearWarmupOnDate': return 'Clear warmup'+date;
     case 'removeWodOnDate': return 'Remove conditioning'+date;
@@ -87,12 +104,14 @@ export function coachChoices(response,ctx,request,allowFallback=true) {
   function add(actions, recommended=false) {
     if (!Array.isArray(actions) || !actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) return;
     if (ctx.workout?.is_completed && !ctx.loadTarget && actions.some(a=>a.type!=='swapDay')) return;
-    if (actions.length>1 && actions.some(a=>['swapDay','restToday','moveAndRest'].includes(a.type))) return;
+    if (actions.length>1 && actions.some(a=>['swapDay','restToday','moveAndRest','replaceSession'].includes(a.type))) return;
     if (ctx.loadTarget && actions.some(a=>!['nextLoad','capLoads'].includes(a.type))) return;
     if (injury && actions.some(a=>!(a.type==='swapDay' && ctx.recoveryDates?.includes(a.date2)) &&
-      !['restToday','moveAndRest','flagInjury','removeExercise','swap','adjustReps','adjustWeight'].includes(a.type))) return;
+      !['restToday','moveAndRest','replaceSession','flagInjury','removeExercise','swap','adjustReps','adjustWeight'].includes(a.type))) return;
     const label=actions.map(a=>describe(a,ctx)).join(' · ');
-    if (!options.some(o=>o.label===label)) options.push({label,actions,recommended:!!recommended});
+    const session=actions[0].type==='replaceSession' && ctx.program.candidates.find(c=>c.id===actions[0].candidateId);
+    if (!options.some(o=>o.label===label)) options.push({label,actions,recommended:!!recommended,
+      ...(session ? {description:previewChanges(session)} : {})});
   }
   for (const o of response.options || []) if(o) add(o.actions || [o.action], o.recommended);
   add(response.actions);
@@ -108,11 +127,6 @@ export function coachChoices(response,ctx,request,allowFallback=true) {
     } else {
       const rows=blocks.flatMap(b=>b.exercises || []).filter(e=>ctx.alternatives?.[e.id]?.length && !e.is_completed);
       const target=rows.find(e=>request.toLowerCase().includes((e.name || e.exercise_id).toLowerCase())) || rows.find(e=>e.id===+options[0]?.actions[0]?.planExerciseId) || (rows.length===1 ? rows[0] : null);
-      if (!target && !options.length) {
-        for (const row of rows.slice(0,3)) {
-          add([{type:'swap',planExerciseId:row.id,newExerciseId:ctx.alternatives[row.id][0].id}]);
-        }
-      }
       if(target) for(const alt of ctx.alternatives[target.id]) add([{type:'swap',planExerciseId:target.id,newExerciseId:alt.id}]);
     }
   }
@@ -130,11 +144,9 @@ export function coachChoices(response,ctx,request,allowFallback=true) {
   return [...options, {label:'Let Charlie decide',description:best.label,actions:best.actions}, {label:'Keep my workout',actions:[]}];
 }
 
-async function apply(a,ctx,db) {
+async function apply(a,ctx,db,profile) {
   const id=Number(a.planExerciseId);
   const row=ctx.workout?.blocks?.flatMap(b=>b.exercises||[]).find(e=>e.id===id);
-  const sets=String(a.sets||2);
-  const args=[a.exerciseId,sets.includes('x')?sets:sets+'x'+(a.reps||15),String(a.reps||15),a.weight||'BW',a.note||null];
   switch(a.type) {
     case 'nextLoad': case 'capLoads': {
       const t=ctx.loadTarget;
@@ -157,10 +169,9 @@ async function apply(a,ctx,db) {
     case 'adjustReps': return db.runAsync('UPDATE plan_exercises SET sets=?, reps=? WHERE id=?',[a.newSets+'x'+a.newReps,String(a.newReps),id]);
     case 'addNote': return db.runAsync('UPDATE plan_exercises SET notes=? WHERE id=?',[a.note,id]);
     case 'removeExercise': return db.runAsync("UPDATE plan_exercises SET actual_reps='SKIP' WHERE id=?",[id]);
-    case 'addExercise': return data.addExerciseToBlock(Number(a.planBlockId),...args);
-    case 'addExerciseOnDate': return data.addExerciseOnDate(a.date,...args,a.blockPreference||'main');
     case 'swapWod': return data.swapWodBlock(Number(a.planBlockId),a.newWodId);
     case 'swapWodOnDate': return data.swapWodOnDate(a.date,a.newWodId);
+    case 'replaceSession': return replaceSession(ctx,a,profile,db);
     case 'moveAndRest':
     case 'restToday': {
       // Preserve the original blocks and exercises for undo. Never mark work complete.
@@ -206,7 +217,7 @@ function changes(before,after) {
 }
 export async function commitChoice(actions,ctx,sessionId) {
   if(!actions.length || actions.length>12 || !actions.every(a=>validAction(a,ctx))) throw new Error('Invalid proposal');
-  if (actions.length>1 && actions.some(a=>['restToday','moveAndRest'].includes(a.type))) throw new Error('Separate rest from other edits');
+  if (actions.length>1 && actions.some(a=>['restToday','moveAndRest','replaceSession'].includes(a.type))) throw new Error('Separate rest from other edits');
   const db=await data.getDatabase();
   let receipt;
   await db.withTransactionAsync(async()=>{
@@ -214,9 +225,15 @@ export async function commitChoice(actions,ctx,sessionId) {
     if(!fresh || fresh.date < ctx.today || (fresh.is_completed && !actions.every(a=>['nextLoad','capLoads','swapDay'].includes(a.type))) || JSON.stringify(fresh)!==JSON.stringify(ctx.workout)) throw new Error('Stale workout');
     const profile=JSON.parse(await require('@react-native-async-storage/async-storage').default.getItem('userProfile') || '{}');
     const { buildExerciseMenu }=require('./menuBuilder');
-    const { detectArchetype }=require('./archetypes');
-    const ids=new Set(buildExerciseMenu(profile,detectArchetype(profile)).map(e=>e.id));
+    const { detectArchetype,adjustArchetypeForEquipment }=require('./archetypes');
+    const ids=new Set(buildExerciseMenu(profile,adjustArchetypeForEquipment(detectArchetype(profile),profile.equipment || [])).map(e=>e.id));
     for (const a of actions) {
+      if (a.type==='adjustWeight') {
+        const target=fresh.blocks.flatMap(b=>b.exercises).find(e=>e.id===Number(a.planExerciseId));
+        const key=target?.category==='dumbbell'?'dumbbells':target?.category;
+        const max=Number(profile.equipmentDetails?.[key]?.maxWeight);
+        if (max>0 && Number(a.newWeight)>max) throw new Error('Equipment changed');
+      }
       if (['nextLoad','capLoads'].includes(a.type)) {
         const row=fresh.blocks.flatMap(b=>b.exercises).find(e=>e.exercise_id===ctx.loadTarget.exerciseId);
         const cap=profile.equipmentDetails?.[row?.category==='dumbbell'?'dumbbells':'barbell']?.maxWeight;
@@ -242,7 +259,7 @@ export async function commitChoice(actions,ctx,sessionId) {
     }
     const before=await snapshot(db);
     for(const action of actions) {
-      if(!await apply(action,ctx,db)) throw new Error('Missing target');
+      if(!await apply(action,ctx,db,profile)) throw new Error('Missing target');
     }
     const diff=changes(before,await snapshot(db));
     if(!diff.length) throw new Error('No change');
@@ -255,7 +272,7 @@ export async function commitChoice(actions,ctx,sessionId) {
       ? 'Restored · '+dayLabel(move.date1)+' → '+fresh.title+'\n'+dayLabel(move.date2)+' → '+ctx.moveTarget.title
       : swap
       ? 'Restored · '+[swap.date1,swap.date2].map(date=>dayLabel(date)+' → '+ctx.swapTargets[date].title).join('\n')
-      : rest ? 'Restored · '+dayLabel(ctx.today)+' → '+ctx.workout.title
+      : (rest || actions[0].type==='replaceSession') ? 'Restored · '+dayLabel(fresh.date)+' → '+fresh.title
       : 'Undone · '+content.slice(8);
     receipt={diff,content,undoContent};
   });

@@ -50,14 +50,8 @@ const log = console.log;
 console.log = () => {};
 let seed=42;
 Math.random = () => (seed=seed*16807%2147483647)/2147483647;
-let malformed=false;
-global.fetch = async (url,options) => {
-  assert.match(url,/claude-proxy$/);
-  const prompt = JSON.parse(options.body).messages[0].content;
-  const count = Number(prompt.match(/DAY STRUCTURE \((\d+)/)[1]);
-  const days = Array.from({length:count},(_,dayIndex)=>({dayIndex,compounds:['bench_press','back_squat','invalid_id','barbell_row'],accessories:[],arms:[],core:[]}));
-  return {ok:true,json:async()=>({content:[{text:malformed?'bad JSON':JSON.stringify({days,wodPool:[]})}]})};
-};
+let planRequests=0;
+global.fetch=async()=>{planRequests++;throw new Error('Unexpected network request during local generation');};
 // Run the real timer callbacks with a simulated clock and lightweight hook state.
 function testTimer() {
   const source=babel.transformFileSync(path.resolve(__dirname,'../src/components/WodTimer.js'),{
@@ -248,6 +242,17 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   assert.equal(workout.title,'PULL NATION');
   await press('UNDO');
   assert.deepEqual(workout,original);
+  await press('Recovery');
+  assert.match(screen(),/10 min · replaces QUAD DESTROYER/);
+  await remount();
+  await press('Let Charlie decide');
+  assert(workout.blocks.some(b=>b.name==='MOBILITY'));
+  await press('UNDO');
+  assert.deepEqual(workout,original);
+  await press('New workout');
+  assert.match(screen(),/Only this workout would change/);
+  await press('Keep my workout');
+  assert.deepEqual(workout,original);
   assert.equal(calls,0);
   log('PASS CoachChat Send, preview, remount, yup, save, refresh, Keep, delegation and Undo without network');
 }
@@ -353,6 +358,7 @@ async function run() {
   }
   log('PASS unavailable gear excluded');
   const profile={...base,equipment:[...base.equipment,'wall_ball','medicine_ball'],planWeeks:0};
+  await require('./eval-training.cjs')({load,sql,storage,profiles:TEST_PROFILES,profile,log});
   for(let i=0;i<30;i++) await data.saveCoachMessage('test','user',String(i));
   assert.deepEqual((await data.getCoachMessages('test')).map(m=>m.content),Array.from({length:20},(_,i)=>String(i+10)));
   assert.deepEqual(await data.getCoachMessages('different-date'),[]);
@@ -588,9 +594,9 @@ async function run() {
   const {coachChoices,commitChoice,undoChoice,validAction}=load('../src/core/coachHarness');
   const {scaleWodWeight}=load('../src/core/aiPlanGenerator');
   // Tomorrow can be conditioning or recovery depending on the local calendar.
-  const {date}=sql.prepare("SELECT d.date FROM plan_days d JOIN plan_blocks b ON d.id=b.plan_day_id WHERE d.plan_id=? AND b.name='MAIN LIFTS' ORDER BY d.date LIMIT 1").get(result.planId);
+  const {date}=sql.prepare("SELECT d.date FROM plan_days d JOIN plan_blocks b ON d.id=b.plan_day_id WHERE d.plan_id=? AND b.name='MAIN LIFTS' AND EXISTS(SELECT 1 FROM plan_exercises e WHERE e.plan_block_id=b.id AND e.exercise_id='bench_press') AND NOT EXISTS(SELECT 1 FROM plan_blocks x JOIN plan_exercises e ON e.plan_block_id=x.id WHERE x.plan_day_id=d.id AND e.exercise_id IN ('push_ups','db_bench_press')) ORDER BY d.date LIMIT 1").get(result.planId);
   const workout=await data.getWorkoutForDate(date,result.planId);
-  const row=workout.blocks.find(b=>b.name==='MAIN LIFTS').exercises[0];
+  const row=workout.blocks.find(b=>b.name==='MAIN LIFTS').exercises.find(e=>e.exercise_id==='bench_press');
   const ctx={workout,today:date,alternatives:{[row.id]:[{id:'push_ups',name:'Push-ups'},{id:'db_bench_press',name:'DB Bench Press'}]},weightCaps:{[row.exercise_id]:155}};
   const swap={type:'swap',planExerciseId:row.id,newExerciseId:'push_ups'};
   const {sendCoachMessage}=load('../src/data/coachApi');
@@ -1008,14 +1014,12 @@ async function run() {
   assert.equal(rows.filter(d=>/^BENCHMARK · CINDY/.test(d.wod_name)).length,13);
   assert.equal(rows.filter(d=>/^RETEST · HELEN/.test(d.wod_name)).length,13);
   log('PASS 156 weeks, unique dates, no artificial race taper');
-  malformed=true;
-  await assert.rejects(generateAIPlan(profile,null,null,original));
-  malformed=false;
+  assert.equal(planRequests,0);
   sql.exec("CREATE TRIGGER fail_build BEFORE INSERT ON plan_exercises BEGIN SELECT RAISE(ABORT,'test failure'); END");
   await assert.rejects(generateAIPlan(profile,null,null,original),/test failure/);
   assert.equal(sql.prepare('SELECT COUNT(*) n FROM plan_days').get().n,rows.length);
   assert.equal(JSON.parse(sql.prepare('SELECT metadata FROM plan_activation').get().metadata).planId,original);
-  log('PASS malformed AI response and mid-write rollback preserve active plan');
+  log('PASS generation has zero network calls and mid-write rollback preserves active plan');
   if(process.argv.includes('--visual')) {
     const output=path.join(__dirname,'../.expo/coach-report.html');
     fs.mkdirSync(path.dirname(output),{recursive:true});

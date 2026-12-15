@@ -1,0 +1,74 @@
+import {getDatabase,getActiveInjuries,getWorkoutForDate,savePlanBlock,savePlanExercise} from '../data/database';
+import {addDays} from './planDates';
+import {generateWorkoutCandidates} from './sessionEngine';
+import {trainingCatalog} from './trainingCatalog';
+import {started} from './coachFollowup';
+
+// One bounded, plan-scoped query for both neighbors and a week of actual work.
+export async function getTrainingHistory(day) {
+  const db=await getDatabase();
+  const rows=await db.getAllAsync(
+    'SELECT d.date,d.is_rest_day,b.id AS block_id,b.name,b.has_gps,b.type,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed '+
+    'FROM plan_days d LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id '+
+    'WHERE d.plan_id=? AND d.date BETWEEN ? AND ? AND d.date<>? ORDER BY d.date DESC,b.sort_order,e.sort_order',
+    [day.plan_id,addDays(day.date,-7),addDays(day.date,1),day.date]);
+  const days=new Map(),blocks=new Map();
+  for (const r of rows) {
+    if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,blocks:[]});
+    if (!r.block_id || r.is_rest_day) continue;
+    if (!blocks.has(r.block_id)) {
+      const b={name:r.name,type:r.type,has_gps:r.has_gps,exercises:[]};
+      blocks.set(r.block_id,b);
+      days.get(r.date).blocks.push(b);
+    }
+    if (r.exercise_id) blocks.get(r.block_id).exercises.push({...trainingCatalog[r.exercise_id],...r});
+  }
+  return [...days.values()];
+}
+
+export async function proposeWorkouts(ctx,request) {
+  if (!ctx.workout || !ctx.profile || !request || started(ctx.workout)) return [];
+  const history=await getTrainingHistory(ctx.workout);
+  const candidates=generateWorkoutCandidates({profile:ctx.profile,request,day:ctx.workout,
+    today:ctx.today,history,injuries:ctx.injuries || []});
+  ctx.program={request,candidates};
+  return candidates;
+}
+
+export function sessionOptions(ctx,preferredId) {
+  const candidates=ctx.program?.candidates || [];
+  const preferred=candidates.find(c=>c.id===preferredId && c.score>=candidates[0].score-3) || candidates[0];
+  return candidates.map(c=>({recommended:c===preferred,action:{type:'replaceSession',candidateId:c.id}}));
+}
+
+// Only called inside commitChoice's transaction. A saved preview is evidence of
+// the selection, never authority to write exercises or loads from chat history.
+export async function replaceSession(ctx,action,profile,db) {
+  const day=ctx.workout;
+  const saved=ctx.program?.candidates.find(c=>c.id===action.candidateId);
+  const current=generateWorkoutCandidates({profile,day,request:ctx.program.request,today:ctx.today,
+    history:await getTrainingHistory(day),injuries:await getActiveInjuries()}).find(c=>c.id===action.candidateId);
+  if (!saved || !current || JSON.stringify(saved)!==JSON.stringify(current)) throw new Error('Stale workout candidate');
+  const result=await db.runAsync('UPDATE plan_days SET title=?,focus=? WHERE id=? AND date=? AND plan_id=? AND is_completed=0 AND is_rest_day=0',
+    [current.title.toUpperCase(),current.kind,day.id,day.date,day.plan_id]);
+  if (result.changes!==1) throw new Error('Stale day');
+  await db.runAsync('DELETE FROM plan_exercises WHERE plan_block_id IN (SELECT id FROM plan_blocks WHERE plan_day_id=?)',[day.id]);
+  await db.runAsync('DELETE FROM plan_blocks WHERE plan_day_id=?',[day.id]);
+  for (const [i,b] of current.blocks.entries()) {
+    const id=await savePlanBlock({planDayId:day.id,sortOrder:i,name:b.name,type:b.type,timeCap:b.minutes+' min',isAmrap:b.timed,hasGps:b.gps});
+    for (const [j,m] of b.moves.entries()) {
+      await savePlanExercise({planBlockId:id,exerciseId:m.id,sortOrder:j,sets:m.sets,reps:m.reps,weight:m.weight,rest:m.rest,notes:m.notes});
+    }
+  }
+  const check=await getWorkoutForDate(day.date,day.plan_id);
+  if (check.blocks.length!==current.blocks.length || check.blocks.some((b,i)=>{
+    const expected=current.blocks[i];
+    return b.name!==expected.name || b.type!==expected.type || b.time_cap!==expected.minutes+' min' ||
+      !!b.is_amrap!==!!expected.timed || !!b.has_gps!==!!expected.gps || b.exercises.length!==expected.moves.length ||
+      b.exercises.some((e,j)=>{
+        const m=expected.moves[j];
+        return e.exercise_id!==m.id || e.weight!==m.weight || e.reps!==m.reps || e.sets!==m.sets;
+      });
+  })) throw new Error('Saved session differs from preview');
+  return true;
+}
