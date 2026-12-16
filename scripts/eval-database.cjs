@@ -21,9 +21,22 @@ async function run() {
       insert into auth.users values ('${a}'),('${b}');
       alter default privileges in schema public grant all on tables to authenticated,anon;
       ${readFileSync('supabase/migrations/20260413_initial_schema.sql','utf8')}
-      ${readFileSync('supabase/migrations/20261216_release_access.sql','utf8')}
-      ${readFileSync('supabase/migrations/20261217_membership_analytics.sql','utf8')}
+      ${readFileSync('supabase/migrations/20261216000100_membership_analytics.sql','utf8')}
     `);
+    // Verify the reporting-only deployment before applying the separate release gates.
+    assert.equal(await value("select to_regprocedure('public.delete_gritos_account(uuid)') is null as v"),true);
+    assert.equal(await value("select to_regprocedure('public.reserve_ai_request(uuid,text,text)') is null as v"),true);
+    await db.exec('set role anon');
+    await denied('select public.membership_report()');
+    await denied("select public.record_membership_event('"+a+"','preview',null)");
+    await denied('select * from public.membership_billing');
+    await db.exec('set role service_role');
+    const baseline=await value('select public.membership_report() as v');
+    assert.equal(baseline.estimated_cash_balance_usd,0);
+    assert.equal(baseline.requests,0);
+    await db.exec('reset role');
+    console.log('PASS isolated reporting migration without account or coaching changes');
+    await db.exec(readFileSync('supabase/migrations/20261216000200_release_access.sql','utf8'));
     const tables=['user_profiles','coach_messages','injuries','user_equipment','user_working_weights'];
     for (const id of [a,b]) {
       await db.exec(`set role authenticated;

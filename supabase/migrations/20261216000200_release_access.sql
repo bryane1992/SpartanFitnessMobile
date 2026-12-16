@@ -11,21 +11,6 @@ grant insert (user_id,display_name,sex,height,weight_lbs,bmi,experience,body_com
   training_days_per_week,training_days,session_duration_minutes,workout_styles,additional_notes,updated_at)
   on public.user_profiles to authenticated;
 
-create table public.ai_usage (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  created_at timestamptz not null default now(),
-  tier text not null check (tier in ('pro','elite')),
-  task text not null check (task in ('coach','activity')),
-  tokens_in integer check (tokens_in >= 0),
-  tokens_out integer check (tokens_out >= 0)
-);
-create index ai_usage_recent on public.ai_usage(user_id,created_at desc);
-create index ai_usage_age on public.ai_usage(created_at);
-alter table public.ai_usage enable row level security;
-revoke all on public.ai_usage from public,anon,authenticated;
-grant select,update on public.ai_usage to service_role;
-
 -- Atomic reservation BEFORE sending to Claude. Failed provider calls consume
 -- a slot too. Counting both tiers prevents a fresh budget on each upgrade.
 create function public.reserve_ai_request(p_user uuid,p_tier text,p_task text)
