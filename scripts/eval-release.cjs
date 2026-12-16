@@ -441,20 +441,28 @@ async function billing() {
     type:'RENEWAL',is_trial_conversion:true,price:19.99,product_id:'gritos_pro_monthly',period_type:'NORMAL',
     event_timestamp_ms:Date.now(),expiration_at_ms:Date.now()+40000,subscriber_attributes:{notes:'SECRET'}};
   const writes=new Map();
+  let writeError;
   const db={from:table=>({upsert:async(row,options)=>{
     assert.equal(table,'membership_billing');
     assert.deepEqual(options,{onConflict:'event_id',ignoreDuplicates:true});
+    if (writeError) return {error:writeError};
     writes.set(row.event_id,row);
     return {};
   }})};
   const send=(body,auth=key)=>membershipWebhook(new Request('https://test.invalid',{method:'POST',
     headers:{authorization:'Bearer '+auth},body:JSON.stringify({event:body})}),db,env);
   assert.equal((await send(event,randomUUID())).status,401);
+  assert.equal((await send({type:'TEST'})).status,200);
   for(const bad of [{environment:'SANDBOX'},{app_id:'other'},{store:'OTHER'},{product_id:'unknown'}])
-    assert.equal((await send({...event,...bad})).status,204);
+    assert.equal((await send({...event,...bad})).status,200);
+  writeError={code:'23503'};
+  assert.equal((await send(event)).status,200);
+  writeError={code:'08006'};
+  assert.equal((await send(event)).status,503);
+  writeError=null;
   assert(!writes.size);
-  assert.equal((await send(event)).status,204);
-  assert.equal((await send(event)).status,204);
+  assert.equal((await send(event)).status,200);
+  assert.equal((await send(event)).status,200);
   assert.equal(writes.size,1);
   const row=writes.get(event.id);
   assert(!JSON.stringify(row).includes('SECRET'));

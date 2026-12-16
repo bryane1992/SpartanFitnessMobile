@@ -43,10 +43,11 @@ export async function membershipWebhook(req,db,env) {
     if (!event?.type) return reply(400);
     row=billingRow(event,app);
   } catch {return reply(400);}
-  if (!row) return reply(204);
+  // RevenueCat requires HTTP 200 to stop delivery retries, even for TEST.
+  if (!row) return reply(200);
   try {
     const {error}=await db.from('membership_billing').upsert(row,{onConflict:'event_id',ignoreDuplicates:true});
     // A user can have deleted their account before a delayed event arrives.
-    return reply(!error||error.code==='23503'?204:503);
+    return reply(!error||error.code==='23503'?200:503);
   } catch {return reply(503);}
 }
