@@ -6,6 +6,7 @@
     "eval:offline": "node scripts/eval-release.cjs && node scripts/eval-offline.cjs",
     "eval:database": "node scripts/eval-database.cjs",
     "membership:report": "node scripts/membership-report.cjs",
+    "membership:verify": "node scripts/verify-revenuecat.cjs",
     "pricing": "node scripts/pricing.cjs",
     "eval:coach:live": "node scripts/eval-coach-live.cjs",
     "start": "expo start",

@@ -33,14 +33,14 @@ export function yearlySavings(pkg,packages) {
   return Math.max(0,Math.round(100*(1-pkg.product.price/(12*monthly.price))));
 }
 
-export function customerPlan(info) {
+export function customerPlan(info,store='APP_STORE') {
   const active=info?.entitlements?.active;
   return plans.filter(p=>{
     const entry=active?.[p.tier];
-    return entry?.isActive && entry.productIdentifier===p.product && Date.parse(entry.expirationDate)>Date.now();
+    return entry?.isActive && entry.store===store && entry.productIdentifier===p.product && Date.parse(entry.expirationDate)>Date.now();
   }).sort((a,b)=>b.weekly-a.weekly)[0];
 }
 
-export function customerTier(info) {
-  return customerPlan(info)?.tier || 'free';
+export function customerTier(info,store) {
+  return customerPlan(info,store)?.tier || 'free';
 }

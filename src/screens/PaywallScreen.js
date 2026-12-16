@@ -6,6 +6,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Purchases from 'react-native-purchases';
 import { activeAccount } from '../data/accountStorage';
+import { billingPackages, billingUser, receiptStore, testStore } from '../data/billingStore';
 import { membershipEvent } from '../data/membershipEvents';
 import { planFor, offeredPlans, customerPlan, trialAvailable, yearlySavings } from '../core/subscriptions';
 import useSubscriptionStore from '../store/useSubscriptionStore';
@@ -34,7 +35,7 @@ export default function PaywallScreen({ navigation, route }) {
   const [loadError, setLoadError] = useState(null);
   const { isLoading,refresh,initialize,error,tier,customerInfo } = useSubscriptionStore();
   const [eligibility,setEligibility]=useState({});
-  const current=customerPlan(customerInfo);
+  const current=customerPlan(customerInfo,receiptStore);
   const selected=planFor(selectedPkg);
   const currentProduct=selected && current?.product===selected.product;
   const eligibleCode=Purchases.INTRO_ELIGIBILITY_STATUS?.INTRO_ELIGIBILITY_STATUS_ELIGIBLE;
@@ -42,7 +43,7 @@ export default function PaywallScreen({ navigation, route }) {
   const trial=hasTrial(selectedPkg,eligibility);
   const billing=selectedPkg?selectedPkg.product.priceString+'/'+selected.term:'';
   const getEligibility=async pkgs=>{
-    if (Platform.OS!=='ios' || tier!=='free' || !pkgs.some(pkg=>pkg.product.introPrice)) return {};
+    if (testStore || Platform.OS!=='ios' || tier!=='free' || !pkgs.some(pkg=>pkg.product.introPrice)) return {};
     try { return await Purchases.checkTrialOrIntroductoryPriceEligibility(pkgs.map(p=>p.product.identifier)) || {}; }
     catch { return {}; }
   };
@@ -55,7 +56,7 @@ export default function PaywallScreen({ navigation, route }) {
   }, [isLoading]);
 
   const checkIdentity=async()=>{
-    if (!await Purchases.isConfigured() || await Purchases.getAppUserID()!==activeAccount().id) throw Error('Sign in again to access subscriptions.');
+    if (!await Purchases.isConfigured() || await Purchases.getAppUserID()!==billingUser(activeAccount().id)) throw Error('Sign in again to access subscriptions.');
   };
 
   const loadPackages = async () => {
@@ -67,7 +68,7 @@ export default function PaywallScreen({ navigation, route }) {
       await checkIdentity();
       const offerings = await Purchases.getOfferings();
       const store=await Purchases.getStorefront?.().catch(()=>null);
-      const pkgs = offeredPlans(offerings.current?.availablePackages || [],store?.countryCode);
+      const pkgs = offeredPlans(billingPackages(offerings),store?.countryCode);
       const status=await getEligibility(pkgs);
       setEligibility(status);
       setPackages(pkgs);
@@ -83,7 +84,7 @@ export default function PaywallScreen({ navigation, route }) {
 
   const handlePurchase = async () => {
     if (!selectedPkg || purchasing || restoring) return;
-    if (currentProduct) return useSubscriptionStore.getState().presentCustomerCenter();
+    if (currentProduct) return testStore ? navigation?.goBack() : useSubscriptionStore.getState().presentCustomerCenter();
     setPurchasing(true);
     try {
       await checkIdentity();
@@ -96,10 +97,12 @@ export default function PaywallScreen({ navigation, route }) {
       membershipEvent('checkout',selected.product);
       const result=await Purchases.purchasePackage(selectedPkg);
       const confirmed=await refresh(result?.customerInfo);
-      const active=customerPlan(result?.customerInfo || useSubscriptionStore.getState?.().customerInfo);
+      const active=customerPlan(result?.customerInfo || useSubscriptionStore.getState?.().customerInfo,receiptStore);
       if (confirmed===selected.tier && active?.product===selected.product) {
         Alert.alert('Welcome!', 'Your subscription is now active.');
         navigation?.goBack();
+      } else if (testStore) {
+        Alert.alert('Simulation incomplete','The Test Store did not confirm the selected plan. No real charge was made.');
       } else Alert.alert('Check your subscription','This change may be pending or scheduled for your next renewal. Check Apple Subscriptions before trying again.');
     } catch (e) {
       membershipEvent(e.userCancelled?'cancelled':'failed',selected.product);
@@ -123,7 +126,7 @@ export default function PaywallScreen({ navigation, route }) {
       } else if (useSubscriptionStore.getState().error) {
         Alert.alert('Restore unconfirmed','Check your connection and try again.');
       } else {
-        Alert.alert('No Subscription Found', 'No active subscription found for this Apple ID.');
+        Alert.alert('No Subscription Found', testStore?'No active simulated subscription found.':'No active subscription found for this Apple ID.');
       }
     } catch (e) {
       Alert.alert('Restore Failed', e.message || 'Please try again.');
@@ -145,7 +148,7 @@ export default function PaywallScreen({ navigation, route }) {
 
         {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.badge}>GRITOS MEMBERSHIP</Text>
+          <Text style={styles.badge}>{testStore?'TEST STORE · NO REAL CHARGES':'GRITOS MEMBERSHIP'}</Text>
           <Text style={styles.headline}>Keep your training moving</Text>
           {featureName ? (
             <Text style={styles.subheadline}>{featureName} is included with Pro and Elite.</Text>
@@ -230,18 +233,18 @@ export default function PaywallScreen({ navigation, route }) {
             <ActivityIndicator color="#fff" />
           ) : (
             <Text style={styles.ctaText}>
-              {currentProduct?'Manage current subscription':trial?'Start 7-day free trial':selectedPkg
+              {currentProduct?(testStore?'Done':'Manage current subscription'):testStore?'Simulate purchase':trial?'Start 7-day free trial':selectedPkg
                 ? 'Subscribe · '+billing
                 : 'Subscribe'}
             </Text>
           )}
         </TouchableOpacity>
 
-        <Text style={styles.legal}>
+        {testStore ? <Text style={styles.legal}>Simulated purchases unlock local features only. Apple billing and cloud AI require a separate sandbox test.</Text> : <Text style={styles.legal}>
           {trial?'Free for 7 days, then '+billing+'. Cancel at least 24 hours before the trial ends to avoid being charged. ':
            selectedPkg && !currentProduct?'Regular price '+billing+'. Check billing terms at confirmation. ':''}
           Subscriptions renew automatically until cancelled. Manage or cancel in {Platform.OS==='ios'?'Apple Subscriptions':'Google Play'}.
-        </Text>
+        </Text>}
 
         {tier==='free' && <TouchableOpacity style={{padding:14,alignItems:'center'}} onPress={()=>navigation.goBack()} disabled={purchasing||restoring}>
           <Text style={{color:'#fff',fontSize:16,fontWeight:'600'}}>Continue with Free</Text>

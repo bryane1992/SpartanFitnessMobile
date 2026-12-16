@@ -247,12 +247,20 @@ async function preview() {
   console.log('PASS seven calendar days across year end, no reset on regeneration, paid unlock and partial history');
 }
 
-async function paywall(monthlyOnly=false) {
+function billingConfig(testStore=false) {
+  return load('src/data/billingStore',{
+    'react-native':{Platform:{OS:'ios'}},
+    'expo-constants':{expoConfig:{extra:{revenueCatApiKeyIos:testStore?'test_fixture':'appl_fixture'}}}
+  });
+}
+
+async function paywall(monthlyOnly=false,testStore=false) {
+  const billing=billingConfig(testStore);
   const {code}=babel.transformFileSync(path.join(__dirname,'../src/screens/PaywallScreen.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']});
   const state=[],alerts=[],bought=[],events=[];
   let eligible=2,skuOverride;
-  let i=0,init=true,back=0,id='a',cancel=true,tier='free',restore=0;
+  let i=0,init=true,back=0,id=billing.billingUser('a'),cancel=true,tier='free',restore=0;
   const react={
     useState:v=>{const k=i++;if(init)state[k]=v;return [state[k],x=>{state[k]=x;}];},
     useEffect:fn=>{if(init)queueMicrotask(fn);},createElement:(type,props,...children)=>({type,props,children})
@@ -263,14 +271,16 @@ async function paywall(monthlyOnly=false) {
   }})).reverse();
   const deps={react,'react-native':{Alert:{alert:title=>alerts.push(title)},StyleSheet:{create:x=>x},Platform:{OS:'ios'}},
     '../data/accountStorage':{activeAccount:()=>({id:'a'})},'../core/subscriptions':subscriptions,
+    '../data/billingStore':billing,
     '../data/membershipEvents':{membershipEvent:(...args)=>events.push(args)},
     '../store/useSubscriptionStore':()=>({isLoading:false,refresh:async()=>tier,tier:'free'}),
     'react-native-purchases':{isConfigured:async()=>true,getAppUserID:async()=>id,
       INTRO_ELIGIBILITY_STATUS:{INTRO_ELIGIBILITY_STATUS_ELIGIBLE:2},
       checkTrialOrIntroductoryPriceEligibility:async ids=>Object.fromEntries(ids.map(k=>[k,{status:eligible}])),
-      getOfferings:async()=>({current:{availablePackages:pkgs}}),
+      getOfferings:async()=>({current:{availablePackages:testStore?[]:pkgs},
+        all:{gritos_test_store:{availablePackages:testStore?pkgs:[]}}}),
       purchasePackage:async p=>{if(cancel)throw {userCancelled:true};bought.push(p.product.identifier);
-        return {customerInfo:{entitlements:{active:{[tier]:{isActive:true,expirationDate:new Date(Date.now()+86400000).toISOString(),
+        return {customerInfo:{entitlements:{active:{[tier]:{isActive:true,store:billing.receiptStore,expirationDate:new Date(Date.now()+86400000).toISOString(),
           productIdentifier:skuOverride||p.product.identifier}}}}};},
       restorePurchases:async()=>{restore++;}}};
   const mod={};
@@ -291,6 +301,18 @@ async function paywall(monthlyOnly=false) {
   }
   controls();await new Promise(resolve=>setImmediate(resolve));
   const menu=controls();
+  if (testStore) {
+    assert.equal(menu.plans.length,4);
+    assert.match(menu.rendered,/Simulate purchase/);
+    assert(!menu.rendered.includes('Start 7-day free trial'));
+    assert(!menu.rendered.includes('Apple Subscriptions'));
+    cancel=false;tier='elite';menu.plans[3].onPress();
+    await controls().buy();
+    assert.deepEqual(bought,['gritos_elite_annual']);
+    assert.equal(back,1);
+    console.log('PASS isolated Test Store offering, simulated annual checkout and no real billing prompt');
+    return;
+  }
   assert.match(menu.rendered,/Start 7-day free trial/);
   if (monthlyOnly) {
     assert.equal(menu.plans.length,2);
@@ -360,8 +382,27 @@ async function payments() {
   const pkg=p=>({identifier:p.tier==='elite'?'custom':'$rc_monthly',product:{identifier:p.product,priceString:'$9.99',price:9.99}});
   assert.deepEqual(subscriptions.offeredPlans([pkg(elite),{},pkg(pro),pkg(pro),pkg({product:'unknown'})]),[pkg(pro),pkg(elite)]);
   const future=new Date(Date.now()+3600000).toISOString();
-  const info={entitlements:{active:{elite:{isActive:true,productIdentifier:elite.product,expirationDate:future}}}};
+  const info={entitlements:{active:{elite:{isActive:true,store:'APP_STORE',productIdentifier:elite.product,expirationDate:future}}}};
   assert.equal(subscriptions.customerTier(info),'elite');
+  const apple=billingConfig(),test=billingConfig(true);
+  const simulated=structuredClone(info);
+  simulated.entitlements.active.elite.store='TEST_STORE';
+  assert.equal(subscriptions.customerTier(simulated,apple.receiptStore),'free');
+  assert.equal(subscriptions.customerTier(info,test.receiptStore),'free');
+  assert.equal(subscriptions.customerTier(simulated,test.receiptStore),'elite');
+  assert.equal(apple.billingUser('a'),'a');
+  assert.equal(test.billingUser('a'),'test_a');
+  assert.deepEqual(test.billingPackages({current:{availablePackages:usd}}),[]);
+  assert.deepEqual(apple.billingPackages({all:{gritos_test_store:{availablePackages:usd}}}),[]);
+  let signals=0;
+  for(const config of [test,apple]) {
+    const analytics=load('src/data/membershipEvents',{
+      './billingStore':config,'./accountStorage':{activeAccount:()=>({id:'a'})},
+      './supabase':{supabase:{rpc:async()=>{signals++;}}}
+    });
+    await analytics.membershipEvent('checkout',pro.product);
+    assert.equal(signals,config.testStore?0:1);
+  }
   const expired=structuredClone(info);
   expired.entitlements.active.elite.expirationDate='2020-01-01';
   assert.equal(subscriptions.customerTier(expired),'free');
@@ -372,7 +413,7 @@ async function payments() {
     removeCustomerInfoUpdateListener:l=>{assert.equal(listener,l);listener=null;}};
   const store=load('src/store/useSubscriptionStore',{
     'react-native-purchases':purchases,'react-native':{Platform:{OS:'ios'}},zustand:require('zustand'),
-    'expo-constants':{expoConfig:{extra:{revenueCatApiKeyIos:'public'}}},'../navigation/navigationRef':{},
+    '../data/billingStore':apple,'../navigation/navigationRef':{},
     '../data/accountStorage':{activeAccount:()=>({id:'a'})},'../core/subscriptions':subscriptions
   }).default;
   await store.getState().initialize('a');
@@ -460,7 +501,9 @@ async function proxy() {
     const customer={entitlements:{[plan.tier]:{product_identifier:plan.product,expires_date}},
       subscriptions:{[plan.product]:{store:'app_store',period_type:'trial',is_sandbox:false,expires_date}}};
     assert.equal(policy.verifiedPlan(customer),plan);
-    assert.equal(subscriptions.customerTier({entitlements:{active:{[plan.tier]:{isActive:true,productIdentifier:plan.product,expirationDate:expires_date}}}}),plan.tier);
+    assert.equal(subscriptions.customerTier({entitlements:{active:{[plan.tier]:{isActive:true,store:'APP_STORE',productIdentifier:plan.product,expirationDate:expires_date}}}}),plan.tier);
+    customer.subscriptions[plan.product].store='test_store';
+    assert.equal(policy.verifiedPlan(customer,true),undefined);
   }
   const record={store:'app_store',is_sandbox:false,expires_date};
   const subscriber={entitlements:{pro:{product_identifier:pro.product,expires_date}},subscriptions:{[pro.product]:record}};
@@ -506,4 +549,4 @@ async function proxy() {
   console.log('PASS server verification, denied free/sandbox/refunded access, forged limits, quota, provider failure and numeric logging');
 }
 
-(async()=>{await appBoot();await accounts();await isolatedDatabases();await payments();await preview();await paywall(true);await paywall();await billing();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{await appBoot();await accounts();await isolatedDatabases();await payments();await preview();await paywall(true);await paywall();await paywall(false,true);await billing();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});

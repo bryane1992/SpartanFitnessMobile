@@ -1,7 +1,7 @@
 import { create } from 'zustand';
-import { Platform, Linking } from 'react-native';
+import { Linking } from 'react-native';
 import Purchases, { LOG_LEVEL } from 'react-native-purchases';
-import Constants from 'expo-constants';
+import { billingUser, receiptStore, sdkKey, testStore } from '../data/billingStore';
 import { navigate } from '../navigation/navigationRef';
 import { activeAccount } from '../data/accountStorage';
 import { customerTier } from '../core/subscriptions';
@@ -51,16 +51,15 @@ const useSubscriptionStore=create((set,get)=>({
     listener=null;
     set({...free,isLoading:true});
     try {
-      const extra=Constants.expoConfig?.extra;
-      const apiKey=Platform.OS==='ios'?extra?.revenueCatApiKeyIos:extra?.revenueCatApiKeyAndroid;
-      if (!apiKey) throw Error('Purchases unavailable');
+      const appUserID=billingUser(id);
+      if (!sdkKey) throw Error('Purchases unavailable');
       if (__DEV__) Purchases.setLogLevel(LOG_LEVEL.DEBUG);
       if (await Purchases.isConfigured()) {
-        if (await Purchases.getAppUserID()!==id) await Purchases.logIn(id);
+        if (await Purchases.getAppUserID()!==appUserID) await Purchases.logIn(appUserID);
       } else {
-        Purchases.configure({apiKey,appUserID:id});
+        Purchases.configure({apiKey:sdkKey,appUserID});
       }
-      if (epoch!==generation || await Purchases.getAppUserID()!==id) throw Error('Account changed');
+      if (epoch!==generation || await Purchases.getAppUserID()!==appUserID) throw Error('Account changed');
       if (epoch!==generation) return;
       listener=info=>{if (epoch===generation) get().refresh(info);};
       Purchases.addCustomerInfoUpdateListener(listener);
@@ -76,9 +75,9 @@ const useSubscriptionStore=create((set,get)=>({
     const seq=++request;
     try {
       const info=update || await Purchases.getCustomerInfo();
-      if (epoch!==generation || (await Purchases.getAppUserID())!==activeAccount().id || epoch!==generation) return 'free';
+      if (epoch!==generation || (await Purchases.getAppUserID())!==billingUser(activeAccount().id) || epoch!==generation) return 'free';
       if (seq!==request) return get().tier;
-      const tier=customerTier(info);
+      const tier=customerTier(info,receiptStore);
       clearTimeout(expirationTimer);
       if (tier!=='free') {
         const remaining=Date.parse(info.entitlements.active[tier].expirationDate)-Date.now();
@@ -99,6 +98,7 @@ const useSubscriptionStore=create((set,get)=>({
   },
 
   presentCustomerCenter: () => {
+    if (testStore) return navigate('Paywall');
     Linking.openURL('https://apps.apple.com/account/subscriptions');
   },
 
