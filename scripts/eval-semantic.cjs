@@ -117,6 +117,12 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
   assert(clarified.options.some(o=>o.actions[0]?.candidateId==='restore-upper'));
   const guarded=await prepareChatTurn(ctx,'I can barely walk',[],async()=>({intent:'session',kind:'run'}));
   assert(!guarded.options.length && guarded.signal.type==='injury');
+  const misread=await prepareChatTurn(ctx,'I can barely walk after yesterday',[],async()=>lower);
+  assert(!misread.options.length && misread.signal.type==='injury');
+  const delegated=await prepareChatTurn(solo,'Whichever you reckon is smarter',[pending],
+    async()=>({intent:'followup',choice:'recommend'}));
+  assert(delegated.content.includes(pending.options.find(o=>o.recommended).label));
+  assert.deepEqual(delegated.options,pending.options);
   const noWorkout=await prepareChatTurn(ctx,'Can I get a day off?',[],async()=>({...lower,preference:'rest'}));
   assert.deepEqual(noWorkout.options.slice(0,-2).map(o=>o.actions[0].type),['restToday']);
   const noDay=await prepareChatTurn(ctx,'Could we trade?',[],async()=>({intent:'swap_days',source:today,target:'2040-01-01'}));
