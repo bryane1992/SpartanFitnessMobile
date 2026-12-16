@@ -1,3 +1,4 @@
+import {signOut,deleteAccount,DeleteContext} from '../data/accountLifecycle';
 import PlanStartPicker from '../components/PlanStartPicker';
 import {localDay, prettyDay} from '../core/planDates';
 import React, { useState, useEffect, useRef } from 'react';
@@ -14,7 +15,7 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 import { initDatabase, saveUserEquipment, getWorkoutForDate } from '../data/database';
 import useWorkoutStore from '../store/useWorkoutStore';
 
@@ -175,6 +176,18 @@ export default function Onboarding({ navigation }) {
   const [planSummary, setPlanSummary] = useState(null);
   const [adjustmentNotes, setAdjustmentNotes] = useState('');
 
+  const blockAccount=React.useContext(DeleteContext);
+  function accountMenu() {
+    Alert.alert('Account','You can sign out or delete this account before finishing setup.',[
+      {text:'Cancel',style:'cancel'},
+      {text:'Sign out',onPress:()=>signOut().catch(()=>Alert.alert('Could not sign out'))},
+      {text:'Delete account',style:'destructive',onPress:()=>Alert.alert('Permanently delete account?',
+        'This removes your GritOS account, reports and workouts on this device. Cancel any subscription separately in Apple Settings.',[
+          {text:'Cancel',style:'cancel'},
+          {text:'Delete permanently',style:'destructive',onPress:()=>deleteAccount(blockAccount).catch(()=>Alert.alert('Deletion incomplete','Reopen GritOS and retry.'))}
+        ])}
+    ]);
+  }
   const generateNewPlan = useWorkoutStore(s => s.generateNewPlan);
 
   const handleRegenWithAdjustments = async () => {
@@ -1268,7 +1281,10 @@ export default function Onboarding({ navigation }) {
         <View style={styles.progressBar}>
           <View style={[styles.progressFill, { width: `${(step / TOTAL_STEPS) * 100}%` }]} />
         </View>
-        <Text style={styles.stepIndicator}>Step {step} of {TOTAL_STEPS}</Text>
+        <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}>
+          <Text style={styles.stepIndicator}>Step {step} of {TOTAL_STEPS}</Text>
+          <TouchableOpacity accessibilityRole="button" hitSlop={10} onPress={accountMenu}><Text style={{color:'#ddd'}}>Account</Text></TouchableOpacity>
+        </View>
       </View>
 
       {step === 1 && renderStep1()}

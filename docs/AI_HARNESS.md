@@ -1,5 +1,21 @@
 # GritOS • How Charlie changes a workout
 
+On the [release branch](RELEASE_READINESS.md), free-form cloud requests use the following gates. Only the reduced chat context or the activity description reaches the provider. The app keeps profile details, injury records and workout history local unless the athlete includes details in a message or explicitly shares a report.
+
+~~~mermaid
+flowchart LR
+  A[Free-form input] --> B{Cloud permission}
+  B -->|Declined| C[Local rules]
+  B -->|Allowed| D[Check request and signed-in user]
+  D --> E{RevenueCat entitlement}
+  E -->|No| F[Decline cloud request]
+  E -->|Yes| G{Reserve weekly slot}
+  G -->|Full| F
+  G -->|Reserved| H[Haiku 4.5]
+  H --> I[Validate response locally]
+  H --> J[Record token counts]
+~~~
+
 The athlete chooses when to save a change. Charlie proposes actions using IDs that the phone supplies. The phone builds the buttons, checks the selected action again, and writes to local SQLite.
 
 ```mermaid

@@ -16,8 +16,7 @@ import {
   ActivityIndicator,
   Dimensions, Linking, Alert,
 } from 'react-native';
-import { getExerciseFullById, getDatabase } from '../data/database';
-import Constants from 'expo-constants';
+import { getExerciseFullById } from '../data/database';
 import * as FileSystem from 'expo-file-system/legacy';
 
 function AnimatedGuide({demo}) {
@@ -130,15 +129,6 @@ const SEED_TO_EXDB_ID = {
   shoulder_ext_rotation: '0863',
 };
 
-function getRapidApiKey() {
-  return Constants.expoConfig?.extra?.exerciseDbApiKey
-    || Constants.manifest?.extra?.exerciseDbApiKey
-    || null;
-}
-
-
-const SCREEN_WIDTH = Dimensions.get('window').width;
-
 export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
   const [exercise, setExercise] = useState(null);
   const [photoMode, setPhotoMode] = useState(false);
@@ -166,14 +156,12 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
     try {
       let ex = await getExerciseFullById(exerciseId);
       if (!ex) return;
+      // Older library rows can contain remote tracking URLs.
+      ex={...ex,gif_url:null};
       publish(ex);
       if (animatedGuides[ex.id] || offlineGuides[ex.id]) return;
 
       const exdbId = SEED_TO_EXDB_ID[ex.id] || ex.api_id || null;
-      const apiKey = getRapidApiKey();
-
-      console.log(`[GIF] exercise=${ex.id} exdbId=${exdbId} hasKey=${!!apiKey}`);
-
       // Check if GIF is already cached locally on device
       const localPath = exdbId ? `${GIF_CACHE_DIR}${exdbId}.gif` : null;
       let gifUri = null;
@@ -192,73 +180,10 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
         } catch {}
       }
 
-      // Not cached — download from RapidAPI and save to device
-      if (!gifUri && exdbId && apiKey) {
-        try {
-          await FileSystem.makeDirectoryAsync(GIF_CACHE_DIR, { intermediates: true });
-          const url = `https://exercisedb.p.rapidapi.com/image?exerciseId=${exdbId}&resolution=360`;
-          console.log(`[GIF] Downloading: ${url}`);
-          const dl = await FileSystem.downloadAsync(
-            url,
-            localPath,
-            { headers: { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': 'exercisedb.p.rapidapi.com' } }
-          );
-          console.log(`[GIF] Download result: status=${dl.status} mimeType=${dl.mimeType}`);
-          if (dl.status === 200 && /^image\//i.test(dl.mimeType || dl.headers?.['Content-Type'] || '')) {
-            // Verify we got actual image data, not a JSON error response
-            const info = await FileSystem.getInfoAsync(localPath);
-            if ((info.size || 0) > 2000) {
-              gifUri = localPath;
-              console.log(`[GIF] Saved: ${localPath} (${info.size} bytes)`);
-            } else {
-              await FileSystem.deleteAsync(localPath, { idempotent: true });
-              console.log(`[GIF] Response too small (${info.size} bytes) — likely an API error`);
-            }
-          } else {
-            console.log(`[GIF] Non-200 status: ${dl.status}`);
-          }
-        } catch (e) {
-          console.log('[GIF] Download failed:', e.message);
-        }
-      } else if (!apiKey) {
-        console.log('[GIF] No API key — skipping download');
-      } else if (!exdbId) {
-        console.log(`[GIF] No ExerciseDB ID for: ${ex.id}`);
-      }
-
       if (gifUri) ex = { ...ex, gif_url: gifUri };
 
-      // Enrich with instructions/muscles if missing (separate from GIF, non-blocking on failure)
-      const needsEnrichment = !ex.instructions || ex.instructions === '[]' || ex.instructions === 'null';
-      if (needsEnrichment && exdbId && apiKey) {
-        try {
-          const resp = await fetch(`https://exercisedb.p.rapidapi.com/exercises/exercise/${exdbId}`, {
-            headers: { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': 'exercisedb.p.rapidapi.com' }
-          });
-          if (resp.ok) {
-            const apiData = await resp.json();
-            if (apiData) {
-              ex = {
-                ...ex,
-                instructions: JSON.stringify(apiData.instructions || []),
-                target_muscles: JSON.stringify(apiData.target ? [apiData.target] : []),
-                secondary_muscles: JSON.stringify(apiData.secondaryMuscles || []),
-                description: apiData.description || null,
-              };
-              try {
-                const database = await getDatabase();
-                await database.runAsync(
-                  'UPDATE exercises SET instructions = ?, target_muscles = ?, description = ? WHERE id = ?',
-                  [ex.instructions, ex.target_muscles, ex.description, ex.id]
-                );
-              } catch {}
-            }
-          }
-        } catch {}
-      }
-
       publish(ex);
-      setGifLoading(true);
+      setGifLoading(!!gifUri);
     } catch (e) {
       console.error('Error loading exercise detail:', e);
     }

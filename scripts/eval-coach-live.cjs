@@ -15,8 +15,8 @@ function load(file,deps={}) {
   new Function('require','exports',code)(id=>deps[id] || {},mod);
   return mod;
 }
-const language=load('core/coachIntent.js');
-const {intentPayload}=load('data/coachApi.js',{'../core/coachIntent':language});
+const language={...load('core/coachIntent.js'),...load('../supabase/functions/_shared/aiPolicy.js')};
+const {intentPayload}=load('data/coachApi.js',{'../core/coachIntent':language,'../../supabase/functions/_shared/aiPolicy':language});
 const groups=Object.groupBy(cases,c=>c.category);
 const chosen=[];
 for (let i=0;chosen.length<limit;i++) for (const group of Object.values(groups)) {

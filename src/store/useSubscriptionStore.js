@@ -3,7 +3,8 @@ import { Platform, Linking } from 'react-native';
 import Purchases, { LOG_LEVEL } from 'react-native-purchases';
 import Constants from 'expo-constants';
 import { navigate } from '../navigation/navigationRef';
-import { supabase } from '../data/supabase';
+import { activeAccount } from '../data/accountStorage';
+import { customerTier } from '../core/subscriptions';
 
 export const ENTITLEMENT_PRO = 'pro';
 export const ENTITLEMENT_ELITE = 'elite';
@@ -19,101 +20,77 @@ export const TIER_FEATURES = {
   pro: {
     planGeneration: true,
     aiCoach: true,         // 20 msgs/week limit enforced by Supabase proxy
-    planReview: true,
+    planReview: false,
     wodLogging: true,
     advancedStats: true,
   },
   elite: {
     planGeneration: true,
-    aiCoach: true,         // unlimited
-    planReview: true,
+    aiCoach: true,         // bounded by the server
+    planReview: false,
     wodLogging: true,
     advancedStats: true,
   },
 };
 
-const TEST_ELITE_EMAILS = [
-  'bryane92@yahoo.com',
-];
+const free={tier:'free',isPro:false,isElite:false,customerInfo:null,isLoading:false,error:null};
+let generation=0;
+let listener;
+let expirationTimer;
+let request=0;
 
-function getTier(customerInfo, userEmail) {
-  if (userEmail && TEST_ELITE_EMAILS.includes(userEmail.toLowerCase())) return 'elite';
-  if (customerInfo?.entitlements?.active?.[ENTITLEMENT_ELITE]) return 'elite';
-  if (customerInfo?.entitlements?.active?.[ENTITLEMENT_PRO]) return 'pro';
-  return 'free';
-}
+const useSubscriptionStore=create((set,get)=>({
+  ...free,
+  canUse:feature=>TIER_FEATURES[get().tier]?.[feature] ?? false,
 
-async function syncTierToSupabase(tier) {
-  try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    await supabase
-      .from('user_profiles')
-      .update({ subscription_tier: tier })
-      .eq('user_id', user.id);
-  } catch (e) {
-    console.warn('[RevenueCat] Supabase tier sync failed:', e.message);
-  }
-}
-
-const useSubscriptionStore = create((set, get) => ({
-  tier: 'free',
-  isPro: false,
-  isElite: false,
-  isLoading: true,
-  customerInfo: null,
-  error: null,
-
-  canUse: (feature) => {
-    const { tier } = get();
-    return TIER_FEATURES[tier]?.[feature] ?? false;
-  },
-
-  initialize: async () => {
+  initialize:async id=>{
+    if (!id || activeAccount().id!==id) throw Error('Account changed');
+    const epoch=++generation;
+    clearTimeout(expirationTimer);
+    if (listener) Purchases.removeCustomerInfoUpdateListener(listener);
+    listener=null;
+    set({...free,isLoading:true});
     try {
-      const apiKey = Platform.OS === 'ios'
-        ? Constants.expoConfig?.extra?.revenueCatApiKeyIos
-        : Constants.expoConfig?.extra?.revenueCatApiKeyAndroid;
-
-      if (!apiKey) {
-        console.warn('[RevenueCat] No API key for platform — running in free mode');
-        set({ isLoading: false });
-        return;
-      }
-
+      const extra=Constants.expoConfig?.extra;
+      const apiKey=Platform.OS==='ios'?extra?.revenueCatApiKeyIos:extra?.revenueCatApiKeyAndroid;
+      if (!apiKey) throw Error('Purchases unavailable');
       if (__DEV__) Purchases.setLogLevel(LOG_LEVEL.DEBUG);
-      Purchases.configure({ apiKey });
-
-      const { data: { user } } = await supabase.auth.getUser();
-      const userEmail = user?.email;
-
-      const customerInfo = await Purchases.getCustomerInfo();
-      const tier = getTier(customerInfo, userEmail);
-      set({ tier, isPro: tier !== 'free', isElite: tier === 'elite', customerInfo, isLoading: false });
-      syncTierToSupabase(tier);
-
-      Purchases.addCustomerInfoUpdateListener(async (info) => {
-        const { data } = await supabase.auth.getSession();
-        if (!data.session) return;
-        const t = getTier(info, data.session.user.email);
-        set({ tier: t, isPro: t !== 'free', isElite: t === 'elite', customerInfo: info });
-        syncTierToSupabase(t);
-      });
-    } catch (e) {
-      console.error('[RevenueCat] Init error:', e.message);
-      set({ isLoading: false, error: e.message });
+      if (await Purchases.isConfigured()) {
+        if (await Purchases.getAppUserID()!==id) await Purchases.logIn(id);
+      } else {
+        Purchases.configure({apiKey,appUserID:id});
+      }
+      if (epoch!==generation || await Purchases.getAppUserID()!==id) throw Error('Account changed');
+      if (epoch!==generation) return;
+      listener=info=>{if (epoch===generation) get().refresh(info);};
+      Purchases.addCustomerInfoUpdateListener(listener);
+      await get().refresh();
+    } catch {
+      if (epoch===generation) set({...free,error:'Purchases unavailable'});
     }
   },
 
-  identifyUser: async (userId) => {
+  refresh:async(update)=>{
+    if (!listener) return 'free';
+    const epoch=generation;
+    const seq=++request;
     try {
-      const { customerInfo: loggedInCustomerInfo } = await Purchases.logIn(userId);
-      const { data: { user } } = await supabase.auth.getUser();
-      const tier = getTier(loggedInCustomerInfo, user?.email);
-      set({ tier, isPro: tier !== 'free', isElite: tier === 'elite', customerInfo: loggedInCustomerInfo });
-      syncTierToSupabase(tier);
-    } catch (e) {
-      console.error('[RevenueCat] identifyUser error:', e.message);
+      const info=update || await Purchases.getCustomerInfo();
+      if (epoch!==generation || (await Purchases.getAppUserID())!==activeAccount().id || epoch!==generation) return 'free';
+      if (seq!==request) return get().tier;
+      const tier=customerTier(info);
+      clearTimeout(expirationTimer);
+      if (tier!=='free') {
+        const remaining=Date.parse(info.entitlements.active[tier].expirationDate)-Date.now();
+        expirationTimer=setTimeout(()=>{
+          if (epoch===generation) get().refresh();
+        },Math.max(1000,Math.min(remaining,86400000)));
+      }
+      set({tier,isPro:tier!=='free',isElite:tier==='elite',customerInfo:info,isLoading:false,error:null});
+      return tier;
+    } catch {
+      if (epoch===generation && seq===request) set({...free,error:'Could not verify purchases'});
+      return 'free';
     }
   },
 
@@ -125,12 +102,13 @@ const useSubscriptionStore = create((set, get) => ({
     Linking.openURL('https://apps.apple.com/account/subscriptions');
   },
 
-  reset: async () => {
-    try {
-      await Purchases.logOut();
-      set({ tier: 'free', isPro: false, isElite: false, customerInfo: null });
-      syncTierToSupabase('free');
-    } catch {}
+  reset:async()=>{
+    generation++;
+    clearTimeout(expirationTimer);
+    set(free);
+    if (listener) Purchases.removeCustomerInfoUpdateListener(listener);
+    listener=null;
+    try {if (await Purchases.isConfigured()) await Purchases.logOut();} catch {}
   },
 }));
 

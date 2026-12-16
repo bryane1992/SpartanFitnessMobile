@@ -1,4 +1,6 @@
-# GritOS — Production Migration Status
+# GritOS migration history
+
+This is an earlier snapshot. Use the [release readiness runbook](RELEASE_READINESS.md) for SDK 58, auth, the new proxy, paid plans and release checks.
 
 ## Current Architecture
 

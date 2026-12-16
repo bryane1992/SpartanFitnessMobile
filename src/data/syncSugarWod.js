@@ -3,7 +3,7 @@
 // Run from Settings > Dev Tools or on app init
 
 import Constants from 'expo-constants';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from './accountStorage';
 import { getDatabase } from './database';
 
 const API_BASE = 'https://api.sugarwod.com/v2';

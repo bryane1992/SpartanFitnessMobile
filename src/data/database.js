@@ -3,17 +3,28 @@ import * as SQLite from 'expo-sqlite';
 import { seedExercises, seedAlternatives } from './exerciseSeed';
 import { getWods } from './wodSeed';
 import { getSugarWods } from './sugarWodData';
-import { fetchAllExercises, fetchPagedExercises } from './exerciseApi';
-import { mapExerciseDbToLocal } from './taxonomyMap';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from './accountStorage';
 
-let db = null;
+import {activeAccount} from './accountStorage';
 
+let connection;
 export async function getDatabase() {
-  if (db) return db;
-  db = await SQLite.openDatabaseAsync('spartan_fitness.db');
-  await db.execAsync('PRAGMA journal_mode = WAL;');
+  const account=activeAccount();
+  if (!connection) {
+    connection=SQLite.openDatabaseAsync(account.filename).then(async database=>{
+      await database.execAsync('PRAGMA journal_mode = WAL;');
+      return database;
+    }).catch(error=>{connection=null;throw error;});
+  }
+  const db=await connection;
+  if (account!==activeAccount()) throw Error('Account changed');
   return db;
+}
+
+export async function closeDatabase() {
+  const pending=connection;
+  connection=null;
+  if (pending) await (await pending).closeAsync();
 }
 
 export async function initDatabase() {
@@ -698,7 +709,7 @@ export async function exportPlanAsText(planId) {
 
   // Include onboarding profile for debugging
   try {
-    const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+    const AsyncStorage = require('./accountStorage').default;
     const profileStr = await AsyncStorage.getItem('userProfile');
     if (profileStr) {
       const p = JSON.parse(profileStr);
@@ -835,7 +846,7 @@ export async function adjustFutureWeights(exerciseId, ratio, currentDate, planId
   const today = currentDate || localDay();
 
   // Get equipment limits from user profile
-  const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+  const AsyncStorage = require('./accountStorage').default;
   let equipMax = null;
   try {
     const profileStr = await AsyncStorage.getItem('userProfile');
@@ -1661,159 +1672,6 @@ export async function getRunTypeForDate(date) {
 // ═══════════════════════════════════════════════════════════════
 // ExerciseDB Sync
 // ═══════════════════════════════════════════════════════════════
-
-export async function syncExerciseDb(onProgress) {
-  const database = await getDatabase();
-  let totalInserted = 0;
-
-  // Use RapidAPI (paid, HQ GIFs) as primary
-  const firstPage = await fetchPagedExercises(0);
-  const total = firstPage.total;
-
-  totalInserted += await insertExerciseBatch(database, firstPage.data);
-  if (onProgress) onProgress(totalInserted, total);
-
-  const totalPages = Math.ceil(total / 100);
-  for (let page = 1; page < totalPages; page++) {
-    try {
-      const pageData = await fetchPagedExercises(page);
-      totalInserted += await insertExerciseBatch(database, pageData.data);
-      if (onProgress) onProgress(totalInserted, total);
-    } catch (e) {
-      console.log(`[Sync] Paused at page ${page}: ${e.message}. Saved ${totalInserted} exercises.`);
-      break;
-    }
-  }
-
-  // After syncing ExerciseDB exercises, update seed exercises with matching GIFs
-  if (totalInserted > 0) {
-    await linkSeedExerciseGifs(database);
-    await AsyncStorage.setItem('lastExerciseSync', new Date().toISOString());
-  }
-  return totalInserted;
-}
-
-// After sync, find GIFs for seed exercises by matching names to synced ExerciseDB exercises
-async function linkSeedExerciseGifs(database) {
-  const SEED_TO_EXDB = {
-    bench_press: 'barbell bench press',
-    incline_bench: 'incline barbell bench press',
-    back_squat: 'barbell full squat',
-    front_squat: 'barbell front squat',
-    deadlift: 'barbell deadlift',
-    overhead_press: 'barbell standing military press',
-    barbell_row: 'barbell bent over row',
-    sumo_deadlift: 'barbell sumo deadlift',
-    romanian_deadlift: 'barbell romanian deadlift',
-    close_grip_bench: 'close grip barbell bench press',
-    push_press: 'barbell push press',
-    power_clean: 'barbell power clean',
-    barbell_curl: 'barbell curl',
-    barbell_hip_thrust: 'barbell hip thrust',
-    good_morning: 'barbell good morning',
-    barbell_lunge: 'barbell lunge',
-    db_bench_press: 'dumbbell bench press',
-    db_incline_press: 'dumbbell incline bench press',
-    db_shoulder_press: 'dumbbell shoulder press',
-    db_row: 'dumbbell bent over row',
-    bicep_curl: 'dumbbell bicep curl',
-    hammer_curl: 'dumbbell hammer curl',
-    db_chest_fly: 'dumbbell fly',
-    lateral_raise: 'dumbbell lateral raise',
-    db_lunge: 'dumbbell lunge',
-    goblet_squat: 'dumbbell goblet squat',
-    db_rdl: 'dumbbell romanian deadlift',
-    skull_crushers: 'dumbbell lying triceps extension',
-    overhead_tricep_ext: 'dumbbell overhead triceps extension',
-    tricep_kickback: 'dumbbell kickback',
-    concentration_curl: 'dumbbell concentration curl',
-    db_arnold_press: 'dumbbell arnold press',
-    db_reverse_fly: 'dumbbell reverse fly',
-    bulgarian_split_squat: 'dumbbell bulgarian split squat',
-    step_ups: 'dumbbell step-up',
-    db_walking_lunge: 'dumbbell walking lunge',
-    db_thrusters: 'dumbbell thruster',
-    push_ups: 'push-up',
-    pull_ups: 'pull-up',
-    chin_ups: 'chin-up',
-    dips: 'chest dip',
-    air_squats: 'bodyweight squat',
-    burpees: 'burpee',
-    mountain_climbers: 'mountain climber',
-    sit_ups: 'sit-up',
-    plank: 'front plank',
-    bird_dog: 'bird dog',
-    dead_bug: 'dead bug',
-    v_ups: 'v-up',
-    russian_twists: 'russian twist',
-    box_jumps: 'box jump',
-    glute_bridge: 'glute bridge march',
-    pike_push_ups: 'pike push-up',
-    inverted_row: 'inverted row',
-    bench_dips: 'bench dip',
-    lat_pulldown: 'cable wide-grip lat pulldown',
-    cable_row: 'cable seated row',
-    cable_fly: 'cable fly',
-    cable_tricep_pushdown: 'cable pushdown',
-    cable_bicep_curl: 'cable curl',
-    cable_face_pulls: 'cable face pull',
-    cable_lateral_raise: 'cable lateral raise',
-    leg_press: 'leg press',
-    leg_extension: 'leg extension',
-    leg_curl: 'leg curl',
-    machine_chest_press: 'machine chest press',
-    kb_swing: 'kettlebell swing',
-    kb_goblet_squat: 'kettlebell goblet squat',
-    farmer_walk: 'farmer walk',
-    barbell_thrusters: 'barbell thruster',
-  };
-
-  let linked = 0;
-  for (const [seedId, exdbName] of Object.entries(SEED_TO_EXDB)) {
-    try {
-      const match = await database.getFirstAsync(
-        "SELECT gif_url FROM exercises WHERE gif_url IS NOT NULL AND LOWER(name) = ? AND source = 'exercisedb' LIMIT 1",
-        [exdbName.toLowerCase()]
-      );
-      if (match?.gif_url) {
-        await database.runAsync('UPDATE exercises SET gif_url = ? WHERE id = ? AND (gif_url IS NULL OR gif_url = "")', [match.gif_url, seedId]);
-        linked++;
-      }
-    } catch { /* skip */ }
-  }
-  console.log(`[Sync] Linked ${linked} seed exercises to HQ GIFs`);
-}
-
-async function insertExerciseBatch(database, apiExercises) {
-  if (!apiExercises || apiExercises.length === 0) return 0;
-  let count = 0;
-  await database.execAsync('BEGIN TRANSACTION');
-  try {
-    for (const apiEx of apiExercises) {
-      const ex = mapExerciseDbToLocal(apiEx);
-      await database.runAsync(
-        `INSERT OR REPLACE INTO exercises
-         (id, name, emoji, muscle_group, secondary_muscles, category, style_tags,
-          exclusion_tags, equipment_required, default_sets, default_reps, default_weight,
-          is_compound, difficulty, source, gif_url, instructions, target_muscles, body_parts, api_id, description)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          ex.id, ex.name, ex.emoji, ex.muscle_group, ex.secondary_muscles,
-          ex.category, ex.style_tags, ex.exclusion_tags, ex.equipment_required,
-          ex.default_sets, ex.default_reps, ex.default_weight, ex.is_compound,
-          ex.difficulty, ex.source, ex.gif_url, ex.instructions,
-          ex.target_muscles, ex.body_parts, ex.api_id, ex.description || null,
-        ]
-      );
-      count++;
-    }
-    await database.execAsync('COMMIT');
-  } catch (e) {
-    await database.execAsync('ROLLBACK');
-    console.error('Error inserting batch:', e);
-  }
-  return count;
-}
 
 export async function getExerciseCount() {
   const database = await getDatabase();

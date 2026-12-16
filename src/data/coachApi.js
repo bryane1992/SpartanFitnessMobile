@@ -3,10 +3,12 @@
 
 import Constants from 'expo-constants';
 import { getAuthToken } from './supabase';
-import { COACH_MODEL, INTENT_PROMPT, parseIntent } from '../core/coachIntent';
+import { COACH_MODEL, INTENT_PROMPT, CONSENT_VERSION, byteLength, MAX_BYTES } from '../../supabase/functions/_shared/aiPolicy';
+import { requestAI } from './aiConsent';
+import { parseIntent } from '../core/coachIntent';
 
 const SUPABASE_URL = Constants.expoConfig?.extra?.supabaseUrl || 'https://nyvanilszqnjdwmxnybd.supabase.co';
-const PROXY_URL = `${SUPABASE_URL}/functions/v1/claude-proxy`;
+const PROXY_URL = `${SUPABASE_URL}/functions/v1/claude-proxy-v2`;
 const TIMEOUT = 15000;
 
 // Strip markdown + internal IDs from responses — chat UI renders plain text
@@ -43,20 +45,24 @@ function sanitizeInput(text, maxLen = 500) {
 // comes back in the same envelope. Never issue a second call for bad JSON.
 export function intentPayload(messages,context,tier='free') {
   const recent=messages.slice(-8).map(m=>({role:m.role,content:sanitizeInput(m.content,m.role==='user'?1500:1600)}));
-  const first=recent.find(m=>m.role==='user');
-  if (!first || messages.at(-1)?.content?.length>1500) return null;
-  first.content=buildContextInner(context)+'\n\nUser says: '+first.content;
-  return {
-    task:'coach',model:COACH_MODEL,max_tokens:450,
-    system:INTENT_PROMPT+(tier==='pro'?'\nKeep the answer message under 500 characters.':''),
-    messages:recent
-  };
+  if (recent.at(-1)?.role!=='user' || messages.at(-1)?.content?.length>1500) return null;
+  const header=buildContextInner(context);
+  while (recent.length) {
+    const first=recent.find(m=>m.role==='user');
+    if (!first) return null;
+    const body={task:'coach',model:COACH_MODEL,max_tokens:450,system:INTENT_PROMPT,
+      messages:recent.map(m=>m===first?{...m,content:header+'\n\nUser says: '+m.content}:m)};
+    if (byteLength(body)<=MAX_BYTES) return body;
+    recent.shift();
+  }
+  return null;
 }
 
 export async function requestCoachIntent(messages,context,tier='free',onFallback) {
   const fallback=code=>{onFallback?.(code);return null;};
   const body=intentPayload(messages,context,tier);
   if (!body) return fallback('invalid_request');
+  if (tier==='free' || !await requestAI()) return fallback('local_only');
   const token=await getAuthToken();
   if (!token) throw new Error('Not authenticated — please sign in');
   const controller=new AbortController();
@@ -65,13 +71,13 @@ export async function requestCoachIntent(messages,context,tier='free',onFallback
     const response=await fetch(PROXY_URL,{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
-      body:JSON.stringify(body),
+      body:JSON.stringify({task:body.task,messages:body.messages,consentVersion:CONSENT_VERSION}),
       signal:controller.signal
     });
     if (!response.ok) {
       // An upstream provider outage is distinct from an expired athlete session.
       const detail=await response.json().catch(()=>null);
-      if (/^Claude API error:/.test(detail?.error)) return fallback('provider');
+      if (response.status>=500 || /^Claude API error:/.test(detail?.error)) return fallback('provider');
       throw new Error('Coach API '+response.status);
     }
     const result=await response.json().catch(()=>null);
@@ -96,40 +102,8 @@ function buildContextInner(context) {
     parts.push(`UNITS: ${units === 'metric' ? 'metric (kg, km)' : 'imperial (lb, mi)'} — always respond using these units`);
   } catch {}
 
-  if (context.profile) {
-    const p = context.profile;
-    const goals = [].concat(p.goals || p.fitnessGoals || p.goal || []).join(', ');
-    let userLine = `USER: Goals:${goals}, Exp:${p.experience}, Style:${p.workoutStyles || p.workoutStyle || 'unspecified'}, Body:${p.bodyCompGoals || p.bodyCompGoal || 'unspecified'}`;
-    if (p.sex) userLine += `, Sex:${p.sex}`;
-    if (p.weight) userLine += `, ${p.weight}lb`;
-    if (p.height) userLine += `, ${p.height}`;
-    if (p.bmi) userLine += `, BMI:${p.bmi}`;
-    parts.push(userLine);
-    if (p.workingWeights && Object.keys(p.workingWeights).length > 0) {
-      const ww = Object.entries(p.workingWeights).map(([k, v]) => `${k}:${v}lb`).join(',');
-      parts.push(`Working maxes: ${ww}`);
-    }
-    if (p.additionalNotes) parts.push(`Notes: ${sanitizeInput(p.additionalNotes, 300)}`);
-    if (p.equipment?.length) {
-      parts.push(`EQUIPMENT AVAILABLE: ${p.equipment.join(', ')} — always check this before suggesting swaps, never ask the user what equipment they have`);
-    }
-    if (p.runningLevel) {
-      const runDesc = { none: 'non-runner (start very easy, short distances)', beginner: 'beginner runner (under 2 miles comfortable)', intermediate: 'intermediate runner (2-5 miles comfortable)', strong: 'strong runner (5+ miles, solid aerobic base)' }[p.runningLevel] || p.runningLevel;
-      parts.push(`Running fitness: ${runDesc}`);
-    }
-    if (p.hasRaceDate && p.eventDate) {
-      const today = context.today || new Date().toISOString().split('T')[0];
-      const weeksOut = Math.round((new Date(p.eventDate + 'T12:00:00') - new Date(today + 'T12:00:00')) / (7 * 24 * 3600 * 1000));
-      const raceLabel = p.raceType ? `${p.raceType} race` : 'race';
-      parts.push(`RACE: ${raceLabel} on ${p.eventDate} (${weeksOut > 0 ? `${weeksOut} weeks away` : 'race week'}). Never ask the athlete when their race is — you already know.`);
-    }
-    if (p.equipmentDetails) {
-      if (p.equipmentDetails.barbell?.maxWeight) parts.push(`Barbell max: ${p.equipmentDetails.barbell.maxWeight} lbs`);
-      if (p.equipmentDetails.kettlebell?.weights) parts.push(`Kettlebells: ${p.equipmentDetails.kettlebell.weights} lbs`);
-      if (p.equipmentDetails.dumbbells?.maxWeight) parts.push(`Dumbbells: up to ${p.equipmentDetails.dumbbells.maxWeight} lbs per hand`);
-      else if (p.equipmentDetails.dumbbells?.weights) parts.push(`Dumbbells: ${p.equipmentDetails.dumbbells.weights} lbs`);
-    }
-  }
+  const gear=context.profile?.equipment;
+  if (Array.isArray(gear)) parts.push('Equipment: '+gear.slice(0,30).join(', ').slice(0,350));
 
   if (context.today) {
     const d = new Date(context.today + 'T12:00:00');
@@ -164,10 +138,6 @@ function buildContextInner(context) {
           let line = isRunEx
             ? `  ${ex.name} ${ex.reps || ex.sets || ''} (id:${ex.id})`
             : `  ${ex.name} ${ex.sets} @ ${ex.weight || 'BW'} (id:${ex.id})`;
-          if (context.alternatives && context.alternatives[ex.id]) {
-            const altNames = context.alternatives[ex.id].map(a => `${a.name}(${a.id})`).join(',');
-            line += ` swaps:${altNames}`;
-          }
           parts.push(line);
         }
       }
@@ -184,88 +154,6 @@ function buildContextInner(context) {
     }
   }
 
-  if (context.tomorrow) {
-    const t = context.tomorrow;
-    let tomorrowLine = `TOMORROW DETAIL: "${t.title}"`;
-    if (t.date) tomorrowLine += ` (${t.date})`;
-    if (t.blocks) {
-      const exNames = t.blocks.flatMap(b => (b.exercises || []).map(e => e.name)).filter(Boolean);
-      if (exNames.length > 0) tomorrowLine += ` — ${exNames.slice(0, 8).join(', ')}`;
-    }
-    parts.push(tomorrowLine);
-  }
-
-  if (context.injuries && context.injuries.length > 0) {
-    parts.push(`\nACTIVE INJURIES: ${context.injuries.map(i => `${i.body_part} (${i.severity})`).join(', ')}`);
-  }
-
-  if (context.recentPrs && context.recentPrs.length > 0) {
-    parts.push(`\nRECENT PRs: ${context.recentPrs.slice(0, 5).map(pr => `${pr.exercise_name}: ${pr.best_weight} lb`).join(', ')}`);
-  }
-
-  if (context.recentActualWeights && context.recentActualWeights.length > 0) {
-    parts.push('\nRECENT LOGGED WEIGHTS (last 4 weeks — what athlete actually lifted):');
-    for (const r of context.recentActualWeights) {
-      const name = String(r.name || r.exercise_id).replace(/_/g, ' ');
-      const diff = parseFloat(r.actual_weight) - parseFloat(r.prescribed);
-      const note = !isNaN(diff) && Math.abs(diff) > 5 ? (diff > 0 ? ` [+${Math.round(diff)} over prescribed]` : ` [${Math.round(diff)} under prescribed]`) : '';
-      parts.push(`  ${name}: ${r.actual_weight} lb (${r.date})${note}`);
-    }
-  }
-
-  // Only send detailed summaries near the selected date.
-  if (context.fullPlanContext && context.fullPlanContext.length > 0) {
-    // Find which plan week today falls in
-    const today = context.today || new Date().toISOString().split('T')[0];
-    const todayEntry = context.fullPlanContext.find(d => d.date === today);
-    if (todayEntry) {
-      parts.push(`\nCURRENT PLAN POSITION: Week ${todayEntry.week_number} (${todayEntry.phase} phase). Use week_number from plan data — never calculate weeks from calendar dates.`);
-    }
-    parts.push('\nPLAN WINDOW:');
-    for (const d of context.fullPlanContext.filter(d=>Math.abs(Date.parse(d.date)-Date.parse(context.workout?.date || today)) <= 7*86400000)) {
-      const status = d.is_rest_day ? 'REST' : d.is_completed ? 'DONE' : d.date === today ? 'TODAY' : d.date < today ? 'PAST, INCOMPLETE' : 'UPCOMING';
-      const summary = d.summary ? ` — ${sanitizeInput(d.summary, 120)}` : '';
-      parts.push(`  W${d.week_number} ${d.date} [${status}] ${d.title || ''}${summary}`);
-    }
-  }
-
-  // WOD lookup — if athlete asked about a specific WOD
-  if (context.mentionedWod) {
-    const w = context.mentionedWod;
-    parts.push(`\nWOD LOOKUP: ${w.name}`);
-    if (w.description) parts.push(`  ${w.description}`);
-    if (w.movements) {
-      try {
-        const mvts = JSON.parse(w.movements);
-        parts.push(`  Movements: ${mvts.join(', ')}`);
-      } catch { parts.push(`  Movements: ${w.movements}`); }
-    }
-    if (w.scheme) parts.push(`  Scheme: ${w.scheme}`);
-    if (w.rx_weight) parts.push(`  RX Weight: ${w.rx_weight}`);
-    if (w.estimated_time) parts.push(`  Est. time: ${w.estimated_time}`);
-  }
-
-  // Available WODs for swapping
-  if (context.availableWods && context.availableWods.length > 0) {
-    parts.push(`\nAVAILABLE WODS (for WOD swaps):`);
-    for (const w of context.availableWods.slice(0, 10)) {
-      const mvmts = Array.isArray(w.movements) ? w.movements.join(', ') : (w.movements || '');
-      parts.push(`  ${w.id}: ${w.name} (${w.type}, ${mvmts})`);
-    }
-  }
-
-  // Plan rationales — why exercises were chosen
-  if (context.rationales) {
-    const r = context.rationales;
-    if (r.archetype) parts.push(`\nPLAN ARCHETYPE: ${r.archetype}`);
-    if (r.excluded_rationale) parts.push(`EXCLUDED: ${sanitizeInput(r.excluded_rationale, 200)}`);
-    try {
-      const dayRationales = JSON.parse(r.rationales || '[]');
-      if (dayRationales.length > 0) {
-        parts.push(`EXERCISE RATIONALES: ${dayRationales.filter(Boolean).slice(0, 3).join(' | ')}`);
-      }
-    } catch {}
-  }
-
-  return parts.join('\n');
+  for (const w of context.availableWods?.slice(0,10) || []) parts.push('WOD '+w.id+' '+w.name);
+  return parts.join('\n').slice(0,3600);
 }

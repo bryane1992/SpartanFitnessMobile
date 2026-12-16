@@ -561,22 +561,14 @@ function FreetextMode({ onSaved, navigation, recentSessions }) {
 // ═══════════════════════════════════════════════════════════════
 
 async function parseWithAI(text) {
-  // Get seed exercise names for matching
-  const { seedExercises } = require('../data/exerciseSeed');
-  const seedList = seedExercises().map(e => `${e.id}|${e.name}|${e.muscle_group}`).join('\n');
-
   try {
-    const {data:result,error} = await supabase.functions.invoke('claude-proxy', {
+    const {requestAI}=require('../data/aiConsent');
+    const {CONSENT_VERSION}=require('../../supabase/functions/_shared/aiPolicy');
+    if (text.length>1500 || !require('../store/useSubscriptionStore').default.getState().canUse('aiCoach') ||
+        !await requestAI()) return parseLocal(text);
+    const {data:result,error} = await supabase.functions.invoke('claude-proxy-v2', {
       body: {
-        task: 'activity',
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: 500,
-        system: `Parse activity into JSON array of entries. Return ONLY valid JSON: {"entries":[...]}.
-Each entry: {exercise_seed_id (from list below or null), exercise_name, muscle_group, category (strength|cardio|wod|sport|active_recovery), sets, reps, weight_lbs, duration_minutes, distance_miles, intensity (low|moderate|high)}.
-Match to seed exercises when possible. For unmatched (soccer, hiking): exercise_seed_id=null, appropriate category.
-
-SEED EXERCISES:
-${seedList.substring(0, 3000)}`,
+        task: 'activity', consentVersion:CONSENT_VERSION,
         messages: [{ role: 'user', content: text }],
       },
     });
@@ -585,11 +577,18 @@ ${seedList.substring(0, 3000)}`,
     const jsonMatch = content.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.entries || [parsed];
+      const entries=parsed.entries;
+      if (!Array.isArray(entries) || !entries.length || entries.length>12 ||
+          entries.some(x=>!x || typeof x.exercise_name!=='string' || x.exercise_name.length>120 ||
+            !['strength','cardio','wod','sport','active_recovery'].includes(x.category) ||
+            ['sets','reps','weight_lbs','duration_minutes','distance_miles'].some(k=>
+              x[k]!=null && (!Number.isFinite(x[k]) || x[k]<0 || x[k]>10000)))) return parseLocal(text);
+      const {seedExercises}=require('../data/exerciseSeed');
+      const seeds=seedExercises();
+      return entries.map(x=>({...x,exercise_seed_id:seeds.find(e=>e.name.toLowerCase()===x.exercise_name.toLowerCase())?.id || null}));
     }
     throw new Error('No JSON');
   } catch (e) {
-    console.log('[Freetext] AI failed:', e.message);
     return parseLocal(text);
   }
 }

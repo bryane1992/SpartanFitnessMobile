@@ -14,7 +14,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 import { requestCoachIntent } from '../data/coachApi';
 import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
 import { commitChoice, recoverReviewedFlag, undoChoice } from '../core/coachHarness';
@@ -282,7 +282,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         : msg.includes('403') || msg.includes('Pro subscription')
         ? 'AI Coach requires a Pro subscription. Upgrade in Settings to unlock.'
         : msg.includes('429') || msg.includes('limit')
-        ? 'Weekly message limit reached. Upgrade to Elite for unlimited access.'
+        ? 'AI allowance used for the last 7 days. Try again later as older requests roll off.'
         : 'Having trouble connecting. Try again in a moment.';
       const diagnostic=decisionRecord(shortcut?'shortcut':'request','failed',{reason:failureCode(e)});
       await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic}).catch(()=>{});

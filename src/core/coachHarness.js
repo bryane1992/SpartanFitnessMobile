@@ -254,7 +254,7 @@ export async function commitChoice(actions,ctx,sessionId) {
   await db.withTransactionAsync(async()=>{
     const fresh=await data.getWorkoutForDate(ctx.workout.date,ctx.workout.plan_id);
     if(!fresh || fresh.date < ctx.today || (fresh.is_completed && !actions.every(a=>['nextLoad','capLoads','swapDay'].includes(a.type))) || JSON.stringify(fresh)!==JSON.stringify(ctx.workout)) throw new Error('Stale workout');
-    const profile=JSON.parse(await require('@react-native-async-storage/async-storage').default.getItem('userProfile') || '{}');
+    const profile=JSON.parse(await require('../data/accountStorage').default.getItem('userProfile') || '{}');
     const { buildExerciseMenu }=require('./menuBuilder');
     const { detectArchetype,adjustArchetypeForEquipment }=require('./archetypes');
     const ids=new Set(buildExerciseMenu(profile,adjustArchetypeForEquipment(detectArchetype(profile),profile.equipment || [])).map(e=>e.id));

@@ -8,7 +8,7 @@ import {
   FlatList,
   ActivityIndicator,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 import { getAlternatives, getExerciseById } from '../data/database';
 import useWorkoutStore from '../store/useWorkoutStore';
 import ExerciseDetailModal from '../components/ExerciseDetailModal';

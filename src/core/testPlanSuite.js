@@ -10,7 +10,7 @@ import { TEST_PROFILES, getTestProfile } from './testProfiles';
 import { requestCoachIntent } from '../data/coachApi';
 import {prepareChatTurn} from './semanticCoach';
 import {historyText} from './coachFollowup';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 
 // 5 key profiles covering the main archetypes + short-plan regression
 const SUITE_PROFILES = [

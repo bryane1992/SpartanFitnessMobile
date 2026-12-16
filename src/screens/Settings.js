@@ -1,3 +1,5 @@
+import { signOut, deleteAccount, DeleteContext } from '../data/accountLifecycle';
+import { aiEnabled, requestAI, withdrawAI } from '../data/aiConsent';
 import PlanStartPicker from '../components/PlanStartPicker';
 import {localDay, prettyDay} from '../core/planDates';
 import React, { useState, useEffect } from 'react';
@@ -8,16 +10,17 @@ import {
   TouchableOpacity,
   ScrollView,
   Alert,
+  Linking,
   ActivityIndicator,
   Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import useWorkoutStore from '../store/useWorkoutStore';
 import useSubscriptionStore from '../store/useSubscriptionStore';
-import { initDatabase, deleteAllPlanData, syncExerciseDb, getExerciseCount, exportPlanAsText, upgradeExercisesForNewEquipment } from '../data/database';
+import { initDatabase, deleteAllPlanData, exportPlanAsText, upgradeExercisesForNewEquipment } from '../data/database';
 import { testArchetypes, TEST_PROFILES, getTestProfile } from '../core/testProfiles';
 
 const STYLE_LABELS = {
@@ -83,36 +86,21 @@ export default function Settings({ navigation }) {
   const [startChoice,setStartChoice] = useState(null);
   const [profile, setProfile] = useState(null);
   const [isRegenerating, setIsRegenerating] = useState(false);
-  const [exerciseCount, setExerciseCount] = useState(0);
-  const [lastSync, setLastSync] = useState(null);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncProgress, setSyncProgress] = useState('');
-  const [claudeKey, setClaudeKey] = useState('');
-  const [hasClaudeKey, setHasClaudeKey] = useState(false);
   const [showEquipModal, setShowEquipModal] = useState(false);
   const [editEquipment, setEditEquipment] = useState([]);
   const { generateNewPlan, totalWeeks, planPhases, currentPlanId, planStartDate } = useWorkoutStore();
+  const blockAccount=React.useContext(DeleteContext);
+  const [cloud,setCloud]=useState(false);
+  useEffect(()=>{
+    const update=()=>aiEnabled().then(setCloud).catch(()=>{});
+    update();
+    return navigation.addListener('focus',update);
+  },[navigation]);
   const { tier, isPro, isElite, presentPaywall, presentCustomerCenter } = useSubscriptionStore();
 
   useEffect(() => {
     loadProfile();
-    loadLibraryInfo();
-    loadClaudeKey();
   }, []);
-
-  const loadClaudeKey = async () => {
-    const key = await AsyncStorage.getItem('claudeApiKey');
-    setHasClaudeKey(!!key);
-  };
-
-  const saveClaudeKey = async () => {
-    if (claudeKey.trim()) {
-      await AsyncStorage.setItem('claudeApiKey', claudeKey.trim());
-      setHasClaudeKey(true);
-      setClaudeKey('');
-      Alert.alert('Saved', 'AI Coach is now enabled!');
-    }
-  };
 
   const loadProfile = async () => {
     try {
@@ -129,36 +117,6 @@ export default function Settings({ navigation }) {
       console.error('Error loading profile:', e);
       setProfile(null);
     }
-  };
-
-  const loadLibraryInfo = async () => {
-    try {
-      const count = await getExerciseCount();
-      setExerciseCount(count);
-      const syncDate = await AsyncStorage.getItem('lastExerciseSync');
-      setLastSync(syncDate);
-    } catch (e) {
-      console.error('Error loading library info:', e);
-    }
-  };
-
-  const handleSyncLibrary = async () => {
-    setIsSyncing(true);
-    setSyncProgress('Starting...');
-    try {
-      const count = await syncExerciseDb((fetched, total) => {
-        setSyncProgress(`${fetched}/${total} exercises`);
-      });
-      setSyncProgress(`Done! ${count} exercises synced`);
-      await loadLibraryInfo();
-    } catch (e) {
-      setSyncProgress('Sync failed — check connection');
-      console.error('Sync error:', e);
-    }
-    setTimeout(() => {
-      setIsSyncing(false);
-      setSyncProgress('');
-    }, 2000);
   };
 
   const handleUpdateEquipment = () => {
@@ -322,9 +280,10 @@ export default function Settings({ navigation }) {
         return;
       }
       const text = await exportPlanAsText(planId);
-      const fileUri = FileSystem.documentDirectory + 'workout-plan.txt';
+      const fileUri = FileSystem.cacheDirectory + 'workout-plan.txt';
       await FileSystem.writeAsStringAsync(fileUri, text);
-      await Sharing.shareAsync(fileUri, { mimeType: 'text/plain', dialogTitle: 'Share Workout Plan' });
+      try { await Sharing.shareAsync(fileUri, { mimeType: 'text/plain', dialogTitle: 'Share Workout Plan' }); }
+      finally { await FileSystem.deleteAsync(fileUri,{idempotent:true}); }
     } catch (e) {
       console.error('Export error:', e);
       Alert.alert('Export Failed', 'Could not export plan. Try again.');
@@ -378,7 +337,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={[styles.subBannerPro, styles.subBannerElite]} onPress={presentCustomerCenter} activeOpacity={0.8}>
             <View>
               <Text style={styles.subBannerTitle}>GRITOS ELITE</Text>
-              <Text style={styles.subBannerSub}>Unlimited AI Coach · Manage subscription</Text>
+              <Text style={styles.subBannerSub}>80 AI requests per 7 days · Manage subscription</Text>
             </View>
             <Text style={[styles.subBannerBadge, styles.subBannerBadgeElite]}>ELITE</Text>
           </TouchableOpacity>
@@ -386,7 +345,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={styles.subBannerPro} onPress={presentCustomerCenter} activeOpacity={0.8}>
             <View>
               <Text style={styles.subBannerTitle}>GRITOS PRO</Text>
-              <Text style={styles.subBannerSub}>20 msgs/week · Manage subscription</Text>
+              <Text style={styles.subBannerSub}>20 AI requests per 7 days · Manage subscription</Text>
             </View>
             <Text style={styles.subBannerBadge}>PRO</Text>
           </TouchableOpacity>
@@ -394,7 +353,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={styles.subBannerFree} onPress={() => presentPaywall()} activeOpacity={0.8}>
             <View>
               <Text style={styles.subBannerTitle}>UPGRADE TO PRO</Text>
-              <Text style={styles.subBannerSub}>Unlock AI Coach, plan reviews, and more</Text>
+              <Text style={styles.subBannerSub}>Unlock Coach Charlie, analytics and WOD library scores</Text>
             </View>
             <Text style={styles.subBannerCta}>UPGRADE</Text>
           </TouchableOpacity>
@@ -695,83 +654,6 @@ export default function Settings({ navigation }) {
 
           <TouchableOpacity style={styles.actionButton} onPress={async () => {
             try {
-              const { getDatabase: getDb } = require('../data/database');
-              const db = await getDb();
-              const profileStr = await AsyncStorage.getItem('userProfile');
-              if (!profileStr) { Alert.alert('No Profile', 'Complete onboarding first.'); return; }
-              let prof;
-              try { prof = JSON.parse(profileStr); } catch (pe) { Alert.alert('Profile Error', 'Profile data is corrupted.'); return; }
-              const planId = currentPlanId;
-              if (!planId) { Alert.alert('No Plan', 'Generate a plan first.'); return; }
-
-              Alert.alert('Reviewing...', 'AI fitness expert is analyzing your plan...');
-
-              // Load plan data
-              const days = await db.getAllAsync('SELECT * FROM plan_days WHERE plan_id = ? ORDER BY week_number, day_of_week', [planId]);
-              for (const day of days) {
-                day.blocks = await db.getAllAsync('SELECT * FROM plan_blocks WHERE plan_day_id = ? ORDER BY sort_order', [day.id]);
-                for (const block of day.blocks) {
-                  block.exercises = await db.getAllAsync(
-                    'SELECT pe.*, COALESCE(e.name, pe.exercise_id) as name FROM plan_exercises pe LEFT JOIN exercises e ON e.id = pe.exercise_id WHERE pe.plan_block_id = ? ORDER BY pe.sort_order',
-                    [block.id]
-                  );
-                }
-              }
-
-              const { reviewPlan } = require('../core/planReviewer');
-              const review = await reviewPlan(days, prof);
-              console.log('[Review]\n' + review);
-              Alert.alert('AI Review Complete', review.substring(0, 500) + (review.length > 500 ? '...\n\nFull review in console.' : ''));
-            } catch (e) {
-              console.error('Review error:', e);
-              Alert.alert('Error', e.message);
-            }
-          }}>
-            <View style={styles.actionContent}>
-              <Text style={styles.actionLabel}>AI Review Plan</Text>
-              <Text style={styles.actionDesc}>Have an AI fitness expert critique your current plan</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={[styles.actionButton, { borderColor: '#FF4136', borderWidth: 1 }]} onPress={async () => {
-            try {
-              Alert.alert('Full Suite', 'Generates 4 plans + AI reviews + 5 coach conversations.\nTakes ~5-8 min. Results saved to file.\n\nContinue?', [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Run', onPress: async () => {
-                  try {
-                    const { runPlanSuite } = require('../core/testPlanSuite');
-                    const result = await runPlanSuite(
-                      (msg) => console.log(msg),
-                      (status) => console.log(`[Suite] ${status}`)
-                    );
-                    const planSummary = result.scores.map(s =>
-                      `${s.label.substring(0, 30)}: ${s.score ? s.score + '/10' : 'ERR'}`
-                    ).join('\n');
-                    const coachSummary = (result.coachResults || []).map(r =>
-                      `${r.label}: ${r.error ? 'ERR' : r.failed === 0 ? 'PASS' : 'FAIL'}`
-                    ).join('\n');
-                    Alert.alert(
-                      `Suite Complete — Plans ${result.average}/10 | Coach ${result.coachPassed}/${result.coachTotal}`,
-                      `Plans:\n${planSummary}\n\nCoach:\n${coachSummary}\n\nFull results in console.`
-                    );
-                  } catch (e) {
-                    console.error('Suite error:', e);
-                    Alert.alert('Error', e.message);
-                  }
-                }},
-              ]);
-            } catch (e) {
-              Alert.alert('Error', e.message);
-            }
-          }}>
-            <View style={styles.actionContent}>
-              <Text style={[styles.actionLabel, { color: '#FF4136' }]}>Full Plan Suite</Text>
-              <Text style={styles.actionDesc}>4 plans + AI review + 5 coach conversations, save results to file</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionButton} onPress={async () => {
-            try {
               Alert.alert('Generating...', 'Building 4 short plans (4/5/6/8 weeks)...\nThis takes ~2 min.');
               const { testShortPlans } = require('../core/testShortPlans');
               const result = await testShortPlans(
@@ -854,6 +736,27 @@ export default function Settings({ navigation }) {
           </View>
         </View>
 
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>PRIVACY &amp; SUPPORT</Text>
+          <TouchableOpacity style={styles.actionButton} onPress={async()=>{
+            try {
+              if (await aiEnabled()) {await withdrawAI();setCloud(false);}
+              else setCloud(await requestAI(true));
+            } catch { Alert.alert('Could not update AI sharing'); }
+          }}>
+            <View style={styles.actionContent}>
+              <Text style={styles.actionLabel}>Cloud AI sharing · {cloud?'On':'Off'}</Text>
+              <Text style={styles.actionDesc}>{cloud?'Tap to stop sharing future requests with Anthropic':'Review what is shared and enable cloud AI'}</Text>
+            </View>
+          </TouchableOpacity>
+          {['privacy','support'].map(page=><TouchableOpacity key={page} style={styles.actionButton}
+            onPress={()=>Linking.openURL('https://bryane1992.github.io/SpartanFitnessMobile/'+page+'.html')}>
+            <Text style={styles.actionLabel}>{page==='privacy'?'Privacy policy':'Get support'}</Text>
+          </TouchableOpacity>)}
+          <TouchableOpacity style={styles.actionButton} onPress={()=>presentPaywall()}>
+            <Text style={styles.actionLabel}>Compare plans or restore purchases</Text>
+          </TouchableOpacity>
+        </View>
         {/* Account */}
         <View style={styles.section}>
           <TouchableOpacity style={[styles.actionButton, { borderColor: '#FF4136', borderWidth: 1 }]} onPress={() => {
@@ -861,11 +764,8 @@ export default function Settings({ navigation }) {
               { text: 'Cancel', style: 'cancel' },
               { text: 'Sign Out', style: 'destructive', onPress: async () => {
                 try {
-                  const { supabase } = require('../data/supabase');
-                  await supabase.auth.signOut();
-                } catch (e) {
-                  console.error('Sign out error:', e);
-                }
+                  await signOut();
+                } catch { Alert.alert('Sign out failed','Close GritOS and try again.'); }
               }},
             ]);
           }}>
@@ -878,28 +778,20 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={[styles.actionButton, { borderColor: '#8B0000', borderWidth: 1, marginTop: 8 }]} onPress={() => {
             Alert.alert(
               'Delete Account',
-              'This will permanently delete your account and all your data including your training plan, workout history, and performance records. This cannot be undone.',
+              'This will permanently delete your account and all your data including your training plan, workout history, and performance records. This cannot be undone. Deleting your account does not cancel an Apple subscription. Manage billing in Apple Settings.',
               [
                 { text: 'Cancel', style: 'cancel' },
                 { text: 'Delete My Account', style: 'destructive', onPress: () => {
                   Alert.alert(
                     'Are you absolutely sure?',
-                    'Your account and all data will be permanently deleted.',
+                    'Your GritOS account, reports and workouts on this phone will be permanently deleted. Your Apple subscription is managed separately.',
                     [
                       { text: 'Cancel', style: 'cancel' },
                       { text: 'Yes, Delete Everything', style: 'destructive', onPress: async () => {
                         try {
-                          const { supabase } = require('../data/supabase');
-                          const { deleteAllPlanData: wipeLocal } = require('../data/database');
-                          // Delete local data
-                          await wipeLocal();
-                          await AsyncStorage.multiRemove(['userProfile', 'onboardingComplete', 'planMeta', 'coachApiKey']);
-                          // Delete account server-side via RPC
-                          await supabase.rpc('delete_user');
-                          await supabase.auth.signOut();
-                        } catch (e) {
-                          console.error('Delete account error:', e);
-                          Alert.alert('Error', 'Could not delete account. Please try again or contact support@gritos.app');
+                          await deleteAccount(blockAccount);
+                        } catch {
+                          Alert.alert('Deletion incomplete','If your account is still open, your local workouts have been kept. Reopen GritOS and retry or contact support.');
                         }
                       }},
                     ]
@@ -910,7 +802,7 @@ export default function Settings({ navigation }) {
           }}>
             <View style={styles.actionContent}>
               <Text style={[styles.actionLabel, { color: '#8B0000' }]}>Delete Account</Text>
-              <Text style={styles.actionDesc}>Permanently delete your account and all data</Text>
+              <Text style={styles.actionDesc}>Remove your GritOS account and local workouts on this device</Text>
             </View>
           </TouchableOpacity>
         </View>

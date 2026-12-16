@@ -1,19 +1,43 @@
 import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ActivityIndicator, KeyboardAvoidingView, Platform, Alert,
+  ActivityIndicator, KeyboardAvoidingView, Platform, Alert, Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabase } from '../data/supabase';
 
-export default function Auth({ onAuth }) {
+import { signOut } from '../data/accountLifecycle';
+
+export default function Auth({ recovery=false }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isSignUp, setIsSignUp] = useState(false);
+  const [confirmation,setConfirmation]=useState(false);
   const [loading, setLoading] = useState(false);
 
+  const resend=async()=>{
+    setLoading(true);
+    try {
+      const {error}=await supabase.auth.resend({type:'signup',email:email.trim(),options:{emailRedirectTo:'gritos://auth/confirm'}});
+      if (error) throw error;
+      Alert.alert('Check your inbox','Open the latest link on this phone.');
+    } catch {Alert.alert('Please try again later');}
+    finally {setLoading(false);}
+  };
+
+  const requestReset=async()=>{
+    if (!email.trim()) return Alert.alert('Enter your email first');
+    setLoading(true);
+    try {
+      const {error}=await supabase.auth.resetPasswordForEmail(email.trim(),{redirectTo:'gritos://auth/reset'});
+      if (error) throw error;
+      Alert.alert('Check your inbox','If the address is registered, open the latest reset link on this phone.');
+    } catch { Alert.alert('Could not request a reset','Check your connection and try again later.'); }
+    finally {setLoading(false);}
+  };
+
   const handleAuth = async () => {
-    if (!email.trim() || !password.trim()) {
+    if ((!recovery && !email.trim()) || !password.trim()) {
       Alert.alert('Missing fields', 'Enter both email and password.');
       return;
     }
@@ -24,22 +48,27 @@ export default function Auth({ onAuth }) {
 
     setLoading(true);
     try {
-      if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
+      if (recovery) {
+        const {error}=await supabase.auth.updateUser({password});
+        if (error) throw error;
+        await signOut();
+      } else if (isSignUp) {
+        const { data, error } = await supabase.auth.signUp({email:email.trim(),password,options:{emailRedirectTo:'gritos://auth/confirm'}});
         if (error) throw error;
         if (data.user && !data.session) {
-          Alert.alert('Check your email', 'We sent a confirmation link. Tap it to activate your account.');
+          setConfirmation(true);
+          setIsSignUp(false);
+          Alert.alert('Check your email', 'Open the latest confirmation link on this phone, then sign in.');
         } else if (data.session) {
           if (!data?.session?.access_token) throw new Error("Sign-in service temporarily unavailable. Please try again.");
-          onAuth(data.session);
         }
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
         if (!data?.session?.access_token) throw new Error("Sign-in service temporarily unavailable. Please try again.");
-        onAuth(data.session);
       }
     } catch (e) {
+      if (e.code==='email_not_confirmed') setConfirmation(true);
       const offline = /json|network|unexpected|abort|fetch|timeout/i.test(e.message || '');
       Alert.alert('Authentication failed', offline
         ? 'Could not reach the sign-in service. Check your connection and try again.'
@@ -57,7 +86,7 @@ export default function Auth({ onAuth }) {
         </View>
 
         <View style={styles.form}>
-          <TextInput
+          {!recovery && <TextInput
             style={styles.input}
             placeholder="Email"
             placeholderTextColor="#666"
@@ -66,10 +95,10 @@ export default function Auth({ onAuth }) {
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
-          />
+          />}
           <TextInput
             style={styles.input}
-            placeholder="Password"
+            placeholder={recovery?'New password':'Password'}
             placeholderTextColor="#666"
             value={password}
             onChangeText={setPassword}
@@ -80,15 +109,24 @@ export default function Auth({ onAuth }) {
             {loading ? (
               <ActivityIndicator color="#0A0A0A" />
             ) : (
-              <Text style={styles.buttonText}>{isSignUp ? 'CREATE ACCOUNT' : 'SIGN IN'}</Text>
+              <Text style={styles.buttonText}>{recovery ? 'SAVE PASSWORD' : isSignUp ? 'CREATE ACCOUNT' : 'SIGN IN'}</Text>
             )}
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={styles.toggle}>
+          {confirmation && !recovery && <TouchableOpacity disabled={loading || !email.trim()} onPress={resend}>
+            <Text style={[styles.toggleText,{color:'#ddd',textAlign:'center'}]}>Resend confirmation</Text>
+          </TouchableOpacity>}
+          {isSignUp && <TouchableOpacity onPress={()=>Linking.openURL('https://bryane1992.github.io/SpartanFitnessMobile/privacy.html')}>
+            <Text style={[styles.toggleText,{color:'#ddd',textAlign:'center'}]}>Privacy policy</Text>
+          </TouchableOpacity>}
+          {!isSignUp && <TouchableOpacity disabled={loading} onPress={recovery?signOut:requestReset} style={styles.toggle}>
+            <Text style={[styles.toggleText,{color:'#ddd'}]}>{recovery?'Cancel and sign out':'Forgot password?'}</Text>
+          </TouchableOpacity>}
+          {!recovery && <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={styles.toggle}>
             <Text style={styles.toggleText}>
               {isSignUp ? 'Already have an account? Sign in' : "Don't have an account? Sign up"}
             </Text>
-          </TouchableOpacity>
+          </TouchableOpacity>}
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>

@@ -25,6 +25,7 @@ const mocks = {
   })},
   'expo-sqlite': {openDatabaseAsync: async () => db},
   'expo-constants': {},
+  'expo-secure-store': {},
   '@react-native-async-storage/async-storage': {
     getItem: async k => storage.get(k), setItem: async (k,v) => storage.set(k,v),
     multiSet: async pairs => pairs.forEach(([k,v])=>storage.set(k,v))
@@ -37,6 +38,13 @@ function load(file) {
   if (/\.(jpg|gif|mp4)$/.test(filename)) return filename;
   if (cache.has(filename)) return cache.get(filename);
 
+  if (filename.endsWith('accountStorage.js')) {
+    const account={id:'fixture',filename:'fixture.db'};
+    const prefs={__esModule:true,default:mocks['@react-native-async-storage/async-storage'],activeAccount:()=>account};
+    cache.set(filename,prefs);
+    return prefs;
+  }
+  if (filename.endsWith('aiConsent.js')) return {requestAI:async()=>true};
   if (filename.endsWith('exerciseApi.js')) return {};
   const mod = {};
   cache.set(filename,mod);
@@ -771,7 +779,7 @@ async function run() {
   const planFetch=global.fetch;
   let raw,body;
   global.fetch=async (url,opts)=>{
-    assert.match(url,/claude-proxy$/);
+    assert.match(url,/claude-proxy-v2$/);
     body=JSON.parse(opts.body);
     return {ok:true,json:async()=>({content:[{text:raw}]})};
   };
@@ -784,7 +792,8 @@ async function run() {
   assert(body.messages.some(m=>m.content.includes('SELECTED WORKOUT '+date)));
   assert.equal(body.messages.at(-1).content,'swap exercise 10');
   assert.deepEqual(answer,{intent:'exercise',row:row.id,change:'swap'});
-  assert.match(body.system,/fatigue/);
+  assert(!body.system && !body.model && !body.max_tokens);
+  assert.match(load('../supabase/functions/_shared/aiPolicy').providerRequest(body).system,/fatigue/);
   const {prepareChatTurn}=load('../src/core/semanticCoach');
   const preview=await prepareChatTurn({...ctx,profile},'could we sub that out?',[],ask);
   assert.equal(preview.options[0].actions[0].newExerciseId,'push_ups');

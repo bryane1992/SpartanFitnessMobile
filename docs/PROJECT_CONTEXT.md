@@ -4,6 +4,8 @@ description: Mobile fitness app — v3 strategy-driven plan gen, est1RM weights,
 type: project
 ---
 
+For the release branch, read [Account security, billing and release gates](RELEASE_READINESS.md) before deploying anything.
+
 For the current plan generator and coach workflow, read [Training engine and Coach Charlie](TRAINING_ENGINE.md). The earlier notes below describe previous versions.
 
 Spartan Fitness Mobile is a React Native app (Expo SDK 58, Expo Go compatible) for Spartan race and general fitness training.

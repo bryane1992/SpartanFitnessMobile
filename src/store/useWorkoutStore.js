@@ -1,7 +1,7 @@
 import {moveUnstartedPlan} from '../core/movePlan';
 import { localDay, addDays } from '../core/planDates';
 import { create } from 'zustand';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 import {
   getWorkoutForDate,
   getPlanOverview,

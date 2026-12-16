@@ -3,13 +3,14 @@
 // Convert at display time based on user preference.
 
 import { useState, useEffect } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../data/accountStorage';
 
 const UNITS_KEY = 'userUnits';
 let cachedUnits = 'imperial'; // in-memory cache for sync access
 
-// Load once at startup
-AsyncStorage.getItem(UNITS_KEY).then(v => { if (v) cachedUnits = v; });
+export async function loadUnits() {
+  cachedUnits = (await AsyncStorage.getItem(UNITS_KEY))==='metric' ? 'metric' : 'imperial';
+}
 
 // ═══════════════════════════════════════════════
 // Getters / Setters

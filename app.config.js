@@ -4,6 +4,7 @@ export default {
   expo: {
     name: 'GritOS',
     slug: 'spartan-fitness',
+    scheme: 'gritos',
     version: '1.0.0',
     orientation: 'portrait',
     icon: './assets/app-icon.png',
@@ -74,7 +75,6 @@ export default {
       eas: {
         projectId: 'a798bcee-131b-4777-bca1-b4be26db20ab',
       },
-      exerciseDbApiKey: process.env.Y,
       supabaseUrl: process.env.PROJECT_URL,
       supabaseAnonKey: process.env.ANON_KEY,
       revenueCatApiKeyIos: process.env.REVENUECAT_IOS_KEY,

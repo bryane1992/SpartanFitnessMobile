@@ -5,20 +5,21 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Purchases from 'react-native-purchases';
+import { activeAccount } from '../data/accountStorage';
+import { planFor, offeredPlans } from '../core/subscriptions';
 import useSubscriptionStore from '../store/useSubscriptionStore';
 
 const PRIVACY_URL = 'https://bryane1992.github.io/SpartanFitnessMobile/privacy.html';
 const TERMS_URL = 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/';
 
 const FEATURES = [
-  { label: 'AI-Generated Training Plan', free: true },
+  { label: 'Personalized training plan', free: true },
   { label: 'Exercise Library & GIF Demos', free: true },
   { label: 'GPS Run Tracker', free: true },
   { label: 'Coach Charlie', pro: true },
-  { label: 'Plan Quality Reviews', pro: true },
-  { label: 'WOD Score Logging', pro: true },
+  { label: 'WOD Library Score Logging', pro: true },
   { label: 'Full Performance Analytics', pro: true },
-  { label: 'Unlimited Messages + Extended Coaching', elite: true },
+  { label: 'Higher weekly AI allowance', elite: true },
 ];
 
 export default function PaywallScreen({ navigation, route }) {
@@ -29,42 +30,47 @@ export default function PaywallScreen({ navigation, route }) {
   const [purchasing, setPurchasing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [loadError, setLoadError] = useState(null);
-  const { tier } = useSubscriptionStore();
+  const { isLoading,refresh,initialize,error,tier } = useSubscriptionStore();
 
   useEffect(() => {
-    loadPackages();
-  }, []);
+    if (!isLoading) loadPackages();
+    else {setPackages([]);setSelectedPkg(null);setLoading(true);}
+  }, [isLoading]);
 
-  // Auto-close if user is already pro/elite
-  useEffect(() => {
-    if (tier !== 'free') navigation?.goBack();
-  }, [tier]);
+  const checkIdentity=async()=>{
+    if (!await Purchases.isConfigured() || await Purchases.getAppUserID()!==activeAccount().id) throw Error('Sign in again to access subscriptions.');
+  };
 
   const loadPackages = async () => {
+    setLoading(true);
+    setLoadError(null);
+    setSelectedPkg(null);
     try {
+      await checkIdentity();
       const offerings = await Purchases.getOfferings();
-      const pkgs = offerings.current?.availablePackages || [];
+      const pkgs = offeredPlans(offerings.current?.availablePackages || []);
       setPackages(pkgs);
       // Default to first package
-      if (pkgs.length > 0) setSelectedPkg(pkgs[0]);
+      if (pkgs.length > 0) setSelectedPkg(pkgs.find(p=>planFor(p).tier===tier) || pkgs[0]);
     } catch (e) {
-      console.error('[Paywall] Failed to load packages:', e.message);
-      setLoadError(e.message);
+      setPackages([]);
+      setLoadError('Check your connection and retry.');
     } finally {
       setLoading(false);
     }
   };
 
   const handlePurchase = async () => {
-    if (!selectedPkg) return;
+    if (!selectedPkg || purchasing || restoring) return;
+    if (tier===planFor(selectedPkg).tier) return useSubscriptionStore.getState().presentCustomerCenter();
     setPurchasing(true);
     try {
-      const { customerInfo } = await Purchases.purchasePackage(selectedPkg);
-      const active = customerInfo.entitlements.active;
-      if (active['elite'] || active['pro']) {
+      await checkIdentity();
+      await Purchases.purchasePackage(selectedPkg);
+      if (await refresh()===planFor(selectedPkg).tier) {
         Alert.alert('Welcome!', 'Your subscription is now active.');
         navigation?.goBack();
-      }
+      } else Alert.alert('Purchase pending','Access is not confirmed yet. Check your subscription before retrying.');
     } catch (e) {
       if (!e.userCancelled) {
         Alert.alert('Purchase Failed', e.message || 'Please try again.');
@@ -77,11 +83,13 @@ export default function PaywallScreen({ navigation, route }) {
   const handleRestore = async () => {
     setRestoring(true);
     try {
-      const customerInfo = await Purchases.restorePurchases();
-      const active = customerInfo.entitlements.active;
-      if (active['elite'] || active['pro']) {
+      await checkIdentity();
+      await Purchases.restorePurchases();
+      if (await refresh()!=='free') {
         Alert.alert('Restored!', 'Your subscription has been restored.');
         navigation?.goBack();
+      } else if (useSubscriptionStore.getState().error) {
+        Alert.alert('Restore unconfirmed','Check your connection and try again.');
       } else {
         Alert.alert('No Subscription Found', 'No active subscription found for this Apple ID.');
       }
@@ -92,26 +100,9 @@ export default function PaywallScreen({ navigation, route }) {
     }
   };
 
-  const getPackageLabel = (pkg) => {
-    const id = (pkg.packageType || pkg.identifier || '').toLowerCase();
-    if (id.includes('elite')) return 'Elite';
-    if (id.includes('pro')) return 'Pro';
-    if (id.includes('annual') || id === '$rc_annual') return 'Annual';
-    if (id.includes('monthly') || id === '$rc_monthly') return 'Monthly';
-    return pkg.product?.title || 'Subscription';
-  };
-
-  const getPackagePeriod = (pkg) => {
-    const id = (pkg.packageType || pkg.identifier || '').toLowerCase();
-    if (id.includes('annual') || id === '$rc_annual') return 'year';
-    return 'month';
-  };
-
-  const getPackageDescription = (pkg) => {
-    const label = getPackageLabel(pkg).toLowerCase();
-    if (label === 'elite') return 'Unlimited AI Coach messages';
-    return 'AI Coach · Plan reviews · Full stats';
-  };
+  const getPackageLabel=pkg=>planFor(pkg).label;
+  const getPackagePeriod=()=> 'month';
+  const getPackageDescription=pkg=>planFor(pkg).weekly+' AI requests per 7 days';
 
   return (
     <SafeAreaView style={styles.container}>
@@ -126,7 +117,7 @@ export default function PaywallScreen({ navigation, route }) {
 
         {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.badge}>GRITOS PRO</Text>
+          <Text style={styles.badge}>GRITOS MEMBERSHIP</Text>
           <Text style={styles.headline}>Unlock Your Full Potential</Text>
           {featureName ? (
             <Text style={styles.subheadline}>{featureName} requires a Pro subscription</Text>
@@ -158,6 +149,7 @@ export default function PaywallScreen({ navigation, route }) {
         ) : packages.length === 0 ? (
           <View style={styles.noPackages}>
             <Text style={styles.noPackagesText}>Subscriptions unavailable. Please try again later.</Text>
+            <TouchableOpacity onPress={()=>error?initialize(activeAccount().id):loadPackages()}><Text style={styles.legalLink}>Retry</Text></TouchableOpacity>
             {loadError ? <Text style={[styles.noPackagesText, { fontSize: 10, marginTop: 8, color: '#FF4136' }]}>{loadError}</Text> : null}
           </View>
         ) : (
@@ -170,14 +162,17 @@ export default function PaywallScreen({ navigation, route }) {
               const period = getPackagePeriod(pkg);
               return (
                 <TouchableOpacity
-                  key={i}
+                  accessibilityRole="radio"
+                  accessibilityState={{checked:isSelected,disabled:purchasing||restoring}}
+                  disabled={purchasing||restoring}
+                  key={pkg.product.identifier}
                   style={[styles.packageCard, isSelected && styles.packageCardSelected]}
                   onPress={() => setSelectedPkg(pkg)}
                   activeOpacity={0.8}
                 >
                   <View style={styles.packageLeft}>
                     <View style={[styles.radio, isSelected && styles.radioSelected]} />
-                    <View>
+                    <View style={{flex:1}}>
                       <Text style={styles.packageLabel}>{label}</Text>
                       <Text style={styles.packageDesc}>{desc}</Text>
                     </View>
@@ -191,18 +186,19 @@ export default function PaywallScreen({ navigation, route }) {
           </View>
         )}
 
+        <Text style={styles.legal}>Cloud AI requires permission to share requests with Anthropic. Coach and activity requests share one rolling allowance. Local actions do not use it.</Text>
         {/* CTA */}
         <TouchableOpacity
-          style={[styles.cta, (purchasing || !selectedPkg || packages.length === 0) && styles.ctaDisabled]}
+          style={[styles.cta, (purchasing || restoring || !selectedPkg || packages.length === 0) && styles.ctaDisabled]}
           onPress={handlePurchase}
-          disabled={purchasing || !selectedPkg || packages.length === 0}
+          disabled={purchasing || restoring || !selectedPkg || packages.length === 0}
           activeOpacity={0.85}
         >
           {purchasing ? (
             <ActivityIndicator color="#fff" />
           ) : (
             <Text style={styles.ctaText}>
-              {selectedPkg
+              {selectedPkg && planFor(selectedPkg).tier===tier?'Manage current subscription':selectedPkg
                 ? `Subscribe — ${selectedPkg.product?.priceString || ''}/${getPackagePeriod(selectedPkg)}`
                 : 'Subscribe'}
             </Text>
@@ -216,7 +212,7 @@ export default function PaywallScreen({ navigation, route }) {
         </Text>
 
         {/* Restore */}
-        <TouchableOpacity style={styles.restoreBtn} onPress={handleRestore} disabled={restoring}>
+        <TouchableOpacity style={styles.restoreBtn} onPress={handleRestore} disabled={restoring || purchasing || isLoading}>
           {restoring
             ? <ActivityIndicator color="#555" size="small" />
             : <Text style={styles.restoreText}>Restore Purchases</Text>}
@@ -242,36 +238,36 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0A0A0A' },
   scroll: { padding: 24, paddingBottom: 48 },
   closeBtn: { alignSelf: 'flex-end', padding: 8, marginBottom: 8 },
-  closeBtnText: { color: '#555', fontSize: 18, fontWeight: '700' },
+  closeBtnText: { color: '#aaa', fontSize: 18, fontWeight: '700' },
   header: { alignItems: 'center', marginBottom: 28 },
   badge: { color: '#FF4136', fontSize: 11, fontWeight: '800', letterSpacing: 3, marginBottom: 12 },
   headline: { color: '#fff', fontSize: 28, fontWeight: '900', textAlign: 'center', marginBottom: 8 },
-  subheadline: { color: '#666', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  subheadline: { color: '#aaa', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   featureList: { backgroundColor: '#111', borderRadius: 16, padding: 18, marginBottom: 24, gap: 13 },
   featureRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   dot: { width: 7, height: 7, borderRadius: 4, flexShrink: 0 },
   featureText: { flex: 1, color: '#fff', fontSize: 14, fontWeight: '500' },
-  featureTextFree: { color: '#555' },
+  featureTextFree: { color: '#aaa' },
   featureTag: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   packages: { gap: 12, marginBottom: 24 },
   noPackages: { padding: 24, alignItems: 'center' },
-  noPackagesText: { color: '#555', fontSize: 14, textAlign: 'center' },
+  noPackagesText: { color: '#aaa', fontSize: 14, textAlign: 'center' },
   packageCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#141414', borderRadius: 14, padding: 18, borderWidth: 1.5, borderColor: '#222' },
   packageCardSelected: { borderColor: '#FF4136', backgroundColor: 'rgba(255,65,54,0.05)' },
   packageLeft: { flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 },
   radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: '#333', flexShrink: 0 },
   radioSelected: { borderColor: '#FF4136', backgroundColor: '#FF4136' },
   packageLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  packageDesc: { color: '#555', fontSize: 12, marginTop: 2 },
+  packageDesc: { color: '#aaa', fontSize: 12, marginTop: 2 },
   packagePrice: { color: '#fff', fontSize: 18, fontWeight: '800' },
-  packagePer: { color: '#555', fontSize: 12, fontWeight: '500' },
+  packagePer: { color: '#aaa', fontSize: 12, fontWeight: '500' },
   cta: { backgroundColor: '#FF4136', borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginBottom: 12 },
   ctaDisabled: { opacity: 0.4 },
   ctaText: { color: '#fff', fontSize: 17, fontWeight: '800', letterSpacing: 0.5 },
-  legal: { color: '#444', fontSize: 12, textAlign: 'center', lineHeight: 18, marginBottom: 20 },
+  legal: { color: '#a8a8a8', fontSize: 12, textAlign: 'center', lineHeight: 18, marginBottom: 20 },
   restoreBtn: { alignItems: 'center', paddingVertical: 8 },
-  restoreText: { color: '#555', fontSize: 14 },
+  restoreText: { color: '#aaa', fontSize: 14 },
   legalLinks: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 16, gap: 8 },
-  legalLink: { color: '#555', fontSize: 13, textDecorationLine: 'underline' },
+  legalLink: { color: '#aaa', fontSize: 13, textDecorationLine: 'underline' },
   legalLinkSep: { color: '#333', fontSize: 13 },
 });
