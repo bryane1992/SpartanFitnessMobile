@@ -10,6 +10,7 @@ const profile=args.find(a=>a.startsWith('--profile='))?.slice(10);
 const project='projca670b1e';
 const apple='appc120db07b0';
 const test='app8380da3baa';
+const endpoint='https://nyvanilszqnjdwmxnybd.supabase.co/functions/v1/membership-webhook';
 
 function read(command,filter) {
   const local=existsSync(cli);
@@ -39,6 +40,20 @@ function checkOffering(app,expected,other,products) {
     'Unexpected '+expected+' products for '+app+' ('+actual.join(', ')+')');
 }
 
+function checkWebhook() {
+  const expected=['initial_purchase','renewal','cancellation','uncancellation','expiration','billing_issue','refund_reversed'];
+  // Filter inside the CLI so headers and other integration URLs never enter logs.
+  const matches=read('webhooks list',
+    '[.data.items[] | select(.url=="'+endpoint+'") | {app_id,environment,status,event_types}]');
+  check(matches.length===1,'Expected exactly one GritOS membership webhook at the production URL');
+  const [hook]=matches;
+  check(hook.app_id===apple && hook.environment==='production' && hook.status==='active',
+    'Check membership webhook status, Apple app and production filter');
+  check(hook.event_types?.length===expected.length && expected.every(kind=>hook.event_types.includes(kind)),
+    'Check membership webhook event filters');
+  console.log('PASS active production Apple webhook, destination and seven subscription event filters');
+}
+
 function verify() {
   const config=read('apps show '+apple,'.data.app_store | {bundle_id,subscription_key_configured,app_store_connect_api_key_configured}');
   check(config.bundle_id==='com.gritos.app' && config.subscription_key_configured && config.app_store_connect_api_key_configured,
@@ -66,6 +81,7 @@ function verify() {
       'Check Test Store duration or USD price for '+plan.product);
   }
   console.log('PASS Apple SDK preview ('+(annual?'monthly and annual':'monthly only')+'), isolated Test Store preview and four test prices');
+  checkWebhook();
   console.log('Apple billing, trial eligibility and restore still require a signed sandbox build.');
 }
 
