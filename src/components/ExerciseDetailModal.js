@@ -14,7 +14,7 @@ import {
   Image,
   AccessibilityInfo,
   ActivityIndicator,
-  Dimensions, Linking, Alert,
+  Linking, Alert,
 } from 'react-native';
 import { getExerciseFullById } from '../data/database';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -431,7 +431,7 @@ const styles = StyleSheet.create({
 
   // GIF
   gifContainer: {
-    width: SCREEN_WIDTH - 2,
+    width: '100%',
     height: 280,
     backgroundColor: '#111',
     alignItems: 'center',
