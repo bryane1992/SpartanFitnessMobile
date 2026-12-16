@@ -9,6 +9,8 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  Share,
+  Switch,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -19,6 +21,8 @@ import { commitChoice, recoverReviewedFlag, undoChoice } from '../core/coachHarn
 import { resolveChoice, historyText } from '../core/coachFollowup';
 import { clarifyChoice } from '../core/coachTurn';
 import { prepareChatTurn } from '../core/semanticCoach';
+import { coachReport, decisionRecord, failureCode } from '../core/coachDiagnostics';
+import { sendCoachReport } from '../data/coachReports';
 import { trainingCatalog } from '../core/trainingCatalog';
 import { catalogSlot } from '../core/benchmarkPlan';
 import { localDay } from '../core/planDates';
@@ -42,6 +46,8 @@ const QUICK_ACTIONS = [
 export default function CoachChat({ visible, onClose, workout, sessionId }) {
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
+  const [report,setReport]=useState(null);
+  const reporting=useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [undoStack, setUndoStack] = useState([]);
   const busy = useRef(false);
@@ -65,10 +71,10 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           try {
             const saved=JSON.parse(actions);
             if(saved.version===1 && (i!==rows.length-1 || !saved.options?.length))
-              return {role,content,options:saved.options,signal:saved.signal,fallback:saved.fallback};
+              return {role,content,options:saved.options,signal:saved.signal,fallback:saved.fallback,diagnostic:saved.diagnostic};
             if(saved.version===1 && saved.context?.workout?.id===workout?.id &&
                 JSON.stringify(saved.context.workout)===JSON.stringify(workout)) return {role,content,...saved};
-            if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.'};
+            if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.',diagnostic:saved.diagnostic};
           } catch {}
         }
         return {role,content};
@@ -112,8 +118,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
       if (clarification) {
         const content=clarification;
-        await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options,signal:pending.signal});
-        setMessages(prev=>[...prev,{...pending,content}]);
+        const diagnostic=decisionRecord('choice','clarify',{reply:pending});
+        await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options,signal:pending.signal,diagnostic});
+        setMessages(prev=>[...prev,{...pending,content,diagnostic}]);
         busy.current=false;
         setIsLoading(false);
         return;
@@ -260,15 +267,14 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       };
 
       const local=shortcut?.intent==='swap_days' ? {...shortcut,source:workout?.date} : shortcut;
-      const reply=await prepareChatTurn(context,text.trim(),messages,()=>requestCoachIntent(
-        newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})),context,tier
+      const reply=await prepareChatTurn(context,text.trim(),messages,onFallback=>requestCoachIntent(
+        newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})),context,tier,onFallback
       ),local);
       if (!mountedRef.current) return;
-      const {content,options,context:compact,signal,fallback}=reply;
-      await saveCoachMessage(sessionId,'assistant',content,{version:1,options,context:compact,signal,fallback});
-      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact,signal,fallback}]);
+      const {content,options,context:compact,signal,fallback,diagnostic}=reply;
+      await saveCoachMessage(sessionId,'assistant',content,{version:1,options,context:compact,signal,fallback,diagnostic});
+      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact,signal,fallback,diagnostic}]);
     } catch (e) {
-      console.error('Coach error:', e);
       if (!mountedRef.current) return;
       const msg = e.message || '';
       const content = msg.includes('401') || msg.includes('authenticated')
@@ -278,11 +284,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         : msg.includes('429') || msg.includes('limit')
         ? 'Weekly message limit reached. Upgrade to Elite for unlimited access.'
         : 'Having trouble connecting. Try again in a moment.';
-      setMessages(prev => [...prev, {
-        role: 'assistant',
-        content,
-        actions: [],
-      }]);
+      const diagnostic=decisionRecord(shortcut?'shortcut':'request','failed',{reason:failureCode(e)});
+      await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic}).catch(()=>{});
+      setMessages(prev=>[...prev,{role:'assistant',content,diagnostic}]);
     }
 
     busy.current=false;
@@ -295,38 +299,41 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     busy.current=true;
     setIsLoading(true);
     try {
-      let content;
+      let content,diagnostic;
       if (reply) {
         await saveCoachMessage(sessionId,'user',reply,null);
         setMessages(prev=>[...prev,{role:'user',content:reply}]);
       }
       if (!option) {
         const receipt=undoStack[undoStack.length-1];
-        await undoChoice(receipt,sessionId);
+        diagnostic=await undoChoice(receipt,sessionId);
         setUndoStack(prev=>prev.slice(0,-1));
         content=receipt.undoContent;
       } else if (!option.actions.length) {
         content=workout?.is_rest_day ? 'Kept your rest day. Nothing scheduled.' : 'Kept this workout unchanged.';
-        await saveCoachMessage(sessionId,'assistant',content,null);
+        diagnostic=decisionRecord('choice','kept');
+        await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic});
       } else {
         if (messages[index].context.today!==localDay() || workout.plan_id!==useWorkoutStore.getState().currentPlanId)
           throw new Error('Schedule changed');
         const receipt=await commitChoice(option.actions,messages[index].context,sessionId);
         setUndoStack(prev=>[...prev.slice(-4),receipt]);
         content=receipt.content;
+        diagnostic=receipt.diagnostic;
       }
-      setMessages(prev=>[...prev,{role:'assistant',content}]);
+      setMessages(prev=>[...prev,{role:'assistant',content,diagnostic}]);
       const store=useWorkoutStore.getState();
       await store.loadTodayWorkout();
       await store.loadPlanOverview();
-    } catch {
+    } catch (error) {
       const failedSession=option?.actions?.some(action=>action.type==='replaceSession');
       const failedSwap=option?.actions?.some(action=>['swapDay','moveAndRest','restToday'].includes(action.type));
       const content=failedSession ? 'I couldn’t confirm this session. Tap “New workout” for options based on your latest plan.' : failedSwap
         ? 'I couldn’t confirm this swap. A workout, its neighbors, or your logged sets may have changed. Tap “Swap days” to check again.'
         : 'I couldn’t confirm this change. Check the workout and ask for fresh options.';
-      await saveCoachMessage(sessionId,'assistant',content,null).catch(()=>{});
-      setMessages(prev=>[...prev,{role:'assistant',content}]);
+      const diagnostic=decisionRecord('choice',option?'save_failed':'undo_failed',{selected:option?.actions,reason:failureCode(error)});
+      await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic}).catch(()=>{});
+      setMessages(prev=>[...prev,{role:'assistant',content,diagnostic}]);
     } finally {
       busy.current=false;
       setIsLoading(false);
@@ -369,6 +376,31 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
   if (!visible) return null;
 
+  const preview=report && coachReport(messages,report.index,report.includeText,report.note);
+  const shareReport=async upload=>{
+    if (!report || reporting.current) return;
+    reporting.current=true;
+    setReport({...report,sending:true});
+    try {
+      if (upload) {
+        const reference=await sendCoachReport(preview,report.includeText);
+        setReport({...report,reference,sending:false});
+      } else {
+        await Share.share({message:preview});
+        setReport({...report,sending:false});
+      }
+    } catch {
+      setReport({...report,sending:false});
+      Alert.alert(upload?'Couldn’t confirm delivery':'Couldn’t share the report',
+        'Your workout is unchanged. You can copy the preview or try again later.');
+    } finally { reporting.current=false; }
+  };
+  const close=()=>{
+    if (reporting.current) return;
+    if (report) setReport(null);
+    else onClose();
+  };
+
   const latest=messages[messages.length-1];
   const firstAction=latest?.options?.[0]?.actions?.[0];
   const oneRestChoice=latest?.options?.length===3 && (firstAction?.type==='restToday' ||
@@ -376,7 +408,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
   const showFromStart=latest?.role==='assistant' && (latest.options?.length || latest.content.includes('\n\n'));
 
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -385,10 +417,10 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           {/* Header */}
           <View style={styles.header}>
             <View>
-              <Text style={styles.headerTitle}>COACH CHARLIE</Text>
-              <Text style={styles.headerSub}>Powered by Claude</Text>
+              <Text style={styles.headerTitle}>{report?'REPORT ISSUE':'COACH CHARLIE'}</Text>
+              <Text style={styles.headerSub}>{report?'Coach Charlie':'Powered by Claude'}</Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <TouchableOpacity onPress={close} accessibilityLabel={report?'Close report':'Close coach'} style={styles.closeBtn}>
               <Text style={styles.closeBtnText}>X</Text>
             </TouchableOpacity>
           </View>
@@ -411,7 +443,34 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
           ) : null}
 
           {/* Messages + Quick Actions + Input — Pro/Elite only */}
-          {canUseCoach ? (<><ScrollView
+          {canUseCoach && report ? (
+            <ScrollView style={styles.messageList} contentContainerStyle={{paddingVertical:16,gap:14}} keyboardShouldPersistTaps="handled">
+              {report.reference ? (<>
+                <Text style={styles.reportTitle}>Report received</Text>
+                <Text style={styles.reportHint}>Give this reference to GritOS support to find your report.</Text>
+                <Text selectable style={styles.reportPreview}>{report.reference}</Text>
+                <TouchableOpacity style={styles.reportSubmit} onPress={close}><Text style={styles.reportTitle}>Back to Charlie</Text></TouchableOpacity>
+              </>) : (<>
+                <Text style={styles.reportHint}>Review exactly what you’ll share. Sending to GritOS attaches this report to your account for support. It may include soreness or injury information.</Text>
+                <TextInput style={styles.reportNote} value={report.note} editable={!report.sending}
+                  placeholder="What did you expect? (optional)" placeholderTextColor="#ABABAB"
+                  multiline maxLength={500} onChangeText={note=>setReport({...report,note})}/>
+                <View style={styles.reportToggle}>
+                  <Text style={styles.reportTitle}>Include this chat exchange</Text>
+                  <Switch accessibilityLabel="Include this chat exchange" disabled={report.sending} value={report.includeText}
+                    onValueChange={includeText=>setReport({...report,includeText})} />
+                </View>
+                <Text style={styles.reportHint}>Preview</Text>
+                <Text selectable style={styles.reportPreview}>{preview}</Text>
+                <TouchableOpacity disabled={report.sending} style={styles.reportSubmit} onPress={()=>shareReport(true)}>
+                  {report.sending?<ActivityIndicator color="#FFF"/>:<Text style={styles.reportTitle}>Send to GritOS</Text>}
+                </TouchableOpacity>
+                <TouchableOpacity disabled={report.sending} style={styles.optionButton} onPress={()=>shareReport(false)}>
+                  <Text style={styles.reportTitle}>Copy or share…</Text>
+                </TouchableOpacity>
+              </>)}
+            </ScrollView>
+          ) : canUseCoach ? (<><ScrollView
             ref={scrollRef}
             style={styles.messageList}
             keyboardShouldPersistTaps="handled"
@@ -460,6 +519,12 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
                   <View style={styles.chosenTag}>
                     <Text style={styles.chosenTagText}>You chose: {msg.chosenOption}</Text>
                   </View>
+                ) : null}
+                {msg.role==='assistant' && !isLoading ? (
+                  <TouchableOpacity accessibilityRole="button" style={styles.reportLink}
+                    onPress={()=>setReport({index:i,includeText:false,note:''})}>
+                    <Text style={styles.reportLinkText}>Report issue</Text>
+                  </TouchableOpacity>
                 ) : null}
               </View>
             ))}
@@ -524,6 +589,14 @@ const styles = StyleSheet.create({
 
   // Messages
   messageList: { flex: 1, paddingHorizontal: 14 },
+  reportLink: {alignSelf:'flex-start',paddingHorizontal:10,paddingVertical:9},
+  reportLinkText: {color:'#ADADAD',fontSize:12},
+  reportTitle: {color:'#FFF',fontSize:15,fontWeight:'700',flexShrink:1},
+  reportHint: {color:'#CACACA',fontSize:14,lineHeight:20},
+  reportNote: {color:'#FFF',fontSize:15,minHeight:68,padding:12,backgroundColor:'#212121',borderRadius:10},
+  reportToggle: {flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
+  reportPreview: {color:'#E6E6E6',fontSize:14,lineHeight:21,backgroundColor:'#1B1B1B',padding:14,borderRadius:10},
+  reportSubmit: {alignItems:'center',backgroundColor:'#BE291F',borderRadius:10,padding:15},
   emptyState: { padding: 20, alignItems: 'center', marginTop: 20 },
   emptyTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginBottom: 8 },
   emptyText: { color: 'rgba(255,255,255,0.4)', fontSize: 13, textAlign: 'center', lineHeight: 20 },

@@ -35,7 +35,25 @@ module.exports=async ({load,sql,profile,data,log,storage,render})=>{
   assert.deepEqual(ids(moderate),['restore-upper','restore-lower']);
   assert.deepEqual(ids(await ask({...tired,severity:'high'})),['restore-upper']);
   assert.deepEqual(ids(await ask({...tired,noLegs:true})),['restore-upper']);
-  assert.deepEqual(ids(await ask({...tired,region:'both'})),[]);
+  const both={...tired,region:'both'};
+  const whole=await ask(both);
+  assert.deepEqual(ids(whole),['restore-full']);
+  assert(!whole.content.includes('upper body so your legs can rest'));
+  for (const [restriction,reason] of [[{severity:'high'},'high_fatigue'],[{noLegs:true},'area_excluded'],
+      [{noUpper:true},'area_excluded'],[{minutes:9},'time']]) {
+    const blocked=await ask({...both,...restriction});
+    assert.deepEqual(ids(blocked),[]);
+    assert.equal(blocked.diagnostic.block,reason);
+  }
+  assert.deepEqual(ids(await ask(null,'Can we stretch? I’m sore all over.')),['restore-full']);
+  assert.deepEqual(ids(await ask(null,'Could we do a full-body stretch?')),['restore-full']);
+  const altered=persist(whole);
+  altered.context.program.candidates[0].blocks[0].moves[0].id='deadlift';
+  await assert.rejects(commit(altered),/Stale/);
+  const wholeReceipt=await commit(whole);
+  render(await read());
+  await undoChoice(wholeReceipt,session);
+  assert.deepEqual(await read(),original);
   assert.deepEqual(ids(await ask(null,'My legs are extremely sore, can I do active recovery?')),['restore-upper']);
   assert.deepEqual(ids(await ask(null,'My legs are a little sore, can I do active recovery?')),['restore-lower','restore-upper']);
   for (const limit of ["don't use my legs",'no leg exercises','give my legs a break','no lower body']) {

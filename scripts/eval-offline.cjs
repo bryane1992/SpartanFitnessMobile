@@ -174,8 +174,10 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/components/CoachChat.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
   });
-  let dialog;
+  let dialog,shared;
+  const reports=[];
   const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'},
+    Switch:'switch',Share:{share:async({message})=>{shared=message;}},
     Alert:{alert:(title,body,buttons)=>{dialog={title,body,buttons};}}};
   let index=0,slots=[],workout=original,refresh=0,calls=0;
   const effects=[];
@@ -196,6 +198,11 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     'react':react,'react-native':native,
     '../store/useSubscriptionStore':{default:selector=>selector({tier:'pro'})},
     '../store/useWorkoutStore':{__esModule:true,default:{getState:()=>state}},
+    '../data/coachReports':{sendCoachReport:async(preview,includeText)=>{
+      reports.push({preview,includeText});
+      if (reports.length===1) throw Error('offline');
+      return 'fixture-reference';
+    }},
     '../data/coachApi':{requestCoachIntent(history){
       calls++;
       if (history.at(-1).content==='Those stairs won this round.')
@@ -236,6 +243,32 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     assert(!screen().split('Those stairs won this round.').at(-1).includes('Using local rules'));
     assert.match(screen(),/Upper-body mobility instead of QUAD DESTROYER/);
     await remount();
+    const reportLast=()=>render().filter(n=>n.type==='button' && JSON.stringify(n.children).includes('Report issue')).at(-1).props.onPress();
+    const toggleReport=value=>render().find(n=>n.type==='switch').props.onValueChange(value);
+    reportLast();
+    assert.match(screen(),/model → fatigue → lower → moderate → preview/);
+    assert.doesNotMatch(screen(),/Those stairs|QUAD DESTROYER|bench_press|weightCaps|profile/);
+    toggleReport(true);
+    assert.match(screen(),/Those stairs won this round/);
+    assert(!screen().includes(message));
+    await press('X');
+    assert(!shared && !reports.length);
+    reportLast();
+    assert(!render().find(n=>n.type==='switch').props.value);
+    render().find(n=>n.type==='input').props.onChangeText('Expected a stretch');
+    await press('Copy or share');
+    assert.match(shared,/Expected a stretch/);
+    assert(!shared.includes('Those stairs') && !reports.length);
+    await press('Send to GritOS');
+    assert.match(dialog.title,/confirm delivery/);
+    assert.deepEqual(reports,[{preview:shared,includeText:false}]);
+    toggleReport(true);
+    await press('Send to GritOS');
+    assert(reports[1].includeText && reports[1].preview.includes('Those stairs'));
+    assert.match(screen(),/fixture-reference/);
+    await press('Back to Charlie');
+    assert.deepEqual(await day(tuesday),original);
+    log('PASS on-device decision record, preview, optional selected exchange, cancel, offline copy, simulated send and retry');
     await press('Recovery workout');
     assert.equal(calls,initialCalls+1);
     const last=screen().split('Build a recovery workout for today').at(-1);
@@ -284,6 +317,14 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     assert.deepEqual(workout.blocks.map(b=>b.name),['WARM-UP','MOBILITY','COOLDOWN']);
     assert.deepEqual(await day(tuesday),workout);
     assert.deepEqual(await day(wednesday),tomorrow);
+    reportLast();
+    assert.match(screen(),/Selected · restore-lower/);
+    assert.match(screen(),/choice → saved/);
+    assert.doesNotMatch(screen(),/Show recovery workouts for this rest day/);
+    toggleReport(true);
+    assert.match(screen(),/Show recovery workouts for this rest day/);
+    assert.doesNotMatch(screen(),/Those stairs/);
+    await press('X');
     await press('UNDO');
     assert(workout.is_rest_day && !workout.blocks.length);
     await press('UNDO');
@@ -302,6 +343,10 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     await send('My legs are toasted today. Should I be doing a leg workout?');
     await send('My legs are tired');
     assert.match(screen(),/Active recovery unavailable\nAn active injury flag \(shin\)/);
+    reportLast();
+    assert.match(screen(),/Blocked by active_injury/);
+    assert(!screen().includes('shin'));
+    await press('X');
     const choices=()=>render().filter(n=>n.type==='button').map(n=>JSON.stringify(n.children)).join(' ');
     assert.doesNotMatch(choices(),/Let Charlie decide|Active recovery ·/);
     assert.match(choices(),/Full rest · No exercises/);
@@ -371,6 +416,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
 async function run() {
   testTimer();
   const {supabase}=load('../src/data/supabase');
+  await require('./eval-coach-reports.cjs')({load,log});
   const endpoint='https://fixture.invalid/auth/v1/token';
   const normalFetch=global.fetch;
   for (const bad of ['', '<!DOCTYPE html>', '{', 'null']) {

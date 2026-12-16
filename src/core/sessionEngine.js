@@ -27,6 +27,10 @@ const squatSlot=slot('squat',squat),hingeSlot=slot('hinge',hinge),coreSlot=slot(
 
 // Explicit ordered slots keep even an unusual catalog row out of unrelated sessions.
 const templates=[
+  {id:'restore-full',title:'Gentle full-body stretch',kind:'mobility',area:'full',
+    warm:'arm_circles',cool:'hamstring_stretch',slots:[
+      slot('upperMobility',['thoracic_rotation']),slot('upperMobility',['shoulder_stretch']),
+      slot('lowerMobility',['glute_stretch_seated'])]},
   {id:'restore-upper',title:'Upper-body mobility',kind:'mobility',area:'upper',slots:[
     slot('upperMobility',['wall_angels']),slot('upperMobility',['thoracic_rotation']),slot('upperMobility',['cat_cow'])]},
   {id:'restore-lower',title:'Gentle leg mobility',kind:'mobility',area:'lower',slots:[
@@ -42,24 +46,35 @@ const templates=[
 ];
 
 export const avoidLegWork=text=>/\b(?:(?:no|avoid|skip|rest|spare|(?:don['’]?t|do not) (?:use|train|work|stretch)) (?:any |my |the )?(?:legs?|lower[ -]body)|leave my legs alone|give my legs a break)\b/i.test(text);
+export const avoidUpperWork=text=>/\b(?:(?:no|avoid|skip|rest|spare|(?:don['’]?t|do not) (?:use|train|work|stretch)) (?:any |my |the )?(?:upper[ -]body|arms?|shoulders?)|leave my upper body alone)\b/i.test(text);
+
+export function offlineSeverity(text) {
+  if (/\b(?:(?:extremely|very|incredibly) (?:sore|tired)|exhausted|utterly spent)\b/i.test(text)) return 'high';
+  return /\b(?:mild(?:ly)?|slight(?:ly)?|a (?:little|bit)) (?:sore(?:ness)?|tired|fatigue)\b/i.test(text)?'mild':'moderate';
+}
 
 export function workoutRequest(text,concern='') {
   if (injuryLanguage(text) || injuryLanguage(concern) || /\b(?:benchmark|retest)\b/i.test(text)) return null;
   const time=text.match(/\b(\d{1,3})\s*[- ]?(?:minutes?|mins?|m)\b/i);
   const legMobility=/\b(?:stretch(?:ing)?(?: out)? (?:my |the )?(?:legs?|quads?|calves|hamstrings?|glutes?)|(?:legs?|lower[ -]body) (?:stretches|stretching|recovery|mobility)|(?:recovery|mobility|stretches)(?: workout| routine)? for (?:my |the )?(?:legs?|lower[ -]body|quads?|glutes?|hamstrings?))\b/i.test(text);
-  const recovery=legMobility || !!concern || /\b(?:recovery|mobility|recover|stretching)\b/i.test(text);
+  const recovery=legMobility || !!concern || /\b(?:recovery|mobility|recover|stretch(?:ing|es)?|loosen up)\b/i.test(text);
   const modify=/short on time|trim (?:my|this|today)|shorter|cut .*short|only (?:have|got) \d+|shorten|lighten|deload|lighter (?:session|workout)/i.test(text);
   if (!modify && !recovery && !/\b(?:build|create|generate|replace|give me|design|make|plan|need|want|prefer|different)\b.{0,42}\b(?:session|workout|wod|routine|training|run|strength|upper body|lower body)\b/i.test(text)) return null;
   const noLegs=avoidLegWork(text) || avoidLegWork(concern);
+  const noUpper=avoidUpperWork(text) || avoidUpperWork(concern);
   if (!concern && (/\b(?:explain|why|never|next week|tomorrow)\b/i.test(text) ||
-      (!noLegs && /\b(?:don't|don’t|do not)\b/i.test(text)))) return null;
+      (!noLegs && !noUpper && /\b(?:don't|don’t|do not)\b/i.test(text)))) return null;
   const fatigue=concern || (recovery && /sore|tired|fatigue|toast|cooked|avoid/i.test(text) ? text : '');
-  const legs=/\b(?:legs?|lower[ -]body|quads?|shins?|calves|hamstrings?|glutes?|knees?)\b/i.test(fatigue);
-  const upper=/\b(?:upper[ -]body|arms?|shoulders?|bench|chest|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(fatigue);
+  const allOver=/\b(?:(?:full|whole|entire)[ -]body|all over|everywhere|head to toe)\b/i;
+  const legs=allOver.test(fatigue) || /\b(?:legs?|lower[ -]body|quads?|shins?|calves|hamstrings?|glutes?|knees?)\b/i.test(fatigue);
+  const upper=allOver.test(fatigue) || /\b(?:upper[ -]body|arms?|shoulders?|bench|chest|back(?![ -]to[ -]back| squat)|elbows?)\b/i.test(fatigue);
   const focus=legMobility?'lower':/upper[ -]body/i.test(text)?'upper':/lower[ -]body/i.test(text)?'lower':null;
   const kind=recovery?'mobility':modify?'modified':/hybrid/i.test(text)?'hybrid':/wod|conditioning|crossfit/i.test(text)?'wod':
     /spartan|obstacle|grip/i.test(text)?'spartan':/\brun\b/i.test(text)?'run':/strength|lifting|upper[ -]body|lower[ -]body/i.test(text)?'strength':null;
-  return {kind,focus:noLegs && recovery?'upper':legMobility?'lower':legs||upper?null:focus,legs,upper,minutes:time?Number(time[1]):null,
+  const area=recovery && noLegs?'upper':recovery && noUpper?'lower':recovery && allOver.test(text)?'full':
+    legMobility?'lower':legs||upper?null:focus;
+  return {kind,focus:area,legs,upper,minutes:time?Number(time[1]):null,
+    ...(fatigue?{severity:offlineSeverity(fatigue)}:{}),...(noUpper?{noUpper:true}:{}),
     bodyweight:/body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights)/i.test(text),
     easy:/light|easy|deload/i.test(text),noLegs};
 }
@@ -80,7 +95,7 @@ export function getRecoveryContext(day,request,history,injuries) {
   const recent=history.filter(d=>d.date<day.date && !d.is_rest_day && d.focus!=='mobility')
     .flatMap(d=>d.blocks.flatMap(b=>b.exercises.filter(e=>e.actual_reps!=='SKIP' && (e.is_completed || e.actual_weight!=null))));
   return {adjacent:new Set(adjacent.flatMap(d=>[...muscleTargets(d)])),recent,
-    blocked:!!injuries.length || (request.upper && request.legs)};
+    blocked:!!injuries.length || (request.upper && request.legs && !fullRecovery(request))};
 }
 
 function capFor(e,details={}) {
@@ -140,8 +155,8 @@ function build(template,ctx) {
       main.push(station(id,reduced || beginner?2:3,reps,calculateProgression(e,ctx),'60s'));
     }
   }
-  const warm=mobility && lower ? pick(['ankle_circles']) : pick(lower?lowerPrep:prep,day.week_number);
-  const end=mobility && lower ? pick(['seated_calf_stretch']) : pick(lower?lowerCool:cool,day.week_number);
+  const warm=template.warm ? pick([template.warm]) : mobility && lower ? pick(['ankle_circles']) : pick(lower?lowerPrep:prep,day.week_number);
+  const end=template.cool ? pick([template.cool]) : mobility && lower ? pick(['seated_calf_stretch']) : pick(lower?lowerCool:cool,day.week_number);
   if (!warm || !end) return null;
   const bookend=mobility?2:3;
   const blocks=[block('WARM-UP','MOVEMENT PREP',bookend,[station(warm,2,'30s','BW',mobility?'30s':'20s')])];
@@ -177,25 +192,42 @@ function gentleLegs(request,template) {
     !request.upper && request.severity!=='high' && template.id==='restore-lower';
 }
 
+// Only this fixed, unloaded template may involve both reported sore areas.
+function fullRecovery(request) {
+  return request.kind==='mobility' && !request.noLegs && !request.noUpper &&
+    (!request.severity || ['mild','moderate'].includes(request.severity)) &&
+    (request.focus==='full' || (!request.focus && request.legs && request.upper));
+}
+
 // Hard gates run before scoring. A candidate is also fully rebuilt at commit time.
 export function validateWorkout(session,ctx) {
   const template=ctx.templates.find(t=>t.id===session?.id);
   if (!template || session.kind!==template.kind || ctx.history.blocked) return false;
   const {blocks,minutes}=session;
+  const full=template.id==='restore-full';
   if (!Array.isArray(blocks) || blocks.length<3 || blocks[0].name!=='WARM-UP' ||
       blocks.at(-1).name!=='COOLDOWN' || !Number.isInteger(minutes) || minutes>ctx.budget ||
       blocks.some(b=>!Number.isInteger(b.minutes) || b.minutes<=0 || !b.moves?.length) ||
       blocks.reduce((n,b)=>n+b.minutes,0)!==minutes) return false;
   const seen=new Set();
+  if (full && (!fullRecovery(ctx.request) || minutes!==10 || blocks.length!==3 ||
+      blocks[0].moves.length!==1 || blocks[0].moves[0].id!==template.warm ||
+      blocks[2].moves.length!==1 || blocks[2].moves[0].id!==template.cool ||
+      blocks.some((b,i)=>b.minutes!==[2,6,2][i] || b.timed || b.gps))) return false;
   for (const b of blocks) {
     for (const m of b.moves) {
       const e=catalog[m.id];
       if (!e || !ctx.allowed.has(m.id) || seen.has(m.id) || !m.reps || !m.sets || !m.weight) return false;
       seen.add(m.id);
-      if (session.kind==='mobility' && (m.weight!=='BW' || e.impact!=='low' ||
-          !e.eligibleBlocks.includes(template.area==='upper'?'upperMobility':'lowerMobility'))) return false;
-      if (!gentleLegs(ctx.request,template) && (ctx.request.legs || ctx.request.noLegs) && (e.lowerBodyDemand==='high' || e.impact==='high')) return false;
-      if (ctx.request.upper && !e.eligibleBlocks.includes('lowerMobility')) return false;
+      if (session.kind==='mobility' && (m.weight!=='BW' || e.impact!=='low')) return false;
+      if (full) {
+        if (e.equipment_required?.length || !e.demoAvailable || m.sets!=='2x30s' || m.rest!=='30s' ||
+            !e.eligibleBlocks.some(tag=>tag==='upperMobility' || tag==='lowerMobility')) return false;
+      } else {
+        if (session.kind==='mobility' && !e.eligibleBlocks.includes(template.area==='upper'?'upperMobility':'lowerMobility')) return false;
+        if (!gentleLegs(ctx.request,template) && (ctx.request.legs || ctx.request.noLegs) && (e.lowerBodyDemand==='high' || e.impact==='high')) return false;
+        if (ctx.request.upper && !e.eligibleBlocks.includes('lowerMobility')) return false;
+      }
       if (b.name==='WARM-UP' && !e.eligibleBlocks.includes('warmup')) return false;
       if (b.name==='COOLDOWN' && !e.eligibleBlocks.includes('cooldown')) return false;
       if (b.timed && !e.eligibleBlocks.includes('conditioning')) return false;
@@ -245,23 +277,29 @@ function rank(session,ctx) {
 const timeBudget=(profile,request)=>Math.min(parseInt(profile.sessionDuration)||60,request.minutes??(request.kind==='modified'?20:120));
 
 // Keep the reason shown in chat in sync with the gates used to build the preview.
-export function sessionBlocker({profile,day,request,injuries=[],today}) {
-  if (!day || day.date<today) return 'Open today’s workout or a future training day.';
-  if (day.is_rest_day && request?.kind!=='mobility') return 'This is a rest day. Tap “Recovery workout” to schedule gentle mobility.';
-  if (started(day)) return 'You’ve logged work here. I’ll keep those sets intact.';
-  if (day.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return 'This is a benchmark. I can move it, but I won’t replace it.';
+export function sessionGate({profile,day,request,injuries=[],today}) {
+  if (!day || day.date<today) return {code:'date',message:'Open today’s workout or a future training day.'};
+  if (day.is_rest_day && request?.kind!=='mobility') return {code:'rest_day',message:'This is a rest day. Tap “Recovery workout” to schedule gentle mobility.'};
+  if (started(day)) return {code:'started',message:'You’ve logged work here. I’ll keep those sets intact.'};
+  if (day.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) return {code:'benchmark',message:'This is a benchmark. I can move it, but I won’t replace it.'};
   if (injuries.length) {
     const flags=[...new Set(injuries.map(i=>i.body_part).filter(Boolean))].join(', ');
-    return 'An active injury flag'+(flags?' ('+flags+')':'')+' blocks new workouts. Tap “Injury flags” to review.';
+    return {code:'active_injury',message:'An active injury flag'+(flags?' ('+flags+')':'')+' blocks new workouts. Tap “Injury flags” to review.'};
   }
-  if (!request) return 'I couldn’t verify a routine with the restrictions you mentioned.';
+  if (!request) return {code:'restriction',message:'I couldn’t verify a routine with the restrictions you mentioned.'};
   if (request.focus==='lower' && (request.noLegs || (request.severity==='high' && request.legs)))
-    return 'I’d leave your legs out today. Choose upper-body mobility or keep full rest.';
-  if (request.upper && request.legs) return 'You mentioned both upper and lower body soreness. Neither mobility routine avoids both areas.';
-  if (!profile || !day.week_number) return 'I couldn’t load your training profile or plan week.';
-  if (request.gear?.some(id=>!profile.equipment?.includes(id))) return 'That equipment isn’t in your current profile.';
-  if (timeBudget(profile,request)<10) return 'The shortest routine takes 10 minutes, more than the time available.';
-  return '';
+    return {code:'leg_restriction',message:'I’d leave your legs out today. Choose upper-body mobility or keep full rest.'};
+  if ((request.upper && request.legs || request.focus==='full') && request.kind==='mobility' && !fullRecovery(request))
+    return request.severity==='high' ? {code:'high_fatigue',message:'With that much fatigue, I’d take full rest today.'} :
+      {code:'area_excluded',message:'I’d keep full rest today. The full-body stretch would include an area you asked me to leave out.'};
+  if (!profile || !day.week_number) return {code:'profile',message:'I couldn’t load your training profile or plan week.'};
+  if (request.gear?.some(id=>!profile.equipment?.includes(id))) return {code:'equipment',message:'That equipment isn’t in your current profile.'};
+  if (timeBudget(profile,request)<10) return {code:'time',message:'The shortest routine takes 10 minutes, more than the time available.'};
+  return null;
+}
+
+export function sessionBlocker(input) {
+  return sessionGate(input)?.message || '';
 }
 
 export function generateWorkoutCandidates(input) {
@@ -271,9 +309,10 @@ export function generateWorkoutCandidates(input) {
   const budget=timeBudget(profile,request);
   const athlete=getAthleteProfile(profile,request);
   const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
-  let choices=templates.filter(t=>(request.kind?t.kind===request.kind:t.kind!=='mobility') &&
+  let choices=templates.filter(t=>t.id==='restore-full' ? fullRecovery(request) :
+    (request.kind?t.kind===request.kind:t.kind!=='mobility') &&
     (!request.focus || request.focus===t.area) && (!request.legs || t.area==='upper' || gentleLegs(request,t)) &&
-    (!request.upper || t.area==='lower') && (!request.noLegs || t.area==='upper') &&
+    (!request.upper || t.area==='lower') && (!request.noUpper || t.area==='lower') && (!request.noLegs || t.area==='upper') &&
     !(t.kind==='run' && (profile.exclusions?.includes('running') || reduced)));
   // Add the pair together when both patterns and their full time budget fit.
   if (budget>=31 && !reduced && !athlete.beginner && [overhead,pulldown].every(s=>s.ids.some(id=>athlete.allowed.has(id)))) {

@@ -1,5 +1,5 @@
 import {prescribeEdits} from './coachPrescriptions';
-import {sessionBlocker,workoutRequest} from './sessionEngine';
+import {sessionBlocker,sessionGate,workoutRequest} from './sessionEngine';
 import {proposeWorkouts,sessionOptions} from './coachTools';
 import {addDays} from './planDates';
 import {coachChoices} from './coachHarness';
@@ -52,9 +52,10 @@ function recoveryThread(history,onRestDay) {
 const asksForPlan=input=>/\b(?:what (?:do|should|can|would) (?:i|we|you) (?:do|recommend|suggest|advise)|what (?:now|then|next)|what['’]s (?:your|the) (?:advice|plan|recommendation)|any (?:suggestions|ideas)|help me decide|you decide|your call|i (?:don['’]?t know|am unsure)|what else|now what|so what)\b/i.test(input);
 
 function unavailable(ctx,request) {
-  const reason=ctx.restBlocker || sessionBlocker({...ctx,day:ctx.workout,request}) ||
-    'I couldn’t build a complete routine with your available movements.';
-  return 'Active recovery unavailable\n'+reason;
+  const gate=ctx.restBlocker ? {code:'protected_rest',message:ctx.restBlocker} :
+    sessionGate({...ctx,day:ctx.workout,request}) || {code:'no_candidate',message:'I couldn’t build a complete routine with your available movements.'};
+  ctx.blockCode=gate.code;
+  return 'Active recovery unavailable\n'+gate.message;
 }
 
 function recoveryMessage(ctx,choices,reason,advice,requested) {
@@ -81,6 +82,8 @@ function mobilityMessage(ctx,restDay=false) {
   const upper=candidates.some(c=>c.id==='restore-upper');
   const intro=restDay ? 'Choose a 10-minute routine to add to Workout for '+dayLabel(ctx.workout.date)+'.' :
     'I’d choose '+candidates[0].title+'. Only the selected workout changes.';
+  if (candidates[0].id==='restore-full')
+    return intro+'\n\nKeep the stretches easy. Skip anything uncomfortable and stop if it hurts. Full rest is fine too.';
   const guidance=legs && upper ? 'Choose gentle leg mobility if easy movement feels comfortable. Pick upper-body mobility to give your legs a break.' :
     legs ? 'Keep leg movements easy and stay in a comfortable range.' :
     request.legs || request.noLegs ? 'This keeps the focus on your upper body so your legs can rest.' :
@@ -124,9 +127,9 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
   if (workout?.is_rest_day && (recovery || requestedSession?.kind==='mobility')) {
     if (route?.restOnly) return {content:'This is already a rest day. No exercises are scheduled.',options:[]};
     const intent=route?.session || (constraints ? workoutRequest(text,constraints) : requestedSession);
-    if (!intent || intent.kind!=='mobility') return {content:unavailable(ctx,intent),options:[]};
+    if (!intent || intent.kind!=='mobility') return {content:unavailable(ctx,intent),blockCode:ctx.blockCode,options:[]};
     const sessions=await proposeWorkouts(ctx,{...intent,offerLegMobility:true});
-    if (!sessions.length) return {content:unavailable(ctx,intent),options:[]};
+    if (!sessions.length) return {content:unavailable(ctx,intent),blockCode:ctx.blockCode,options:[]};
     sessionReply=true;
     response={options:sessionOptions(ctx),message:mobilityMessage(ctx,true)};
   } else if (recovery) {
@@ -159,7 +162,10 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
         message=mobilityMessage(ctx);
       } else {
         choices.splice(1,0,...sessions.map(o=>({...o,recommended:false})));
-        if (restExchange) message+='\n\nActive recovery replaces this workout instead of moving it.';
+        if (sessions[0].action.candidateId==='restore-full' && !request?.target)
+          message='I’d rest from '+workout.title+'. If easy movement feels good, try the 10-minute full-body stretch. Stop if it hurts.'+
+            (restExchange?'\n\nStretching replaces this workout. Moving your rest day trades the two dates.':'');
+        else if (restExchange) message+='\n\nActive recovery replaces this workout instead of moving it.';
       }
     } else if (choices.length && !request?.target) {
       const intent=route?.session || workoutRequest(text,constraints);
@@ -188,7 +194,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
         'I can’t fit that session into the time, equipment and adjacent workouts available.';
-      return {content:why+' Nothing changed.',options:[]};
+      return {content:why+' Nothing changed.',blockCode:ctx.blockCode || sessionGate({...ctx,day:workout,request:intent})?.code || 'no_candidate',options:[]};
     }
     sessionReply=true;
     const best=candidates[0];
@@ -248,7 +254,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
   if (!options.length) {
     if (request || recovery) {
       const why=response.options?.length ? 'I couldn’t verify those dates. Open today’s workout and tap “Swap days” to check again. Nothing moved.' : response.message;
-      return {content:retryPrefix+why,options};
+      return {content:retryPrefix+why,blockCode:ctx.blockCode,options};
     }
     const invalid=modelDay || proseDay || response.actions?.length || response.options?.length ||
       /i.ve (added|changed|swapped|adjusted)|done mate/i.test(response.message);
@@ -270,5 +276,5 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     : days.size ? 'Tap a choice, reply with its number, or say “you decide.”' : 'Tap a choice or reply with its number.';
   const prompt=ctx.offerRest || (recovery && !singleVerifiedSwap({options,context}))
     ? 'Nothing changes until you choose.' : 'Nothing saved yet. '+instruction;
-  return {content:retryPrefix+reason+'\n\n'+prompt,options,context};
+  return {content:retryPrefix+reason+'\n\n'+prompt,blockCode:ctx.blockCode,options,context};
 }

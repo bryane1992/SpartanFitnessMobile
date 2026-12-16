@@ -52,7 +52,7 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
       case 'fatigue': {
         const proposed=result.options.slice(0,-2).flatMap(o=>o.actions.map(a=>a.candidateId).filter(Boolean));
         assert.equal(first?.type,'restToday',msg);
-        if (v.region==='both') assert.equal(proposed.length,0,msg);
+        if (v.region==='both') assert.deepEqual(proposed,/utterly spent/i.test(c.text)?[]:['restore-full'],msg);
         if (v.region==='lower') assert.deepEqual(proposed,['restore-upper'],msg);
         if (v.region==='upper') assert.deepEqual(proposed,['restore-lower'],msg);
         break;
@@ -111,7 +111,7 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
   assert(!safety.options.length);
   assert.equal(resolveChoice(pending,'option 2?'),null);
   const stale=await prepareChatTurn(solo,'The second one but my chest is sore too',history,async()=>({intent:'followup',choice:2}));
-  assert(!stale.options.some(o=>o.actions[0]?.type==='replaceSession'));
+  assert.deepEqual(stale.context.program.candidates.map(c=>c.id),['restore-full']);
   const unsure=await prepareChatTurn(solo,'Not sure about my legs',[],async()=>({intent:'clarify',reason:'symptoms'}));
   const clarified=await prepareChatTurn(solo,'They’re just fatigued',[{role:'assistant',...unsure}],async()=>lower);
   assert(clarified.options.some(o=>o.actions[0]?.candidateId==='restore-upper'));
@@ -127,6 +127,41 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
   assert(!(await prepareChatTurn(ctx,'I only have rings',[],async()=>({intent:'session',kind:'strength',gear:['rings']}))).options.length);
   const old=storage.get('userProfile');
   storage.set('userProfile',JSON.stringify(user));
+  const pull=await data.getWorkoutForDate(tomorrow,session);
+  const pullCtx={...ctx,today:tomorrow,workout:pull};
+  const question='Today was supposed to be pool nation. My legs and upper body is actually sore from day two.';
+  const allOver={intent:'fatigue',region:'both',severity:'moderate'};
+  const oldReply={role:'assistant',content:'Neither mobility routine avoids both areas.',
+    signal:{type:'fatigue',legs:true,upper:true,severity:'moderate'}};
+  const retry=await prepareChatTurn(pullCtx,'Build a recovery workout for today',[oldReply],
+    ()=>assert.fail('Unexpected network request'),{intent:'session',kind:'mobility'});
+  assert.equal(retry.diagnostic.source,'shortcut');
+  assert.deepEqual(retry.diagnostic.pick,['restore-full']);
+  assert.equal(resolveChoice(retry,'your call').actions[0].candidateId,'restore-full');
+  for (const provider of [fake,async()=>allOver]) {
+    const reply=await prepareChatTurn(pullCtx,question,[],provider);
+    assert.match(reply.content,/10-minute full-body stretch/);
+    assert.equal(resolveChoice(reply,'your call').actions[0].type,'restToday');
+    const prior=[{role:'user',content:question},{role:'assistant',...copy(reply)}];
+    const stretch=await prepareChatTurn(pullCtx,'Can I just stretch out?',prior,fake);
+    const chosen=resolveChoice(stretch,'your call');
+    assert.equal(chosen.actions[0].candidateId,'restore-full');
+    assert.deepEqual(await data.getWorkoutForDate(tomorrow,session),pull);
+    const saved=await commitChoice(chosen.actions,stretch.context,session);
+    const actual=await data.getWorkoutForDate(tomorrow,session);
+    assert.equal(actual.focus,'mobility');
+    assert.deepEqual(actual.blocks.flatMap(b=>b.exercises.map(e=>e.exercise_id)),[
+      'arm_circles','thoracic_rotation','shoulder_stretch','glute_stretch_seated','hamstring_stretch']);
+    await undoChoice(saved,session);
+    assert.deepEqual(await data.getWorkoutForDate(tomorrow,session),pull);
+    assert.deepEqual(await fresh(),workout);
+  }
+  for (const [text,signal] of [['I feel sharp pain',allOver],['I’m sore all over and exhausted',allOver],
+    ['I’m sore all over, leave my legs alone',allOver],['I feel wiped',{...allOver,severity:'high'}]]) {
+    const result=await prepareChatTurn(pullCtx,text,[],async()=>signal);
+    assert(!result.options.some(o=>o.actions[0]?.type==='replaceSession'),text);
+  }
+  log('PASS Pull Nation full-body soreness, stretch follow-up, high fatigue, pain, exclusions, commit and Undo');
   const receipt=await commitChoice(active.options[0].actions,active.context,session);
   assert((await fresh()).blocks.some(b=>b.name==='MOBILITY'));
   await assert.rejects(commitChoice(active.options[0].actions,active.context,session),/Stale/);

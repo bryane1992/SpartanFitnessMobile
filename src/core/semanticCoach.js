@@ -1,9 +1,10 @@
 import {validIntent} from './coachIntent';
 import {injuryLanguage, soreness} from './coachFollowup';
 import {dayRequest} from './daySwaps';
-import {avoidLegWork,workoutRequest} from './sessionEngine';
+import {avoidLegWork,avoidUpperWork,offlineSeverity,workoutRequest} from './sessionEngine';
 import {prescribeEdits} from './coachPrescriptions';
 import {prepareCoachReply} from './coachTurn';
+import {decisionRecord,failureCode} from './coachDiagnostics';
 
 const questions={
   symptoms:'Is this ordinary muscle tiredness, or are you feeling pain or having trouble moving normally?',
@@ -32,22 +33,18 @@ function previousSignal(history,restDay) {
     } else if (injuryLanguage(m.content)) return pain;
     else if (soreness(m.content)) {
       const request=workoutRequest('',m.content);
-      if (request) return {type:'fatigue',legs:request.legs,upper:request.upper,noLegs:request.noLegs,severity:offlineSeverity(m.content)};
+      if (request) return {type:'fatigue',legs:request.legs,upper:request.upper,noLegs:request.noLegs,noUpper:request.noUpper,severity:offlineSeverity(m.content)};
     }
   }
   return null;
-}
-
-function offlineSeverity(text) {
-  if (/\b(?:(?:extremely|very|incredibly) (?:sore|tired)|exhausted)\b/i.test(text)) return 'high';
-  return /\b(?:mild(?:ly)?|slight(?:ly)?|a (?:little|bit)) (?:sore(?:ness)?|tired|fatigue)\b/i.test(text)?'mild':'moderate';
 }
 
 function fatigue(v,prior,text) {
   return {type:'fatigue',legs:['lower','both'].includes(v.region) || !!prior?.legs,
     upper:['upper','both'].includes(v.region) || !!prior?.upper,
     noLegs:!!v.noLegs || !!prior?.noLegs || avoidLegWork(text),
-    severity:prior?.severity==='high'?'high':v.severity};
+    noUpper:!!v.noUpper || !!prior?.noUpper || avoidUpperWork(text),
+    severity:prior?.severity==='high' || offlineSeverity(text)==='high'?'high':v.severity};
 }
 
 // Translate typed constraints directly into the training engine's input.
@@ -60,7 +57,8 @@ function session(v,signal,text) {
     severity:signal?.severity,
     legs:!!signal?.legs,upper:!!signal?.upper,minutes:budget??null,bodyweight,
     ...(v.gear && !bodyweight ? {gear:v.gear} : {}),
-    easy:!!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text)};
+    easy:!!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text),
+    noUpper:!!signal?.noUpper || !!v.noUpper || avoidUpperWork(text)};
 }
 
 function pendingReply(ctx,v,last) {
@@ -113,17 +111,23 @@ function offlineIntent(text,ctx,prior) {
 export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const prior=previousSignal(history,ctx.workout?.is_rest_day);
   let v=shortcut;
+  let reason;
   if (!shortcut) {
-    try { v=await interpret(); }
+    try { v=await interpret(code=>{reason=code;}); }
     catch (e) {
       if (/401|403|429|authenticated|subscription/i.test(e.message)) throw e;
+      reason=failureCode(e);
     }
   }
   const fallback=!validIntent(v);
   if (fallback) v=offlineIntent(text,ctx,prior);
-  if (!validIntent(v)) return {...info('I couldn’t interpret that message. Try “Recovery workout”, “Swap days” or “New workout”. Nothing changed.',prior),fallback:true};
-  const reply=await routeIntent(ctx,text,history,prior,v);
-  return {...reply,fallback};
+  const valid=validIntent(v);
+  const reply=valid ? await routeIntent(ctx,text,history,prior,v) :
+    info('I couldn’t interpret that message. Try “Recovery workout”, “Swap days” or “New workout”. Nothing changed.',prior);
+  const diagnostic=decisionRecord(fallback?'fallback':shortcut?'shortcut':'model',
+    !valid?'unrecognized':reply.options.length?'preview':reply.blockCode?'blocked':'reply',
+    {reply,intent:v?.intent,workout:ctx.workout,reason:fallback?(reason || 'no_valid_intent'):undefined});
+  return {...reply,fallback,diagnostic};
 }
 
 async function routeIntent(ctx,text,history,prior,v) {

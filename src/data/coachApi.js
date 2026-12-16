@@ -53,9 +53,10 @@ export function intentPayload(messages,context,tier='free') {
   };
 }
 
-export async function requestCoachIntent(messages,context,tier='free') {
+export async function requestCoachIntent(messages,context,tier='free',onFallback) {
+  const fallback=code=>{onFallback?.(code);return null;};
   const body=intentPayload(messages,context,tier);
-  if (!body) return null;
+  if (!body) return fallback('invalid_request');
   const token=await getAuthToken();
   if (!token) throw new Error('Not authenticated — please sign in');
   const controller=new AbortController();
@@ -70,12 +71,14 @@ export async function requestCoachIntent(messages,context,tier='free') {
     if (!response.ok) {
       // An upstream provider outage is distinct from an expired athlete session.
       const detail=await response.json().catch(()=>null);
-      if (/^Claude API error:/.test(detail?.error)) return null;
+      if (/^Claude API error:/.test(detail?.error)) return fallback('provider');
       throw new Error('Coach API '+response.status);
     }
-    const result=await response.json();
-    if (result.stop_reason==='max_tokens') return null;
+    const result=await response.json().catch(()=>null);
+    if (!result) return fallback('invalid_response');
+    if (result.stop_reason==='max_tokens') return fallback('truncated');
     const intent=parseIntent(result.content?.[0]?.text);
+    if (!intent) return fallback('no_valid_intent');
     if (intent?.intent==='answer') intent.message=stripMarkdown(intent.message);
     return intent;
   } finally {

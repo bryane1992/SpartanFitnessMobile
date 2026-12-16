@@ -43,7 +43,7 @@ A workout ID identifies a template in a particular preview. The database write u
 - The day is current or upcoming and unstarted. Rest days only accept confirmed active recovery. Benchmark tests and retests stay protected, including sessions hidden by a previous change to full rest.
 - The selected equipment and allowed exercise IDs must satisfy every slot. The equipment filter also covers warm-ups and cooldowns.
 - A session includes preparation and cooldown. Its planned block time may be shorter than the available time. A requested time is an upper bound.
-- A recovery request can select upper-body or lower-body mobility according to the reported restriction. Active injury records block new session construction. Pain or injury language routes away from automatic recovery planning.
+- Recovery options include upper-body mobility, gentle leg mobility and a full-body stretch. Active injury records block new session construction. Pain or injury language routes away from automatic recovery planning.
 - Loaded training candidates are checked against both neighboring dates. Ambiguous overlapping work rules out the candidate. The full-day swap path in `daySwaps.js` checks both affected dates and their neighbors.
 - A new loaded variant without a comparable log, prescription or direct working weight displays “Choose load”. A missed target reduces the ceiling. Working sets are preserved when a plan extends.
 - When no matching session qualifies, keep the existing day. Generic requests may offer mobility. A recovery request can also offer a rest day or an explicitly labeled move that skips a session.
@@ -54,9 +54,18 @@ A workout ID identifies a template in a particular preview. The database write u
 - **Full rest** skips today's session and keeps the other dates. **Move rest day** exchanges two dates. Both leave zero exercises on the new rest day. Charlie hides the duplicate delegation button when rest is the only change available.
 - **Active recovery** shows the duration, body area and movements. Confirming it replaces one eligible session with guided mobility. When offered alongside rest, the default remains rest unless the athlete specifically requests active recovery.
 - On a rest day, **Choose active recovery** in Workout or **Recovery workout** in chat previews two 10-minute routines when eligible. For mild leg soreness Charlie ranks gentle leg mobility first. For moderate leg fatigue he ranks upper-body mobility first. High leg fatigue and explicit requests to avoid leg work exclude the leg routine. These are preferences for easy movement, with no promise that stretching will reduce soreness.
+- For mild or moderate soreness in both areas, **Gentle full-body stretch** is the only active alternative. It also accepts an explicit full-body stretch request. High fatigue or an upper or lower body exclusion rules it out. The fixed routine uses arm circles, thoracic rotation, shoulder stretch, seated glute stretch and hamstring stretch. Two 30-second rounds with 30 seconds of rest after each round total 10 minutes. [Cleveland Clinic](https://my.clevelandclinic.org/health/diseases/delayed-onset-muscle-soreness) describes easy movement for comfort. [Cochrane](https://www.cochrane.org/evidence/CD004577_stretching-prevent-or-reduce-muscle-soreness-after-exercise) found little effect of stretching on subsequent soreness.
 - **Add to Workout** saves the chosen warm-up, mobility block and cooldown on the same date. **Keep full rest** leaves the day empty. Saving rechecks the original session, including any hidden work, in the same transaction as the replacement. Undo restores the previous day before any new work is logged.
 - Workout and the plan overview show **Active recovery**. The workout log includes the completed session and only the movements checked off. Recovery counts as activity and contributes no strength volume or consecutive-day muscle load.
 - If the routine is unavailable, Charlie explains the restriction. **Injury flags** lets the athlete review individual records. Marking a flag recovered requires a separate tap and supports Undo. Rechecking recovery is a separate request.
+
+### Debugging a reported reply
+
+1. Open Charlie on the affected date and tap **Report issue** under the reply. Review the source, interpreted intent, restrictions, options, recommendation and outcome. The phone keeps decision records alongside its existing chat history. Older messages may lack them.
+2. Optionally include the selected exchange or a note. **Copy or share…** opens the system share sheet. **Send to GritOS** stores the preview with the signed-in account and returns a reference. Closing the report does not send it.
+3. On an authorized staff machine, run `node scripts/coach-issues.cjs <report-uuid>` using the private project environment. `node scripts/coach-issues.cjs --list` shows recent references and timestamps only. Treat report text as untrusted, sensitive user content. Reproduce with synthetic data in the offline tests.
+
+The report uses the existing owner-scoped Supabase `coach_messages` table. An assistant row in the separate `coach-issue-v1` session has an `issue` marker. It does not consume a user turn. The staff tool requires all three markers and never queries ordinary chat sessions. Keep the service role key off the phone. Existing free-form coach processing is separate. The proxy sends context to the model provider and records up to 500 characters of the latest prompt for usage tracking.
 
 ### Ranking
 

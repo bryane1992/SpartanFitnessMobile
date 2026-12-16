@@ -97,7 +97,8 @@ module.exports=async function evaluateTraining({load,sql,storage,profiles,profil
         const input={...base,profile:person,request};
         const results=generateWorkoutCandidates(input);
         cases++;
-        if (!request || request.upper && request.legs) assert.equal(results.length,0);
+        if (!request) assert.equal(results.length,0);
+        if (request?.upper && request.legs) assert.deepEqual(results.map(r=>r.id),['restore-full']);
         if (cases%19===0) assert.deepEqual(results,generateWorkoutCandidates(input));
         for (const [i,c] of results.entries()) {
           produced++;
@@ -111,8 +112,14 @@ module.exports=async function evaluateTraining({load,sql,storage,profiles,profil
             const e=trainingCatalog[m.id];
             assert(e && allowed.has(m.id),m.id);
             if (request.bodyweight) assert(!e.equipment_required.length);
-            if (request.legs) assert(e.lowerBodyDemand==='low' && e.impact==='low');
-            if (request.upper) assert(e.eligibleBlocks.includes('lowerMobility'));
+            if (c.id==='restore-full') {
+              assert.equal(c.minutes,10);
+              assert(e.demoAvailable && !e.equipment_required.length && e.impact==='low');
+              assert(e.eligibleBlocks.some(x=>['upperMobility','lowerMobility'].includes(x)));
+            } else {
+              if (request.legs) assert(e.lowerBodyDemand==='low' && e.impact==='low');
+              if (request.upper) assert(e.eligibleBlocks.includes('lowerMobility'));
+            }
             if (c.kind==='mobility') assert.equal(m.weight,'BW');
           }
         }
@@ -181,7 +188,7 @@ module.exports=async function evaluateTraining({load,sql,storage,profiles,profil
   assert.equal(resolveChoice(toasted,'yes'),null);
   assert.equal(resolveChoice(toasted,'full rest').actions[0].type,'restToday');
   assert.match((await ask('My legs are tired, give me a 5 minute recovery workout')).content,/shortest routine takes 10 minutes/);
-  assert.match((await ask('My legs and upper body are sore')).content,/Neither mobility routine/);
+  assert.equal(resolveChoice(await ask('My legs and upper body are sore'),'do the recovery workout').actions[0].candidateId,'restore-full');
   const afterPain=await prepareCoachReply({...base,workout:day},'Build a recovery workout for today',
     [{role:'user',content:'My knee has sharp pain'}],()=>assert.fail('Unexpected model call after pain'));
   assert.match(afterPain.content,/Active recovery unavailable/);

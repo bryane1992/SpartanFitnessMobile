@@ -296,7 +296,7 @@ export default function TodayWorkout({ navigation }) {
           <Text style={[styles.phaseText,isRecovery && {color:'#59DBC0'}]}>{String(workoutFocus(workout))}</Text>
           <Text style={styles.titleText}>{String(workout.title || '')}</Text>
           {isRecovery ? (
-            <Text style={styles.recoveryCue}>Two 30-second rounds per movement. Rest 30 seconds after each round. Stay comfortable and stop if it hurts.</Text>
+            <Text style={styles.recoveryCue}>Two 30-second rounds per movement. Switch sides for the second round where needed. Rest 30 seconds after each round. Stay comfortable and stop if it hurts.</Text>
           ) : null}
           {isCompleted ? (
             <View style={styles.completedBadge}>

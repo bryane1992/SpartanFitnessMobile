@@ -1,6 +1,7 @@
 import {trainingCatalog} from './trainingCatalog';
 import {replaceSession} from './coachTools';
 import {previewChanges} from './sessionEngine';
+import {decisionRecord} from './coachDiagnostics';
 import * as data from '../data/database';
 
 import {upcomingLoads, soreness, started} from './coachFollowup';
@@ -300,7 +301,8 @@ export async function commitChoice(actions,ctx,sessionId) {
     const content=recovery ? 'Saved · Active recovery on '+dayLabel(fresh.date)+'\n'+recovery.title+' · '+recovery.minutes+' min. Open Workout to begin.'
       : rest ? 'Saved · '+dayLabel(ctx.today)+' is a rest day. No exercises scheduled. Other days are unchanged.'
       : 'Saved · '+actions.map(a=>describe(a,ctx)).join(' · ');
-    await data.saveCoachMessage(sessionId,'assistant',content,actions);
+    const diagnostic=decisionRecord('choice','saved',{selected:actions});
+    await data.saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic});
     const swap=actions.find(a=>a.type==='swapDay');
     const undoContent=move
       ? 'Restored · '+dayLabel(move.date1)+' → '+fresh.title+'\n'+dayLabel(move.date2)+' → '+ctx.moveTarget.title
@@ -308,12 +310,13 @@ export async function commitChoice(actions,ctx,sessionId) {
       ? 'Restored · '+[swap.date1,swap.date2].map(date=>dayLabel(date)+' → '+ctx.swapTargets[date].title).join('\n')
       : (rest || actions[0].type==='replaceSession') ? 'Restored · '+dayLabel(fresh.date)+' → '+fresh.title
       : 'Undone · '+content.slice(8);
-    receipt={diff,content,undoContent};
+    receipt={diff,content,undoContent,diagnostic};
   });
   return receipt;
 }
 export async function undoChoice(receipt,sessionId) {
   const db=await data.getDatabase();
+  const diagnostic=decisionRecord('choice','undone');
   await db.withTransactionAsync(async()=>{
     for (const {table,current,old} of receipt.diff) {
       if (table==='plan_blocks' && current && old && current.plan_day_id!==old.plan_day_id) {
@@ -334,6 +337,7 @@ export async function undoChoice(receipt,sessionId) {
       if(!current) await db.runAsync('INSERT INTO '+table+' ('+cols.join(',')+') VALUES ('+cols.map(()=>'?').join(',')+')',Object.values(old));
       else await db.runAsync('UPDATE '+table+' SET '+cols.map(k=>k+'=?').join(',')+' WHERE id=?',[...Object.values(old),id]);
     }
-    await data.saveCoachMessage(sessionId,'assistant',receipt.undoContent,null);
+    await data.saveCoachMessage(sessionId,'assistant',receipt.undoContent,{version:1,diagnostic});
   });
+  return diagnostic;
 }
