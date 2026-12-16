@@ -141,6 +141,12 @@ export default function Settings({ navigation }) {
     setShowEquipModal(false);
 
     if (added.length === 0 && removed.length === 0) return;
+    if (!useSubscriptionStore.getState().isPro) {
+      Alert.alert('Equipment saved','Full-plan equipment changes are included with Pro and Elite.',[
+        {text:'Done'}, {text:'View plans',onPress:()=>presentPaywall('Full plan adjustments')}
+      ]);
+      return;
+    }
 
     const changes = [];
     if (added.length > 0) changes.push(`Added: ${added.join(', ')}`);
@@ -242,6 +248,7 @@ export default function Settings({ navigation }) {
   };
 
   const handleRegenerate = (weeks, mix = false) => {
+    if (!useSubscriptionStore.getState().isPro) return presentPaywall('Plan regeneration');
     const next = {...profile, planStartDate:startChoice || localDay()};
     if (typeof weeks === 'number') Object.assign(next,{planWeeks:weeks,hasRaceDate:false,raceType:null,eventDate:null});
     if (mix) next.workoutStyles = ['hybrid','crossfit'];
@@ -273,6 +280,7 @@ export default function Settings({ navigation }) {
   };
 
   const handleExportPlan = async () => {
+    if (!useSubscriptionStore.getState().isPro) return presentPaywall('Full plan export');
     try {
       const planId = currentPlanId;
       if (!planId) {
@@ -291,6 +299,7 @@ export default function Settings({ navigation }) {
   };
 
   const handleRestartOnboarding = () => {
+    if (!useSubscriptionStore.getState().isPro) return presentPaywall('Plan regeneration');
     Alert.alert(
       'Redo Onboarding',
       'This will take you back to the onboarding flow to update all your preferences and generate a fresh plan.',
@@ -353,7 +362,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={styles.subBannerFree} onPress={() => presentPaywall()} activeOpacity={0.8}>
             <View>
               <Text style={styles.subBannerTitle}>UPGRADE TO PRO</Text>
-              <Text style={styles.subBannerSub}>Unlock Coach Charlie, analytics and WOD library scores</Text>
+              <Text style={styles.subBannerSub}>Unlock your full plan, Coach Charlie and analytics</Text>
             </View>
             <Text style={styles.subBannerCta}>UPGRADE</Text>
           </TouchableOpacity>
@@ -508,7 +517,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={styles.actionButton} onPress={() => navigation.navigate('ExerciseLibrary')}>
             <View style={styles.actionContent}>
               <Text style={styles.actionLabel}>Exercise Library</Text>
-              <Text style={styles.actionDesc}>Browse 1500+ exercises with GIF demos</Text>
+              <Text style={styles.actionDesc}>Browse exercises and offline demos</Text>
             </View>
           </TouchableOpacity>
 

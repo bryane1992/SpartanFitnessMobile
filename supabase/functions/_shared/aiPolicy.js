@@ -17,9 +17,12 @@ Choose the meaning, not a keyword match. The selected workout is the default. Re
 - {"intent":"answer","message":"..."} for general questions, form cues, explanations or conversation. Brief plain language using supplied facts, at most three sentences. No proposed workouts, swaps, prescriptions, markdown or internal IDs. Do not include message on other intents.
 Use YYYY-MM-DD only as a calendar format. Never emit null, extra fields, actions arrays or approval flags.`;
 
+// USD targets only. Checkout uses the localized product supplied by StoreKit.
 export const plans = [
-  {tier:'pro', label:'GritOS Pro', product:'gritos_pro_monthly', weekly:20},
-  {tier:'elite', label:'GritOS Elite', product:'gritos_elite_monthly', weekly:80},
+  {tier:'pro', label:'GritOS Pro', product:'gritos_pro_monthly', term:'month', usd:19.99, weekly:20},
+  {tier:'elite', label:'GritOS Elite', product:'gritos_elite_monthly', term:'month', usd:29.99, weekly:80},
+  {tier:'pro', label:'GritOS Pro', product:'gritos_pro_annual', term:'year', usd:179.99, weekly:20},
+  {tier:'elite', label:'GritOS Elite', product:'gritos_elite_annual', term:'year', usd:269.99, weekly:80},
 ];
 
 export const CONSENT_VERSION='cloud-v1';
@@ -33,7 +36,7 @@ export function byteLength(value) {
 
 // RevenueCat V1. No client user metadata, email exceptions or tier hints.
 export function verifiedPlan(subscriber, allowSandbox=false, now=Date.now()) {
-  return [...plans].reverse().find(plan=>{
+  return plans.slice().sort((a,b)=>b.weekly-a.weekly).find(plan=>{
     const entitlement=subscriber?.entitlements?.[plan.tier];
     const sub=subscriber?.subscriptions?.[plan.product];
     if (entitlement?.product_identifier!==plan.product || sub?.store!=='app_store' ||

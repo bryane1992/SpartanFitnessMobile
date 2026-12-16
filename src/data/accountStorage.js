@@ -2,7 +2,7 @@ import storage from '@react-native-async-storage/async-storage';
 
 const ownerKey='gritos.legacy-owner.v1';
 const legacyKeys=['userProfile','planMeta','onboardingComplete','lastExerciseSync','lastSugarWodSync','userUnits'];
-const keys=[...legacyKeys,'aiConsent'];
+const keys=[...legacyKeys,'aiConsent','planPreviewStart'];
 let current=null;
 let bound=null;
 

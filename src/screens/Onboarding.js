@@ -1,4 +1,7 @@
 import {signOut,deleteAccount,DeleteContext} from '../data/accountLifecycle';
+import useSubscriptionStore from '../store/useSubscriptionStore';
+import {membershipEvent} from '../data/membershipEvents';
+import {inPreview} from '../core/planAccess';
 import PlanStartPicker from '../components/PlanStartPicker';
 import {localDay, prettyDay} from '../core/planDates';
 import React, { useState, useEffect, useRef } from 'react';
@@ -188,6 +191,8 @@ export default function Onboarding({ navigation }) {
         ])}
     ]);
   }
+  const isPaid=useSubscriptionStore(s=>s.isPro);
+  const previewStart=useWorkoutStore(s=>s.previewStart);
   const generateNewPlan = useWorkoutStore(s => s.generateNewPlan);
 
   const handleRegenWithAdjustments = async () => {
@@ -214,7 +219,7 @@ export default function Onboarding({ navigation }) {
         date.setUTCDate(date.getUTCDate() + d);
         const dateStr = date.toISOString().split('T')[0];
         try {
-          const workout = await getWorkoutForDate(dateStr);
+          const workout = await getWorkoutForDate(dateStr,result.planId);
           if (workout) weekPreview.push(workout);
         } catch {}
       }
@@ -371,11 +376,12 @@ export default function Onboarding({ navigation }) {
         date.setUTCDate(date.getUTCDate() + d);
         const dateStr = date.toISOString().split('T')[0];
         try {
-          const workout = await getWorkoutForDate(dateStr);
+          const workout = await getWorkoutForDate(dateStr,result.planId);
           if (workout) weekPreview.push(workout);
         } catch {}
       }
 
+      membershipEvent('preview');
       // Show plan summary before navigating
       setIsGenerating(false);
       setPlanSummary({
@@ -1158,6 +1164,7 @@ export default function Onboarding({ navigation }) {
   }
 
   if (planSummary) {
+    const visibleDays=planSummary.weekPreview.filter(d=>isPaid||inPreview(d.date,previewStart));
     const goalLabels = {
       build_muscle: 'Build Muscle', lose_fat: 'Lose Fat', get_stronger: 'Get Stronger',
       endurance: 'Endurance', athletic: 'Athletic Performance', general_fitness: 'General Fitness',
@@ -1194,10 +1201,10 @@ export default function Onboarding({ navigation }) {
           </View>
 
           {/* Week 1 Preview */}
-          {planSummary.weekPreview && planSummary.weekPreview.length > 0 ? (
+          {visibleDays.length > 0 ? (
             <View style={styles.summaryNotesCard}>
-              <Text style={styles.summaryNotesTitle}>WEEK 1 · {prettyDay(planSummary.weekPreview[0].date)}</Text>
-              {planSummary.weekPreview.map((day, i) => (
+              <Text style={styles.summaryNotesTitle}>WEEK 1 · {prettyDay(visibleDays[0].date)}</Text>
+              {visibleDays.map((day, i) => (
                 <View key={i} style={styles.previewDay}>
                   <View style={styles.previewDayHeader}>
                     <Text style={styles.previewDayName}>{dayNames[day.day_of_week] || ''}</Text>
@@ -1264,11 +1271,17 @@ export default function Onboarding({ navigation }) {
             ) : null}
           </View>
 
-          <TouchableOpacity
-            style={styles.buildButton}
-            onPress={() => navigation.replace('Main')}
-          >
-            <Text style={styles.buildButtonText}>LOOKS GOOD — LET'S GO</Text>
+          {!isPaid && <View style={{gap:12,marginVertical:12}}>
+            <Text style={{fontSize:20,fontWeight:'800',color:'#fff'}}>Want the full plan?</Text>
+            <Text style={{color:'#ccc',lineHeight:21}}>Free includes the first seven plan days, manual logs, GPS runs and exercise demos. Pro and Elite add the rest of your plan, progression and Coach Charlie.</Text>
+            <TouchableOpacity style={styles.buildButton}
+              onPress={()=>navigation.reset({index:1,routes:[{name:'Main'},{name:'Paywall'}]})}>
+              <Text style={styles.buildButtonText}>SEE MEMBERSHIP OPTIONS</Text>
+            </TouchableOpacity>
+          </View>}
+          <TouchableOpacity style={isPaid?styles.buildButton:{alignItems:'center',paddingVertical:16}}
+            onPress={()=>navigation.replace('Main')}>
+            <Text style={styles.buildButtonText}>{isPaid?'OPEN MY PLAN':'CONTINUE WITH FREE'}</Text>
           </TouchableOpacity>
         </ScrollView>
       </SafeAreaView>

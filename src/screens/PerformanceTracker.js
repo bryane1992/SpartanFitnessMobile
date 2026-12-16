@@ -175,7 +175,7 @@ export default function PerformanceTracker() {
         {!canSeeAdvancedStats ? (
           <TouchableOpacity style={styles.proGateBanner} onPress={() => presentPaywall()} activeOpacity={0.85}>
             <Text style={styles.proGateTitle}>UPGRADE TO PRO</Text>
-            <Text style={styles.proGateSub}>See full history, weight progression, and run trends</Text>
+            <Text style={styles.proGateSub}>Compare lifts, track weight progression and see run trends</Text>
             <Text style={styles.proGateCta}>UPGRADE</Text>
           </TouchableOpacity>
         ) : null}

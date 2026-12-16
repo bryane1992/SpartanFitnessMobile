@@ -38,6 +38,7 @@ function load(file) {
   if (/\.(jpg|gif|mp4)$/.test(filename)) return filename;
   if (cache.has(filename)) return cache.get(filename);
 
+  if (filename.endsWith('useSubscriptionStore.js')) return {__esModule:true,default:{getState:()=>({isPro:true,canUse:()=>true})}};
   if (filename.endsWith('accountStorage.js')) {
     const account={id:'fixture',filename:'fixture.db'};
     const prefs={__esModule:true,default:mocks['@react-native-async-storage/async-storage'],activeAccount:()=>account};
@@ -123,10 +124,13 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
     },
     useRef:current=>({current}),useEffect:fn=>fn(),useCallback:fn=>fn,
   };
+  let paid=true,displayed=workout;
   const imports={
     react,'react-native':{StyleSheet:{create:x=>x},PanResponder:{create:()=>({})},TouchableOpacity:'button',Text:'text'},
     '@react-navigation/native':{useFocusEffect(){}},
-    '../store/useWorkoutStore':()=>({todayWorkout:workout,selectedDate:'2026-12-14',
+    '../core/planAccess':load('../src/core/planAccess'),
+    '../store/useSubscriptionStore':selector=>selector({isPro:paid,canUse:()=>paid}),
+    '../store/useWorkoutStore':()=>({todayWorkout:displayed,previewStart:'2026-12-07',selectedDate:'2026-12-14',
       requestActiveRecovery:()=>load('../src/store/useWorkoutStore').default.getState().requestActiveRecovery()}),
     '../utils/units':{contentWidth:()=>390,displayWeight:x=>x,convertDistanceText:x=>x},
     '../core/planDates':{localDay:()=> '2026-12-14'},
@@ -141,6 +145,18 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
   function screen(){
     index=0;
     return nodes(mod.default({}));
+  }
+  if (!recoveryDay) {
+    paid=false;
+    displayed={...workout,date:'2026-12-14'};
+    const labels=()=>screen().filter(n=>n.type==='text').map(n=>n.children.join('')).join(' ');
+    assert.match(labels(),/Continue your training plan/);
+    assert(!screen().some(n=>n.props?.exercise));
+    displayed={...displayed,blocks:[{id:1,name:'Strength',exercises:[{name:'Bench press',actual_reps:'7'},{name:'Hidden exercise'}]}]};
+    const history=labels();
+    assert.match(history,/Bench press/);assert(!history.includes('Hidden exercise'));
+    paid=true;displayed=workout;
+    log('PASS Today hides day eight, exposes read-only actuals after expiry and restores subscribed workouts');
   }
   screen(); // expand workout blocks
   if (workout.is_rest_day) {
@@ -640,8 +656,11 @@ async function run() {
   assert(!rowsBefore[0].is_rest_day);
   const first=sql.prepare('SELECT id FROM plan_exercises ORDER BY id LIMIT 1').get().id;
   sql.prepare("UPDATE plan_exercises SET actual_reps='8' WHERE id=?").run(first);
+  const loggedRows=await data.getPlanOverview(result.planId);
+  assert.equal(rowsBefore[0].has_log,0);
+  assert.equal(loggedRows[0].has_log,1);
   await assert.rejects(moveUnstartedPlan(result.planId,tomorrow,today),/logs/);
-  assert.deepEqual(await data.getPlanOverview(result.planId),rowsBefore);
+  assert.deepEqual(await data.getPlanOverview(result.planId),loggedRows);
   sql.prepare('UPDATE plan_exercises SET actual_reps=NULL WHERE id=?').run(first);
   const shifted=await moveUnstartedPlan(result.planId,tomorrow,today);
   const newRows=await data.getPlanOverview(result.planId);

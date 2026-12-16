@@ -45,6 +45,8 @@
     <ul>
       <li><a href="https://supabase.com/privacy">Supabase</a> processes your email and credentials for login, confirmation and password resets. The app uses secure device storage for session credentials.</li>
       <li>Apple handles payment. <a href="https://www.revenuecat.com/privacy">RevenueCat</a> uses an account identifier, device and app information and purchase history to manage subscriptions, verify access and restore purchases. GritOS does not receive payment card numbers.</li>
+      <li>To understand subscription use, GritOS sends Supabase your account ID, date, product where applicable, and whether you previewed a plan, viewed membership options, started, cancelled or failed checkout, or restored access. We keep one entry per action and product each day and remove entries older than 90 days when new activity arrives.</li>
+      <li>RevenueCat sends GritOS subscription events such as trials, renewals, billing problems, cancellations and refunds. We store the event and account IDs, product, dates, trial status, amounts and estimated fee and tax rates in Supabase to track revenue and retention. These records stay linked to your account until deletion. Membership analytics exclude workout details, GPS routes and chat messages.</li>
       <li><a href="https://sentry.io/privacy/">Sentry</a> processes technical diagnostics to help identify errors. The app filters JavaScript reports to retain build information and code locations and omit exception messages, account details and interaction history. Network providers may receive technical information such as your IP address.</li>
     </ul>
     <h2>Optional cloud AI</h2>
@@ -54,7 +56,7 @@
     <h2>Reports you choose to share</h2>
     <p>When you send a coach issue, the preview and a reference are saved with your account in Supabase for support. You can include selected conversation text. Review the preview before sending. Copying a report places it on your device clipboard.</p>
     <h2>Retention and deletion</h2>
-    <p>Use Settings → Delete Account, or Account during setup. This permanently deletes your GritOS sign-in and associated live database records, including issue reports and usage records. After confirmation, the app removes local training data for this account from this phone. Other devices, exports and backups may still contain copies. Remove them separately.</p>
+    <p>Use Settings → Delete Account, or Account during setup. This permanently deletes your GritOS sign-in and associated live database records, including issue reports, membership events and usage records. After confirmation, the app removes local training data for this account from this phone. Other devices, exports and backups may still contain copies. Remove them separately.</p>
     <p>Deleting GritOS or your account does not cancel Apple billing. <a href="https://apps.apple.com/account/subscriptions">Manage subscriptions with Apple</a>. Payment, backup and diagnostic records may be retained separately by service providers for operational or legal purposes. Contact us below about access, correction, deletion or an issue with an older beta.</p>
 
     <hr class="divider" />

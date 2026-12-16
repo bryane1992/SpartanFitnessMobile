@@ -1,5 +1,16 @@
 import 'dotenv/config';
 
+// Expo extra is public. Never copy a RevenueCat server secret into the app.
+function publicStoreKey(key, prefix) {
+  if (!key) return undefined;
+  if (key.startsWith(prefix) || key.startsWith('test_')) return key;
+  throw Error('Use a public RevenueCat SDK key for the selected store.');
+}
+const iosKey = publicStoreKey(process.env.REVENUECAT_IOS_KEY, 'appl_');
+if (process.env.EAS_BUILD_PROFILE === 'production' && process.env.EAS_BUILD_PLATFORM === 'ios' && !iosKey?.startsWith('appl_')) {
+  throw Error('The production iOS build requires a RevenueCat Apple SDK key.');
+}
+
 export default {
   expo: {
     name: 'GritOS',
@@ -77,8 +88,8 @@ export default {
       },
       supabaseUrl: process.env.PROJECT_URL,
       supabaseAnonKey: process.env.ANON_KEY,
-      revenueCatApiKeyIos: process.env.REVENUECAT_IOS_KEY,
-      revenueCatApiKeyAndroid: process.env.REVENUECAT_ANDROID_KEY,
+      revenueCatApiKeyIos: iosKey,
+      revenueCatApiKeyAndroid: publicStoreKey(process.env.REVENUECAT_ANDROID_KEY, 'goog_'),
     },
   },
 };

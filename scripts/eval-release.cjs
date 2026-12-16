@@ -211,24 +211,67 @@ async function isolatedDatabases() {
   console.log('PASS real SQLite A to B to A with app database selection, sign-out lock and offline reopen');
 }
 
-async function paywall() {
+async function preview() {
+  const {firstPreviewDay,planAccess}=load('src/core/planAccess',{'./planDates':load('src/core/planDates')});
+  const start='2026-12-29';
+  const day={date:'2027-01-05'};
+  assert.equal(firstPreviewDay(null,start),start);
+  assert.equal(firstPreviewDay(start,'2027-02-03'),start);
+  assert.equal(firstPreviewDay(start,'2026-12-22'),'2026-12-22');
+  assert.equal(planAccess({date:'2027-01-04'},start,false),'open');
+  assert.equal(planAccess(day,start,false),'locked');
+  assert.equal(planAccess(day,start,true),'open');
+  assert.equal(planAccess({...day,has_log:1},start,false),'history');
+  assert.equal(planAccess({...day,blocks:[{exercises:[{actual_reps:'7'}]}]},start,false),'history');
+  assert.equal(planAccess({...day,blocks:[{amrap_rounds:'5'}]},start,false),'history');
+  assert.equal(planAccess({...day,blocks:[{exercises:[{sets:'4x10'}]}]},start,false),'locked');
+  const {stubs,map}=device();
+  const dates=load('src/core/planDates');
+  let generations=0;
+  const store=load('src/store/useWorkoutStore',{
+    zustand:require('zustand'),
+    '../core/planAccess':load('src/core/planAccess',{'./planDates':dates}),
+    '../core/planDates':dates,'../core/movePlan':{},
+    '../data/accountStorage':stubs['@react-native-async-storage/async-storage'],
+    './useSubscriptionStore':{getState:()=>({canUse:()=>false})},
+    '../data/database':{getWorkoutForDate:async()=>null,getPlanOverview:async()=>[]},
+    '../core/aiPlanGenerator':{generateAIPlan:async()=>({planId:++generations,startDate:start})}
+  }).default;
+  const generate=store.getState().generateNewPlan;
+  const pending=generate({planStartDate:start});
+  await assert.rejects(generate({planStartDate:start}),/Already generating/);
+  await pending;
+  assert.equal(map.get('planPreviewStart'),start);
+  assert.equal(generations,1);
+  assert.equal(store.getState().isGenerating,false);
+  console.log('PASS seven calendar days across year end, no reset on regeneration, paid unlock and partial history');
+}
+
+async function paywall(monthlyOnly=false) {
   const {code}=babel.transformFileSync(path.join(__dirname,'../src/screens/PaywallScreen.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']});
-  const state=[],alerts=[],bought=[];
+  const state=[],alerts=[],bought=[],events=[];
+  let eligible=2,skuOverride;
   let i=0,init=true,back=0,id='a',cancel=true,tier='free',restore=0;
   const react={
     useState:v=>{const k=i++;if(init)state[k]=v;return [state[k],x=>{state[k]=x;}];},
     useEffect:fn=>{if(init)queueMicrotask(fn);},createElement:(type,props,...children)=>({type,props,children})
   };
-  const pkgs=policy.plans.map((p,index)=>({identifier:index?'custom':'$rc_monthly',product:{
-    identifier:p.product,price:index?19.99:9.99,priceString:index?'$19.99':'$9.99'
+  const pkgs=policy.plans.filter(p=>!monthlyOnly||p.term==='month').map((p,index)=>({identifier:'package-'+index,product:{
+    identifier:p.product,price:p.usd,currencyCode:'USD',priceString:'$'+p.usd,
+    subscriptionPeriod:p.term==='year'?'P1Y':'P1M',introPrice:{cycles:1,price:0,period:'P1W'}
   }})).reverse();
   const deps={react,'react-native':{Alert:{alert:title=>alerts.push(title)},StyleSheet:{create:x=>x},Platform:{OS:'ios'}},
     '../data/accountStorage':{activeAccount:()=>({id:'a'})},'../core/subscriptions':subscriptions,
+    '../data/membershipEvents':{membershipEvent:(...args)=>events.push(args)},
     '../store/useSubscriptionStore':()=>({isLoading:false,refresh:async()=>tier,tier:'free'}),
     'react-native-purchases':{isConfigured:async()=>true,getAppUserID:async()=>id,
+      INTRO_ELIGIBILITY_STATUS:{INTRO_ELIGIBILITY_STATUS_ELIGIBLE:2},
+      checkTrialOrIntroductoryPriceEligibility:async ids=>Object.fromEntries(ids.map(k=>[k,{status:eligible}])),
       getOfferings:async()=>({current:{availablePackages:pkgs}}),
-      purchasePackage:async p=>{if(cancel)throw {userCancelled:true};bought.push(p.product.identifier);},
+      purchasePackage:async p=>{if(cancel)throw {userCancelled:true};bought.push(p.product.identifier);
+        return {customerInfo:{entitlements:{active:{[tier]:{isActive:true,expirationDate:new Date(Date.now()+86400000).toISOString(),
+          productIdentifier:skuOverride||p.product.identifier}}}}};},
       restorePurchases:async()=>{restore++;}}};
   const mod={};
   new Function('exports','require',code)(mod,id=>deps[id]||{});
@@ -239,32 +282,81 @@ async function paywall() {
       if(node?.props?.onPress)buttons.push(node.props);
       node?.children?.forEach(collect);
     };
-    collect(mod.default({navigation:{goBack(){back++;}}}));
+    const tree=mod.default({navigation:{goBack(){back++;}}});
+    collect(tree);
     init=false;
-    return {plans:buttons.filter(b=>b.accessibilityRole==='radio'),
+    return {rendered:JSON.stringify(tree),plans:buttons.filter(b=>b.accessibilityRole==='radio'),
       buy:buttons.find(b=>b.onPress.name==='handlePurchase').onPress,
       restore:buttons.find(b=>b.onPress.name==='handleRestore').onPress};
   }
   controls();await new Promise(resolve=>setImmediate(resolve));
   const menu=controls();
-  assert.equal(menu.plans.length,2);assert(menu.plans[0].accessibilityState.checked);
+  assert.match(menu.rendered,/Start 7-day free trial/);
+  if (monthlyOnly) {
+    assert.equal(menu.plans.length,2);
+    assert(!menu.rendered.includes('Annual'));
+    assert(!menu.rendered.includes('179.99'));
+    console.log('PASS only configured monthly products shown when annual packages are missing');
+    return;
+  }
+  assert.match(menu.rendered,/179.99/);
+  assert.match(menu.rendered,/269.99/);
+  assert.match(menu.rendered,/Continue with Free/);
+  assert.equal(menu.plans.length,4);assert(menu.plans[0].accessibilityState.checked);
   await menu.buy();assert(!alerts.length && !back && !bought.length);
   cancel=false;
   menu.plans[1].onPress();
   tier='pro';await controls().buy();
   assert.deepEqual(bought,['gritos_elite_monthly']);
-  assert.equal(alerts.pop(),'Purchase pending');assert.equal(back,0);
+  assert.equal(alerts.pop(),'Check your subscription');assert.equal(back,0);
   tier='elite';await controls().buy();
   assert.equal(back,1);
   tier='free';await controls().restore();assert.equal(back,1);
   tier='pro';await controls().restore();assert.equal(back,2);
   id='b';await controls().restore();await controls().buy();
   assert.equal(restore,2);assert.equal(bought.length,2);assert.equal(back,2);
+  id='a';tier='pro';menu.plans[2].onPress();
+  assert.match(controls().rendered,/179.99.year/);
+  skuOverride='gritos_pro_monthly';
+  await controls().buy();assert.equal(back,2);
+  skuOverride=null;eligible=1;await controls().buy();assert.equal(bought.length,3);
+  assert(!controls().rendered.includes('Start 7-day free trial'));
+  await controls().buy();
+  assert.equal(bought.at(-1),'gritos_pro_annual');assert.equal(back,3);
+  assert.deepEqual(events.filter(e=>e[0]==='paywall'),[['paywall']]);
+  assert(events.some(e=>e[0]==='cancelled'));
+  assert(events.some(e=>e[0]==='checkout' && e[1]==='gritos_pro_annual'));
   console.log('PASS paywall defaults, cancel, upgrade pending, success, restore, single dismissal and switched identity');
 }
 
 async function payments() {
+  // Isolate environment variables so a build guard never needs real credentials.
+  const config=babel.transformFileSync(path.join(__dirname,'../app.config.js'),{
+    configFile:false,babelrc:false,plugins:['@babel/plugin-transform-modules-commonjs']}).code;
+  function iosBuild(key,profile='production'){
+    const out={};
+    new Function('exports','require','process',config)(out,()=>({}),{env:{
+      EAS_BUILD_PROFILE:profile,EAS_BUILD_PLATFORM:'ios',REVENUECAT_IOS_KEY:key
+    }});
+    return out.default.expo.extra.revenueCatApiKeyIos;
+  }
+  assert.throws(()=>iosBuild('sk_fixture','preview'),/public RevenueCat/);
+  assert.throws(()=>iosBuild('test_fixture'),/Apple SDK key/);
+  assert.throws(()=>iosBuild(undefined),/Apple SDK key/);
+  assert.equal(iosBuild('test_fixture','preview'),'test_fixture');
+  assert.equal(iosBuild('appl_fixture'),'appl_fixture');
   const [pro,elite]=policy.plans;
+  const usd=policy.plans.map(plan=>({product:{identifier:plan.product,price:plan.usd,priceString:'$'+plan.usd,currencyCode:'USD'}}));
+  assert.deepEqual(usd.map(p=>p.product.price),[19.99,29.99,179.99,269.99]);
+  assert.equal(subscriptions.yearlySavings(usd[2],usd),25);
+  assert.equal(subscriptions.yearlySavings(usd[3],usd),25);
+  assert.equal(subscriptions.offeredPlans([{product:{...usd[0].product,price:9.99}}]).length,0);
+  assert.equal(subscriptions.offeredPlans([{product:{...usd[0].product,price:9.99}}],'ECU').length,1);
+  assert.equal(subscriptions.offeredPlans([{product:{...usd[2].product,subscriptionPeriod:'P1M'}}]).length,0);
+  for (const [period,price,cycles,status,expected] of [['P1W',0,1,2,true],['P7D',0,1,2,true],['P1W',0,1,0,false],['P1W',0,1,1,false],['P1W',1,1,2,false],['P1W',0,2,2,false],['P1M',0,1,2,false]]) {
+    const product={...usd[2].product,introPrice:{cycles,price,period}};
+    assert.equal(subscriptions.trialAvailable({product},{[product.identifier]:{status}},2),expected);
+  }
   const pkg=p=>({identifier:p.tier==='elite'?'custom':'$rc_monthly',product:{identifier:p.product,priceString:'$9.99',price:9.99}});
   assert.deepEqual(subscriptions.offeredPlans([pkg(elite),{},pkg(pro),pkg(pro),pkg({product:'unknown'})]),[pkg(pro),pkg(elite)]);
   const future=new Date(Date.now()+3600000).toISOString();
@@ -299,6 +391,40 @@ async function payments() {
   console.log('PASS RevenueCat product mapping, entitlement expiration, login, logout and stale refresh');
 }
 
+async function billing() {
+  const {membershipWebhook,billingRow}=load('supabase/functions/_shared/membershipWebhook',{'./aiPolicy.js':policy});
+  const {randomUUID}=require('node:crypto');
+  const key=randomUUID();
+  const env={get:k=>k==='RC_APP_ID'?'app':key};
+  const event={app_id:'app',id:randomUUID(),app_user_id:randomUUID(),environment:'PRODUCTION',store:'APP_STORE',
+    type:'RENEWAL',is_trial_conversion:true,price:19.99,product_id:'gritos_pro_monthly',period_type:'NORMAL',
+    event_timestamp_ms:Date.now(),expiration_at_ms:Date.now()+40000,subscriber_attributes:{notes:'SECRET'}};
+  const writes=new Map();
+  const db={from:table=>({upsert:async(row,options)=>{
+    assert.equal(table,'membership_billing');
+    assert.deepEqual(options,{onConflict:'event_id',ignoreDuplicates:true});
+    writes.set(row.event_id,row);
+    return {};
+  }})};
+  const send=(body,auth=key)=>membershipWebhook(new Request('https://test.invalid',{method:'POST',
+    headers:{authorization:'Bearer '+auth},body:JSON.stringify({event:body})}),db,env);
+  assert.equal((await send(event,randomUUID())).status,401);
+  for(const bad of [{environment:'SANDBOX'},{app_id:'other'},{store:'OTHER'},{product_id:'unknown'}])
+    assert.equal((await send({...event,...bad})).status,204);
+  assert(!writes.size);
+  assert.equal((await send(event)).status,204);
+  assert.equal((await send(event)).status,204);
+  assert.equal(writes.size,1);
+  const row=writes.get(event.id);
+  assert(!JSON.stringify(row).includes('SECRET'));
+  assert.equal(row.gross_usd,19.99);assert(row.converted);
+  const cancel={...event,type:'CANCELLATION'};
+  assert.equal(billingRow(cancel,'app').gross_usd,0);
+  assert.equal(billingRow({...cancel,price:-19.99},'app').gross_usd,-19.99);
+  assert.equal(billingRow({...event,price:null},'app').gross_usd,null);
+  console.log('PASS authenticated billing webhook, sandbox exclusion, redaction, retries, cancellation and refunds');
+}
+
 async function privacy() {
   const account=device().boot();
   await account.activateAccount('a');
@@ -330,6 +456,12 @@ async function privacy() {
 async function proxy() {
   const [pro]=policy.plans;
   const expires_date=new Date(Date.now()+300000).toISOString();
+  for (const plan of policy.plans) {
+    const customer={entitlements:{[plan.tier]:{product_identifier:plan.product,expires_date}},
+      subscriptions:{[plan.product]:{store:'app_store',period_type:'trial',is_sandbox:false,expires_date}}};
+    assert.equal(policy.verifiedPlan(customer),plan);
+    assert.equal(subscriptions.customerTier({entitlements:{active:{[plan.tier]:{isActive:true,productIdentifier:plan.product,expirationDate:expires_date}}}}),plan.tier);
+  }
   const record={store:'app_store',is_sandbox:false,expires_date};
   const subscriber={entitlements:{pro:{product_identifier:pro.product,expires_date}},subscriptions:{[pro.product]:record}};
   assert.equal(policy.verifiedPlan(subscriber),pro);
@@ -374,4 +506,4 @@ async function proxy() {
   console.log('PASS server verification, denied free/sandbox/refunded access, forged limits, quota, provider failure and numeric logging');
 }
 
-(async()=>{await appBoot();await accounts();await isolatedDatabases();await payments();await paywall();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{await appBoot();await accounts();await isolatedDatabases();await payments();await preview();await paywall(true);await paywall();await billing();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -22,6 +22,7 @@ async function run() {
       alter default privileges in schema public grant all on tables to authenticated,anon;
       ${readFileSync('supabase/migrations/20260413_initial_schema.sql','utf8')}
       ${readFileSync('supabase/migrations/20261216_release_access.sql','utf8')}
+      ${readFileSync('supabase/migrations/20261217_membership_analytics.sql','utf8')}
     `);
     const tables=['user_profiles','coach_messages','injuries','user_equipment','user_working_weights'];
     for (const id of [a,b]) {
@@ -56,9 +57,40 @@ async function run() {
     for (let i=0;i<60;i++) assert.ok(await reserve(a,'elite'));
     assert.equal(await reserve(a,'elite'),null);
     await db.exec('set role authenticated');
+    await denied('select public.membership_report()');
+    await denied('select * from public.membership_billing');
+    await denied('select * from public.membership_funnel');
+    await denied("select public.record_membership_event('"+a+"','preview',null)");
+    for(const id of [a,b]) {
+      await db.exec("set test.uid='"+id+"'");
+      for(let i=0;i<2;i++) await db.query("select public.record_membership_event($1,'paywall',null)",[id]);
+    }
+    await db.exec('set role service_role');
+    const write="insert into public.membership_billing(event_id,user_id,sku,kind,event_at,expires_at,trial,converted,gross_usd,commission,tax) values($1,$2,'gritos_pro_monthly',$3,now()-$4::int*interval '1 day',now()+interval '10 days',$5,$6,$7,0.3,0) on conflict do nothing";
+    for(const row of [['old',a,'INITIAL_PURCHASE',40,false,false,19.99],['renew',a,'RENEWAL',10,false,false,19.99],
+      ['trial',b,'INITIAL_PURCHASE',10,true,false,0],['paid',b,'RENEWAL',3,false,true,19.99],
+      ['paid',b,'RENEWAL',3,false,true,19.99],['refund',b,'CANCELLATION',1,false,false,-19.99]]) await db.query(write,row);
+    await db.exec("update ai_usage set tokens_in=1000,tokens_out=200");
+    const report=await value('select public.membership_report(5) as v');
+    assert.equal(report.funnel.viewers,2);
+    assert.equal(report.trial_starts,1);
+    assert.equal(report.paid_trial_conversions,1);
+    assert.equal(report.paid_renewals,1);
+    assert.equal(report.gross_sales_usd,39.98);
+    assert.equal(report.refunds_usd,19.99);
+    assert.equal(report.retention_pct,100);
+    assert.equal(report.active_paid,1);
+    assert.equal(report.estimated_ai_usd,0.164);
+    assert.equal(report.estimated_cash_balance_usd,8.43);
+    await db.exec("reset role; update public.membership_billing set tax=0.10 where event_id='renew'; set role service_role");
+    const taxed=await value('select public.membership_report(5) as v');
+    assert.equal(taxed.estimated_store_proceeds_usd,11.99);
+    assert.equal(taxed.estimated_cash_balance_usd,6.43);
+    console.log('PASS restricted analytics, idempotent receipts, trial conversions, retention, refunds and AI cost');
+    await db.exec('set role authenticated');
     assert.equal(await value('select public.delete_gritos_account($1) as v',[b]),true);
     await db.exec('reset role');
-    for (const t of [...tables,'ai_usage']) {
+    for (const t of [...tables,'ai_usage','membership_funnel','membership_billing']) {
       assert.equal(await value('select count(*)::int as v from '+t+' where user_id=$1',[b]),0);
       assert.ok(await value('select count(*)::int as v from '+t+' where user_id=$1',[a]));
     }

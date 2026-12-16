@@ -1,3 +1,5 @@
+import { firstPreviewDay } from '../core/planAccess';
+import useSubscriptionStore from './useSubscriptionStore';
 import {moveUnstartedPlan} from '../core/movePlan';
 import { localDay, addDays } from '../core/planDates';
 import { create } from 'zustand';
@@ -16,10 +18,21 @@ import {
 } from '../data/database';
 import { generateAIPlan } from '../core/aiPlanGenerator';
 
+const paid=()=>useSubscriptionStore.getState().canUse('planGeneration');
+async function rememberPreview(start,existing=false) {
+  const saved=await AsyncStorage.getItem('planPreviewStart');
+  // Give upgrades from earlier betas a preview beginning on the current day.
+  const first=existing && !saved && start<localDay()?localDay():start;
+  const date=saved && existing?saved:firstPreviewDay(saved,first);
+  if (date && saved!==date) await AsyncStorage.setItem('planPreviewStart',date);
+  return date;
+}
+
 const useWorkoutStore = create((set, get) => ({
   // Plan metadata
   currentPlanId: null,
   planStartDate: null,
+  previewStart:null,
   planEndDate: null,
   planPhases: [],
   totalWeeks: 0,
@@ -53,13 +66,14 @@ const useWorkoutStore = create((set, get) => ({
       let meta = activation?.metadata || await AsyncStorage.getItem('planMeta');
       if (meta) {
         let parsed = JSON.parse(meta);
-        if (parsed.ongoing && parsed.selections && !get().isGenerating) {
+        const previewStart=await rememberPreview(parsed.startDate,true);
+        if (paid() && parsed.ongoing && parsed.selections && !get().isGenerating) {
           const horizon = addDays(localDay(new Date(Date.now())),14);
           if (parsed.eventDate <= horizon) {
             set({isGenerating:true});
             try {
               const profile = JSON.parse(await AsyncStorage.getItem('userProfile') || activation.profile);
-              while (parsed.eventDate <= horizon) {
+              while (paid() && parsed.eventDate <= horizon) {
                 parsed = await generateAIPlan({...profile, planWeeks:0, hasRaceDate:false}, null, parsed);
                 await AsyncStorage.setItem('planMeta', JSON.stringify(parsed));
               }
@@ -69,6 +83,7 @@ const useWorkoutStore = create((set, get) => ({
         }
         set({
           currentPlanId: parsed.planId,
+          previewStart,
           planStartDate: parsed.startDate,
           planEndDate: parsed.eventDate,
           planPhases: parsed.phases,
@@ -201,6 +216,7 @@ const useWorkoutStore = create((set, get) => ({
         };
       });
 
+      if (!paid()) return;
       // Autoregulation: detect significant weight difference and prompt user
       // Rules:
       // - Only check when weight actually changed (not on reps-only updates)
@@ -275,6 +291,7 @@ const useWorkoutStore = create((set, get) => ({
   },
 
   confirmAdjustment: async () => {
+    if (!paid()) return set({pendingAdjustment:null});
     const pending = get().pendingAdjustment;
     if (!pending) return;
     try {
@@ -371,7 +388,8 @@ const useWorkoutStore = create((set, get) => ({
     set({isGenerating:true});
     try {
       const meta=await moveUnstartedPlan(currentPlanId,planStartDate,localDay());
-      set({planStartDate:meta.startDate,planEndDate:meta.eventDate,planPhases:meta.phases,selectedDate:meta.startDate});
+      const previewStart=await rememberPreview(meta.startDate);
+      set({previewStart,planStartDate:meta.startDate,planEndDate:meta.eventDate,planPhases:meta.phases,selectedDate:meta.startDate});
       try {
         const raw=await AsyncStorage.getItem('userProfile');
         const updates=[['planMeta',JSON.stringify(meta)]];
@@ -387,17 +405,23 @@ const useWorkoutStore = create((set, get) => ({
     if (get().isGenerating) throw new Error("Already generating a plan.");
     set({ isGenerating: true });
     try {
+      if (!paid()) {
+        const first=await AsyncStorage.getItem('planPreviewStart');
+        if(first && (userProfile.planStartDate||localDay())>=addDays(first,7))
+          throw Error('Your seven-day preview is complete. Choose Pro or Elite to generate a new plan.');
+      }
       if (onStatus) onStatus('Checking your equipment and schedule...');
       const result = await generateAIPlan(userProfile, onStatus, null, get().currentPlanId);
+      const previewStart=await rememberPreview(result.startDate);
       await AsyncStorage.multiSet([['planMeta', JSON.stringify(result)], ['userProfile', JSON.stringify(userProfile)], ['onboardingComplete', 'true']]);
 
       set({
         currentPlanId: result.planId,
+        previewStart,
         planStartDate: result.startDate,
         planEndDate: result.eventDate,
         planPhases: result.phases,
         totalWeeks: result.totalWeeks,
-        isGenerating: false,
         selectedDate: result.startDate,
       });
 
@@ -408,8 +432,9 @@ const useWorkoutStore = create((set, get) => ({
       return result;
     } catch (e) {
       console.error('Error generating plan:', e);
-      set({ isGenerating: false });
       throw e;
+    } finally {
+      set({ isGenerating: false });
     }
   },
 

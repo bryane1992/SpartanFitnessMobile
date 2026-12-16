@@ -1,3 +1,5 @@
+import {planAccess} from '../core/planAccess';
+import useSubscriptionStore from '../store/useSubscriptionStore';
 import { weekPhaseLabel, workoutFocus } from '../core/phaseCalculator';
 import { localDay } from '../core/planDates';
 import React, { useEffect, useState } from 'react';
@@ -25,12 +27,14 @@ export default function ProgressionPlan({ navigation }) {
     planDays,
     totalWeeks,
     currentPlanId,
-    planStartDate,
+    planStartDate, previewStart,
     planEndDate,
     loadPlanOverview,
     loadWorkoutForDate,
   } = useWorkoutStore();
 
+  const paid=useSubscriptionStore(s=>s.isPro);
+  const access=day=>planAccess(day,previewStart,paid);
   const [viewMode, setViewMode] = useState('week'); // 'week' | 'month' | 'phase'
   const [selectedWeek, setSelectedWeek] = useState(null);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -94,11 +98,12 @@ export default function ProgressionPlan({ navigation }) {
   }
 
   const weekDays = planDays.filter(d => d.week_number === selectedWeek);
-  const wodCount=weekDays.filter(d=>d.wod_type).length;
+  const wodCount=weekDays.filter(d=>d.wod_type && access(d)==='open').length;
   const currentPhase = planPhases.find(p => selectedWeek >= p.startWeek && selectedWeek <= p.endWeek);
 
   const handleDayPress = (day) => {
-    if (!day.is_rest_day) {
+    if (access(day)==='locked') return navigation.navigate('Paywall',{featureName:'Full training plan'});
+    if (!day.is_rest_day || access(day)==='history') {
       loadWorkoutForDate(day.date);
       navigation.navigate('Workout');
     }
@@ -220,6 +225,7 @@ export default function ProgressionPlan({ navigation }) {
         {weekDays.map(day => {
           const dayName = dayNames[day.day_of_week];
           const isToday = day.date === today;
+          const locked=access(day)==='locked';
 
           return (
             <TouchableOpacity
@@ -230,7 +236,7 @@ export default function ProgressionPlan({ navigation }) {
                 !!day.is_completed && styles.dayCardCompleted,
               ]}
               onPress={() => handleDayPress(day)}
-              disabled={!!day.is_rest_day}
+              disabled={!!day.is_rest_day && access(day)==='open'}
             >
               <View style={styles.dayCardLeft}>
                 <Text style={[styles.dayName, isToday && styles.dayNameToday]}>
@@ -241,9 +247,9 @@ export default function ProgressionPlan({ navigation }) {
 
               <View style={styles.dayCardCenter}>
                 <Text style={styles.dayTitle} numberOfLines={1}>
-                  {day.wod_name && /^(BENCHMARK|RETEST) · /.test(day.wod_name) ? day.wod_name : day.title}
+                  {locked?'Unlock with Pro':day.wod_name && /^(BENCHMARK|RETEST) · /.test(day.wod_name) ? day.wod_name : day.title}
                 </Text>
-                {!day.is_rest_day ? (
+                {!day.is_rest_day && !locked ? (
                   <Text style={[styles.dayPhase,day.focus==='mobility' && {color:'#59DBC0'},day.wod_type && {color:'#FF756B',fontWeight:'800'}]}>
                     {day.wod_type ? [
                       day.wod_name && !/^(BENCHMARK|RETEST) · /.test(day.wod_name) && !day.wod_name.includes(day.wod_type) ? day.wod_name : null,
@@ -254,7 +260,7 @@ export default function ProgressionPlan({ navigation }) {
               </View>
 
               <View style={styles.dayCardRight}>
-                {day.is_completed ? (
+                {locked ? <Text style={{color:'#ff675e',fontWeight:'700'}}>PRO</Text> : day.is_completed ? (
                   <Text style={styles.dayStatusCompleted}>{'\u2713'}</Text>
                 ) : day.is_rest_day ? (
                   <Text style={styles.dayStatus}>{'\u2014'}</Text>

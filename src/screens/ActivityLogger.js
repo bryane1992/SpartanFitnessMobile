@@ -43,7 +43,12 @@ export default function ActivityLogger({ navigation }) {
       <View style={{ flex: 1 }}>
       {/* Header */}
       <View style={s.header}>
-        <Text style={s.headerTitle}>LOG WORKOUT</Text>
+        <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}>
+          <Text style={s.headerTitle}>LOG WORKOUT</Text>
+          <TouchableOpacity accessibilityRole="button" style={{padding:10}} onPress={()=>navigation.navigate('GpsRunTracker',{manual:true})}>
+            <Text style={{color:'#59DBC0',fontWeight:'700'}}>GPS RUN</Text>
+          </TouchableOpacity>
+        </View>
         {weeklySummary ? (
           <Text style={s.headerSub}>
             {weeklySummary.planSessions} plan + {weeklySummary.customSessions} custom this week

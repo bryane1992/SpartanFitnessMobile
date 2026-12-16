@@ -809,6 +809,9 @@ export async function getPlanOverview(planId) {
     "(SELECT b.name FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_name, "+
     "(SELECT b.time_cap FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_cap, "+
     "(SELECT b.type FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
+    ',EXISTS (SELECT 1 FROM plan_blocks lb LEFT JOIN plan_exercises le ON le.plan_block_id=lb.id '+
+    'WHERE lb.plan_day_id=d.id AND (lb.amrap_rounds IS NOT NULL OR lb.wod_elapsed>0 OR le.is_completed=1 '+
+    "OR COALESCE(le.actual_weight,'')<>'' OR COALESCE(le.actual_reps,'')<>'')) AS has_log "+
     'FROM plan_days d WHERE d.plan_id = ? ORDER BY d.date',
     [planId]
   );

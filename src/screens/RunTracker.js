@@ -144,6 +144,7 @@ const SEGMENT_COLORS = {
 
 export default function RunTracker({ route, navigation }) {
   const isFocused = useIsFocused();
+  const manual=!!route?.params?.manual;
   const passedDate = route?.params?.date;
   const passedRunType = route?.params?.runType;
 
@@ -182,7 +183,7 @@ export default function RunTracker({ route, navigation }) {
 
   // Auto-detect planned run type and exercises for the given date
   useEffect(() => {
-    if (!isFocused) return;
+    if (!isFocused || manual) return;
     (async () => {
       try {
         const date = passedDate || localDay();
@@ -206,7 +207,7 @@ export default function RunTracker({ route, navigation }) {
         console.error('Error loading run type:', e);
       }
     })();
-  }, [isFocused, passedDate]);
+  }, [isFocused, passedDate, manual]);
 
   // Build segment list when run type or rounds change (only if no plan segments)
   useEffect(() => {
@@ -623,7 +624,7 @@ export default function RunTracker({ route, navigation }) {
         splits: JSON.stringify(finalSplits),
       });
       // Mark plan run exercises complete so TodayWorkout shows checkmarks
-      const cardioExes = await getCardioExercisesForDate(runDate);
+      const cardioExes = manual?[]:await getCardioExercisesForDate(runDate);
       if (cardioExes?.length) {
         for (const ex of cardioExes) {
           await completeExercise(ex.id, null, null);

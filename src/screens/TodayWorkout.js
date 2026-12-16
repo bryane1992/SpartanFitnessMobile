@@ -1,3 +1,5 @@
+import {planAccess,recordedExercise,recordedBlock} from '../core/planAccess';
+import useSubscriptionStore from '../store/useSubscriptionStore';
 import { workoutFocus } from '../core/phaseCalculator';
 import { localDay, addDays } from '../core/planDates';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
@@ -42,9 +44,11 @@ export default function TodayWorkout({ navigation }) {
     dismissHeavy,
     tellCharlieHeavy,
     requestActiveRecovery,
-    planStartDate, startPlanToday, isGenerating,
+    planStartDate, previewStart, startPlanToday, isGenerating,
   } = useWorkoutStore();
 
+  const paid=useSubscriptionStore(s=>s.canUse('planGeneration'));
+  const access=planAccess(workout,previewStart,paid);
   const blockRounds=useRef({});
   const [previousScore,setPreviousScore]=useState(null);
   const benchmark=workout?.blocks?.find(b=>/^(BENCHMARK|RETEST) · /.test(b.name));
@@ -195,6 +199,39 @@ export default function TodayWorkout({ navigation }) {
     </View>
   );
 
+  if (access!=='open') {
+    const history=access==='history';
+    return (
+      <SafeAreaView style={styles.container} {...swipeResponder.panHandlers}>
+        {dayNavContent}
+        <ScrollView contentContainerStyle={{padding:24,gap:14}}>
+          <Text style={{color:'#ff675e',fontWeight:'800',letterSpacing:1.2}}>{history?'WORKOUT HISTORY':'GRITOS PRO'}</Text>
+          <Text style={{color:'#fff',fontSize:26,fontWeight:'800'}}>{history?workout.title:'Continue your training plan'}</Text>
+          {history && <>
+            <Text style={{color:'#ccc'}}>{workout.is_completed?'Completed':'Partial workout'} · {workout.date}</Text>
+            {(workout.blocks||[]).filter(recordedBlock).map(block=><View key={block.id} style={{gap:6}}>
+              <Text style={{color:'#59DBC0',fontWeight:'700'}}>{block.name}</Text>
+              {!!block.amrap_rounds && <Text style={{color:'#fff'}}>Rounds · {block.amrap_rounds}</Text>}
+              {!!block.wod_elapsed && <Text style={{color:'#fff'}}>{block.wod_elapsed} seconds</Text>}
+              {(block.exercises||[]).filter(recordedExercise).map(ex=><Text key={ex.id} style={{color:'#fff'}}>
+                {[ex.name,ex.actual_reps && ex.actual_reps+' reps',ex.actual_weight && displayWeight(ex.actual_weight),ex.notes].filter(Boolean).join(' · ')}
+              </Text>)}
+            </View>)}
+          </>}
+          <Text style={{color:'#bbb',fontSize:16,lineHeight:24}}>
+            {history?'Your logged work stays available on Free.':'Free includes your first seven plan days. Unlock future workouts, progression and recovery with Pro or Elite.'}
+          </Text>
+          <TouchableOpacity style={styles.recoveryButton} onPress={()=>navigation.navigate('Paywall',{featureName:'Full training plan'})}>
+            <Text style={styles.recoveryButtonText}>View plans</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={{paddingVertical:12}} onPress={()=>navigation.navigate('Track')}>
+            <Text style={{color:'#fff',fontSize:16}}>Log a workout for free</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   if (isRestDay) {
     return (
       <SafeAreaView style={styles.container} {...swipeResponder.panHandlers}>
@@ -218,7 +255,7 @@ export default function TodayWorkout({ navigation }) {
   return (
     <SafeAreaView style={styles.container} {...swipeResponder.panHandlers}>
       <View style={styles.innerContainer}>
-      {pendingHeavy ? (
+      {paid && pendingHeavy ? (
         <View style={[styles.adjustmentPrompt, { borderLeftColor: '#FF851B', borderLeftWidth: 3 }]}>
           <Text style={styles.adjustmentPromptTitle}>WEIGHT CHECK</Text>
           <Text style={styles.adjustmentPromptText}>
@@ -234,7 +271,7 @@ export default function TodayWorkout({ navigation }) {
           </View>
         </View>
       ) : null}
-      {pendingAdjustment ? (
+      {paid && pendingAdjustment ? (
         <View style={styles.adjustmentPrompt}>
           <Text style={styles.adjustmentPromptTitle}>WEIGHT ADJUSTMENT</Text>
           <Text style={styles.adjustmentPromptText}>
@@ -251,7 +288,7 @@ export default function TodayWorkout({ navigation }) {
           </View>
         </View>
       ) : null}
-      {repSuggestion ? (
+      {paid && repSuggestion ? (
         <View style={styles.adjustmentPrompt}>
           <Text style={styles.adjustmentPromptTitle}>COACH SUGGESTION</Text>
           <Text style={styles.adjustmentPromptText}>{repSuggestion.message}</Text>
@@ -261,7 +298,7 @@ export default function TodayWorkout({ navigation }) {
                 key={i}
                 style={i === 0 ? styles.adjustmentBtnYes : styles.adjustmentBtnNo}
                 onPress={async () => {
-                  if (opt.type === 'reduce_weight') {
+                  if (useSubscriptionStore.getState().isPro && opt.type === 'reduce_weight') {
                     const prescribed = parseFloat(repSuggestion.options.find(o => o.newWeight)?.newWeight);
                     const original = parseFloat(workout?.blocks?.flatMap(b => b.exercises || []).find(e => e.id === repSuggestion.planExerciseId)?.weight);
                     if (prescribed > 0 && original > 0) {
@@ -386,6 +423,7 @@ export default function TodayWorkout({ navigation }) {
                       }}
                       onNamePress={() => setDetailExerciseId(exercise.exercise_id)}
                       onRepDropOff={(data) => {
+                        if (!paid) return;
                         const isCompound = /bench|squat|deadlift|row|press|clean|jerk|snatch/i.test(data.exerciseName);
                         const avgReps = Math.round(data.actualReps.reduce((a, b) => a + b, 0) / data.actualReps.length);
                         const weightNum = parseFloat(data.weight) || 0;

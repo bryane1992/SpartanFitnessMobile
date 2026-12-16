@@ -64,6 +64,20 @@ function MainTabsWithCoach() {
   const canUseCoach = useSubscriptionStore(s => s.canUse('aiCoach'));
   const presentPaywall = useSubscriptionStore(s => s.presentPaywall);
 
+  const paid=useSubscriptionStore(s=>s.isPro);
+  const currentPlanId=useWorkoutStore(s=>s.currentPlanId);
+  useEffect(()=>{
+    if (!paid || !currentPlanId) return;
+    const store=useWorkoutStore.getState();
+    // The initial auth check can finish after local storage has loaded.
+    store.loadPlanMeta().then(()=>{
+      if (useWorkoutStore.getState().currentPlanId===currentPlanId) {
+        store.loadPlanOverview();
+        if (!useWorkoutStore.getState().todayWorkout) store.loadTodayWorkout();
+      }
+    });
+  },[paid,currentPlanId]);
+
   const pending=useWorkoutStore(s=>s.pendingCoachMessage);
   useEffect(()=>{
     if (pending?.kind!=='mobility') return;

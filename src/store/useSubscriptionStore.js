@@ -11,7 +11,7 @@ export const ENTITLEMENT_ELITE = 'elite';
 
 export const TIER_FEATURES = {
   free: {
-    planGeneration: true,
+    planGeneration: false, // The free plan includes a seven-day preview.
     aiCoach: false,
     planReview: false,
     wodLogging: false,
@@ -19,7 +19,7 @@ export const TIER_FEATURES = {
   },
   pro: {
     planGeneration: true,
-    aiCoach: true,         // 20 msgs/week limit enforced by Supabase proxy
+    aiCoach: true,         // Shared cloud allowance enforced by the proxy
     planReview: false,
     wodLogging: true,
     advancedStats: true,
