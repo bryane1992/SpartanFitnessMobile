@@ -19,6 +19,12 @@ flowchart TD
 
 ### How Charlie understands a turn
 
+Charlie opens on the phone's local date from all five tabs, both libraries and the GPS tracker. `coachDay.js` uses the active plan ID and date to read SQLite, even while the Workout tab shows a different day. The header identifies the session. **Open** takes you to that workout except when using the GPS tracker. To work on another date, browse to it in Workout and tap **Use [day]** in chat. A recovery request launched directly from a rest day keeps that date. Asking about today brings you back to today's thread.
+
+Each account has its own database. The most recent 20 messages for a plan and day reload together. A changed workout invalidates saved options. An exact request for today's workout reads the saved blocks locally. Simple requests for a new session or active recovery use the same checked previews as the buttons. Requests with extra constraints still go through intent interpretation. Changes require confirmation.
+
+Cloud AI sharing allows up to eight recent messages and workout context to be sent for interpretation. The service records usage counts and token totals. It does not sync the chat transcript. To share an exchange with support, choose **Report issue**, turn on **Include this chat exchange**, review the preview and select **Send to GritOS**.
+
 The authenticated proxy passes the last eight messages and a bounded plan window to Claude Haiku. The model returns one JSON object. For example, “my legs are toast” and “yesterday’s squats destroyed me” can both map to `{"intent":"fatigue","region":"lower","severity":"moderate"}`. The model can also ask for clarification, identify a swap, identify an exercise and direction, constrain a new session, or answer a general question. `coachIntent.js` rejects unknown fields, invalid dates and arbitrary model-supplied quantities or approvals.
 
 `semanticCoach.js` carries the relevant restriction through follow-ups in the selected plan and date. A correction ends conversational fatigue without clearing injury records. New pain takes priority over a choice. A paraphrased selection can highlight a verified option and asks for confirmation. Only explicit, unambiguous replies resolved on the device can save directly. Exact approvals, Recovery workout, Swap days, New workout and Short on time can run without a model request.

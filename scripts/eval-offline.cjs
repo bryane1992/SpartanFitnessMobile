@@ -165,7 +165,10 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
       if (!previous || deps.some((v,j)=>v!==previous[j])) effects.push(f);
     }
   };
-  const state={currentPlanId:followPlan,loadTodayWorkout:async()=>{workout=await day(tuesday);},loadPlanOverview:async()=>{refresh++;},
+  const {coachFocus,coachThread,readCoachDay,asksForWorkout,directSessionRequest,missingCoachDay,workoutBrief}=load('../src/core/coachDay');
+  let focus={date:tuesday,today:tuesday},sessionId='chat-swap-screen';
+  const state={currentPlanId:followPlan,selectedDate:tuesday,todayWorkout:original,
+    loadTodayWorkout:async()=>{workout=state.todayWorkout=await day(state.selectedDate);},loadPlanOverview:async()=>{refresh++;},
     clearPendingCoachMessage:()=>{state.pendingCoachMessage=null;}};
   class Tuesday extends Date {constructor(...args){super(...(args.length?args:[tuesday+'T12:00:00']));}}
   const deps={
@@ -183,13 +186,18 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
         return {intent:'fatigue',region:'lower',severity:'moderate'};
       throw Error('Network unavailable');
     }},
-    '../core/planDates':{localDay:()=>tuesday}
+    '../core/planDates':{...load('../src/core/planDates'),localDay:()=>tuesday}
   };
   const mod={};
   new Function('require','exports','Date',code)(id=>deps[id]||load(id.replace(/^\.\.\//,'../src/')),mod,Tuesday);
   const render=(visible=true)=>{
     index=0;
-    const root=mod.default({visible,workout,sessionId:'chat-swap-screen'});
+    const root=mod.default({visible,planId:followPlan,focus,sessionId,
+      onChangeDay(date,turn){
+        focus={...focus,date,turn:turn && {...turn,planId:followPlan}};
+        sessionId=coachThread(followPlan,date);
+      },
+      onConsumeTurn(){focus={...focus,turn:null};}});
     for (const effect of effects.splice(0)) effect();
     const nodes=[];
     function visit(v){if(Array.isArray(v))v.forEach(visit);else if(v?.children){nodes.push(v);visit(v.children);}}
@@ -207,6 +215,76 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     await press('SEND');
   };
   const screen=()=>render().filter(n=>n.type==='text').map(n=>n.children.join('')).join('\n');
+  if (!blocked) {
+    // Settings opens while the Workout tab is looking at another day or has no cached row.
+    const open=async route=>{
+      focus=coachFocus(state,route,null,tuesday);
+      sessionId=coachThread(followPlan,focus.date);
+      await remount();
+    };
+    state.selectedDate=wednesday;
+    state.todayWorkout=null;
+    assert.equal(await readCoachDay(null,tuesday),null);
+    assert.equal(await readCoachDay('other-plan',tuesday),null);
+    assert(!asksForWorkout('What is my workout for today if my knee hurts?'));
+    assert(!directSessionRequest('Change my workout for today because my knee hurts'));
+    assert(!directSessionRequest('Give me a recovery workout today with no leg exercises'));
+    assert.match(missingCoachDay({...state,planStartDate:wednesday},tuesday,tuesday),/plan starts/);
+    assert.match(workoutBrief({...original,is_rest_day:1},tuesday),/Rest day/);
+    assert.match(workoutBrief({...original,is_completed:1},tuesday),/Completed/);
+    await open('Settings');
+    const thread=sessionId;
+    assert.equal(thread,'coach-'+followPlan+'-'+tuesday);
+    await send('What is my workout for today?');
+    assert.match(screen(),/Today · QUAD DESTROYER\n\nMAIN LIFTS/);
+    assert.doesNotMatch(screen(),/PULL NATION/);
+    state.todayWorkout=tomorrow;
+    for (const route of ['Track','Stats','Progress','Workout','Settings']) {
+      await open(route);
+      assert.equal(sessionId,thread);
+      assert.match(screen(),/What is my workout for today\?/);
+      assert.equal(focus.other,route==='Workout'?wednesday:null);
+    }
+    await send('Can you give me a recovery workout for today?');
+    assert.match(screen(),/Active recovery · 10 min/);
+    assert.deepEqual(await day(tuesday),original);
+    await open('Workout');
+    assert.match(screen(),/Can you give me a recovery workout for today\?/);
+    await press('Let Charlie decide');
+    assert.equal((await day(tuesday)).focus,'mobility');
+    assert.deepEqual(await day(wednesday),tomorrow);
+    assert.equal(state.selectedDate,wednesday);
+    await press('Today’s workout');
+    assert.match(screen(),/Today · Active recovery/);
+    await press('UNDO');
+    assert.deepEqual(await day(tuesday),original);
+    await send('Change my workout for today');
+    assert.match(screen(),/Only this workout would change/);
+    await press('Keep my workout');
+    await press('Use Wednesday');
+    await remount();
+    assert.match(screen(),/Wednesday, Dec 16 · PULL NATION/);
+    assert.doesNotMatch(screen(),/QUAD DESTROYER/);
+    await send('What’s my workout today?');
+    assert.equal(sessionId,thread);
+    await remount();
+    render();
+    await new Promise(r=>setImmediate(r));
+    assert.match(screen(),/What’s my workout today\?\nToday · QUAD DESTROYER/);
+    assert.equal(calls,0);
+    const rest={...state,todayWorkout:{...tomorrow,is_rest_day:1}};
+    assert.equal(coachFocus(rest,'Workout',{dayId:tomorrow.id},tuesday).date,wednesday);
+    assert.equal(coachFocus(rest,'Workout',{dayId:original.id},tuesday),null);
+    assert.equal(coachFocus(state,'Settings',null,wednesday).date,wednesday);
+    assert.notEqual(coachThread(followPlan,wednesday),thread);
+    assert.notEqual(coachThread('new-plan',tuesday),thread);
+    log('PASS Charlie across all tabs, uncached and off-date workouts, saved thread, today read, recovery, change, undo and explicit date routing');
+    sessionId='chat-swap-screen';
+    state.selectedDate=tuesday;
+    state.todayWorkout=workout=original;
+    refresh=0;
+    focus=coachFocus(state,'Workout',null,tuesday);
+  }
   await remount();
   await send(message);
   assert.match(screen(),/Using local rules/);
@@ -275,6 +353,8 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     const beforeRecovery=calls;
     render(false);
     state.pendingCoachMessage={kind:'mobility',dayId:workout.id};
+    render();
+    await new Promise(r=>setImmediate(r));
     render();
     await new Promise(r=>setImmediate(r));
     assert.equal(state.pendingCoachMessage,null);

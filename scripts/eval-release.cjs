@@ -32,9 +32,66 @@ function device(initial={}) {
   return {map,stubs,boot:()=>load('src/data/accountStorage',stubs)};
 }
 
+// Run the actual global launcher with no mounted Workout screen. A tab switch
+// may change the viewed date but must not change today's thread.
+async function globalCoach(code) {
+  const today='2026-12-17',later='2026-12-19';
+  const dates={localDay:()=>today};
+  const day=load('src/core/coachDay',{'./planDates':dates,'../data/database':{}});
+  const slots=[],events=[];
+  let index,route='Settings';
+  const state={currentPlanId:'alpha',selectedDate:later,todayWorkout:null,
+    loadWorkoutForDate:async date=>events.push(date)};
+  const store=Object.assign(select=>select(state),{getState:()=>state});
+  const nav={getCurrentRoute:()=>({name:route}),navigate:(...args)=>events.push(args)};
+  const deps={
+    react:{useState(value){
+      const i=index++;
+      if(i>=slots.length) slots.push(value);
+      return [slots[i],next=>{slots[i]=typeof next==='function'?next(slots[i]):next;}];
+    },createElement:(type,props,...children)=>({type,props,children}),useEffect:()=>{}},
+    'react-native':{StyleSheet:{create:s=>s},TouchableOpacity:'button'},
+    '@react-navigation/bottom-tabs':{createBottomTabNavigator:()=>({})},
+    '@react-navigation/stack':{createStackNavigator:()=>({})},
+    '@sentry/react-native':{init(){},wrap:x=>x},
+    './src/navigation/navigationRef':{navigationRef:{current:nav}},
+    './src/core/planDates':dates,'./src/core/coachDay':day,
+    './src/store/useWorkoutStore':store,
+    './src/store/useSubscriptionStore':selector=>selector({canUse:()=>true,isPro:true}),
+    './src/components/CoachChat':'chat'
+  };
+  const launcher=new Function('exports','require',code+'\nreturn CoachLauncher;')({},id=>deps[id]||{});
+  const render=()=>{index=0;return launcher({routeName:route,children:'stack'}).children;};
+  const press=()=>render().find(v=>v?.type==='button').props.onPress();
+  const chat=()=>render().find(v=>v?.type==='chat').props;
+  press();
+  assert.equal(chat().focus.date,today);
+  assert.equal(chat().sessionId,'coach-alpha-'+today);
+  const key=chat().key;
+  chat().onClose();
+  state.todayWorkout={plan_id:'alpha',date:later};
+  for (route of ['Track','Progress','Stats','ExerciseLibrary','WodLibrary','GpsRunTracker']) {
+    press();
+    assert.equal(chat().key,key);
+    assert.equal(chat().focus.date,today);
+    assert.equal(!!chat().onOpenWorkout,route!=='GpsRunTracker');
+    chat().onClose();
+  }
+  for (route of ['Paywall','Onboarding']) assert(!render().some(v=>v?.type==='button'));
+  route='Workout';
+  press();
+  assert.equal(chat().key,key);
+  assert.equal(chat().focus.other,later);
+  await chat().onOpenWorkout();
+  assert.deepEqual(events,[today,['Main',{screen:'Workout'},{pop:true}]]);
+  assert.equal(chat().visible,false);
+  console.log('PASS global Charlie launcher, Settings to Workout thread and direct link to the correct date');
+}
+
 async function appBoot() {
   const {code}=babel.transformFileSync(path.join(__dirname,'../App.js'),{configFile:false,babelrc:false,
     plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']});
+  await globalCoach(code);
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
   const session={user:{id:'fixture',email:'sensitive@email.invalid'}};
   for (const mode of ['login','restored','reset','confirm','failure']){

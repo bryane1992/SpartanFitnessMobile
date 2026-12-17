@@ -18,6 +18,8 @@ import { initDatabase } from './src/data/database';
 import useWorkoutStore from './src/store/useWorkoutStore';
 import useSubscriptionStore from './src/store/useSubscriptionStore';
 import CoachChat from './src/components/CoachChat';
+import {coachFocus,coachThread} from './src/core/coachDay';
+import {localDay} from './src/core/planDates';
 import Auth from './src/screens/Auth';
 
 // Import screens
@@ -58,9 +60,9 @@ Sentry.init({
 const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
 
-function MainTabsWithCoach() {
+function CoachLauncher({children,routeName}) {
   const [coachVisible, setCoachVisible] = useState(false);
-  const workout = useWorkoutStore(s => s.todayWorkout);
+  const [focus,setFocus] = useState(null);
   const canUseCoach = useSubscriptionStore(s => s.canUse('aiCoach'));
   const presentPaywall = useSubscriptionStore(s => s.presentPaywall);
 
@@ -81,35 +83,57 @@ function MainTabsWithCoach() {
   const pending=useWorkoutStore(s=>s.pendingCoachMessage);
   useEffect(()=>{
     if (pending?.kind!=='mobility') return;
-    if (pending.dayId!==workout?.id || !canUseCoach) {
+    const day=coachFocus(useWorkoutStore.getState(),'Workout',pending);
+    if (!day || !canUseCoach) {
       useWorkoutStore.getState().clearPendingCoachMessage();
       if (!canUseCoach) presentPaywall();
       return;
     }
+    setFocus(day);
     setCoachVisible(true);
-  },[pending,workout?.id,canUseCoach,presentPaywall]);
+  },[pending,canUseCoach,presentPaywall]);
 
   const handleCoachPress = () => {
+    setFocus(coachFocus(useWorkoutStore.getState(),routeName));
     setCoachVisible(true);
   };
 
+  const changeCoachDay = (date,turn) => {
+    setFocus({...focus,today:localDay(),date,turn:turn && {...turn,planId:currentPlanId}});
+  };
+  const openWorkout = async () => {
+    const store=useWorkoutStore.getState();
+    if (store.currentPlanId!==currentPlanId || store.isGenerating) return;
+    await store.loadWorkoutForDate(focus.date);
+    if (useWorkoutStore.getState().currentPlanId!==currentPlanId) return;
+    setCoachVisible(false);
+    navigationRef.current?.navigate('Main',{screen:'Workout'},{pop:true});
+  };
+  const thread=focus && coachThread(currentPlanId,focus.date);
+  const enabled=['Workout','Track','Stats','Progress','Settings','ExerciseLibrary','WodLibrary','GpsRunTracker'].includes(routeName);
   return (
     <View style={{ flex: 1 }}>
-      <MainTabs />
-      <TouchableOpacity
+      {children}
+      {enabled && <TouchableOpacity
         style={styles.globalCoachFab}
+        accessibilityRole="button"
+        accessibilityLabel="Ask Coach Charlie"
         onPress={handleCoachPress}
         activeOpacity={0.8}
       >
         <Image source={COACH_IMAGE} style={styles.globalCoachFabImage} />
-      </TouchableOpacity>
-      <CoachChat
-        visible={coachVisible}
+      </TouchableOpacity>}
+      {focus && <CoachChat
+        visible={enabled && coachVisible}
         onClose={() => setCoachVisible(false)}
-        workout={workout}
-        key={workout?.plan_id + '-' + workout?.date}
-        sessionId={['coach',workout?.plan_id || 'none',workout?.date || new Date().toISOString().slice(0,10)].join('-')}
-      />
+        key={thread}
+        sessionId={thread}
+        planId={currentPlanId}
+        focus={focus}
+        onOpenWorkout={routeName==='GpsRunTracker' ? null : openWorkout}
+        onChangeDay={changeCoachDay}
+        onConsumeTurn={()=>setFocus(prev=>prev===focus ? {...prev,turn:null} : prev)}
+      />}
     </View>
   );
 }
@@ -206,6 +230,8 @@ export default Sentry.wrap(function App() {
   const [hasOnboarded, setHasOnboarded] = useState(false);
   const [recovery,setRecovery]=useState(false);
   const [problem,setProblem]=useState('');
+  const [routeName,setRouteName]=useState(null);
+  const trackRoute=()=>setRouteName(navigationRef.current?.getCurrentRoute()?.name);
   const deleting=React.useRef(false);
 
   useEffect(()=>{
@@ -318,19 +344,21 @@ export default Sentry.wrap(function App() {
 
   return (
     <DeleteContext.Provider value={()=>{deleting.current=true;setProblem('Finishing account deletion. If this screen remains open, reopen GritOS to complete cleanup.');}}>
-    <NavigationContainer key={session.user.id} ref={navigationRef}>
+    <NavigationContainer key={session.user.id} ref={navigationRef} onReady={trackRoute} onStateChange={trackRoute}>
       <StatusBar style="light" />
+      <CoachLauncher routeName={routeName}>
       <Stack.Navigator
         screenOptions={{ headerShown: false }}
         initialRouteName={hasOnboarded ? 'Main' : 'Onboarding'}
       >
         <Stack.Screen name="Onboarding" component={Onboarding} />
-        <Stack.Screen name="Main" component={MainTabsWithCoach} />
+        <Stack.Screen name="Main" component={MainTabs} />
         <Stack.Screen name="ExerciseLibrary" component={ExerciseDictionary} />
         <Stack.Screen name="WodLibrary" component={WodLibrary} />
         <Stack.Screen name="GpsRunTracker" component={RunTracker} options={{ headerShown: true, title: 'GPS Run', headerStyle: { backgroundColor: '#0A0A0A' }, headerTintColor: '#fff' }} />
         <Stack.Screen name="Paywall" component={PaywallScreen} options={{ presentation: 'modal', headerShown: false }} />
       </Stack.Navigator>
+      </CoachLauncher>
     </NavigationContainer>
     </DeleteContext.Provider>
   );

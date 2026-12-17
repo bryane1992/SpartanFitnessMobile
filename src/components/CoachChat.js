@@ -25,13 +25,16 @@ import { coachReport, decisionRecord, failureCode } from '../core/coachDiagnosti
 import { sendCoachReport } from '../data/coachReports';
 import { trainingCatalog } from '../core/trainingCatalog';
 import { catalogSlot } from '../core/benchmarkPlan';
-import { localDay } from '../core/planDates';
+import { localDay, addDays } from '../core/planDates';
+import { asksForWorkout, directSessionRequest, missingCoachDay, readCoachDay, workoutBrief } from '../core/coachDay';
+import { dayLabel } from '../core/daySwaps';
 import useWorkoutStore from '../store/useWorkoutStore';
 import { buildExerciseMenu } from '../core/menuBuilder';
 import { detectArchetype, adjustArchetypeForEquipment } from '../core/archetypes';
 
 const QUICK_ACTIONS = [
   { label: 'Recovery workout', shortcut: {intent:'session',kind:'mobility'}, prompt: 'Build a recovery workout for today' },
+  { label: 'Today’s workout', prompt: 'What is my workout for today?' },
   { label: 'Injury flags', review: true },
   { label: 'New workout', shortcut: {intent:'session',kind:'any'}, prompt: 'Build a different workout for today' },
   { label: 'Swap days', shortcut: {intent:'swap_days'}, prompt: 'Swap full days' },
@@ -43,7 +46,9 @@ const QUICK_ACTIONS = [
   { label: 'Form check', prompt: 'Give me form cues for my current exercise.' },
 ];
 
-export default function CoachChat({ visible, onClose, workout, sessionId }) {
+export default function CoachChat({ visible, onClose, planId, sessionId, focus, onChangeDay, onConsumeTurn, onOpenWorkout }) {
+  const {date,today,other,turn}=focus;
+  const [workout,setWorkout]=useState(null);
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [report,setReport]=useState(null);
@@ -64,41 +69,65 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
   }, []);
 
   useEffect(() => {
+    if (busy.current) return;
+    if (!visible || !canUseCoach) { setReady(false); return; }
     let active=true;
-    getCoachMessages(sessionId).then(rows=>{
-      if(active) setMessages(rows.map(({role,content,actions},i)=>{
+    setReady(false);
+    Promise.all([readCoachDay(planId,date),getCoachMessages(sessionId)]).then(([current,rows])=>{
+      if (!active) return;
+      setWorkout(current);
+      setMessages(rows.map(({role,content,actions},i)=>{
         if (role==='assistant' && actions) {
           try {
             const saved=JSON.parse(actions);
             if(saved.version===1 && (i!==rows.length-1 || !saved.options?.length))
               return {role,content,options:saved.options,signal:saved.signal,fallback:saved.fallback,diagnostic:saved.diagnostic};
-            if(saved.version===1 && saved.context?.workout?.id===workout?.id &&
-                JSON.stringify(saved.context.workout)===JSON.stringify(workout)) return {role,content,...saved};
+            if(saved.version===1 && current && saved.context?.today===localDay() &&
+                JSON.stringify(saved.context.workout)===JSON.stringify(current)) return {role,content,...saved};
             if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.',diagnostic:saved.diagnostic};
           } catch {}
         }
         return {role,content};
       }));
-    }).catch(()=>{}).finally(()=>{if(active) setReady(true);});
+      setReady(true);
+    }).catch(()=>{
+      if(active) setMessages([{role:'assistant',content:'I couldn’t load your workout and chat. Close Charlie and try again. Your plan is unchanged.'}]);
+    });
     return ()=>{active=false;};
-  },[sessionId]);
+  },[sessionId,visible,canUseCoach]);
 
   useEffect(()=>{
-    if(!ready || !visible || !canUseCoach) return;
+    if(!ready || !visible || !canUseCoach || busy.current) return;
     const store=useWorkoutStore.getState();
-    if(store.pendingCoachMessage) {
+    if (turn) {
+      onConsumeTurn();
+      if (turn.planId===planId && date===localDay()) sendMessage(turn.text,turn.shortcut,true);
+    } else if(store.pendingCoachMessage) {
       const message=store.pendingCoachMessage;
       store.clearPendingCoachMessage();
       if (message.kind==='mobility') {
         if (message.dayId===workout?.id) sendMessage('Show recovery workouts for this rest day',{intent:'session',kind:'mobility'});
       } else sendMessage(message);
     }
-  },[ready,visible,canUseCoach]);
+  },[ready,visible,canUseCoach,turn]);
 
-  const sendMessage = async (text,shortcut) => {
+  const sendMessage = async (text,shortcut,forwarded=false) => {
     if (!text.trim() || !ready || !canUseCoach || busy.current || isLoading) return;
+    const todayStr=localDay();
+    const saysToday=/\btoday(?:['’]?s)?\b/i.test(text);
+    if (today!==todayStr) {
+      if (saysToday && date!==todayStr) return onChangeDay(todayStr,{text,shortcut});
+      onChangeDay(todayStr);
+      Alert.alert('It’s a new day','Check today’s workout and send your request again. Nothing changed.');
+      return;
+    }
+    if (date!==todayStr && saysToday) {
+      onChangeDay(todayStr,{text,shortcut});
+      return;
+    }
 
-    const pending=messages[messages.length-1];
+    // A request forwarded from a different date cannot confirm unseen options.
+    const pending=forwarded ? null : messages[messages.length-1];
     const choice=resolveChoice(pending,text);
     if (choice) {
       setInputText('');
@@ -121,8 +150,21 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         const diagnostic=decisionRecord('choice','clarify',{reply:pending});
         await saveCoachMessage(sessionId,'assistant',content,{version:1,context:pending.context,options:pending.options,signal:pending.signal,diagnostic});
         setMessages(prev=>[...prev,{...pending,content,diagnostic}]);
-        busy.current=false;
-        setIsLoading(false);
+        return;
+      }
+
+      const state=useWorkoutStore.getState();
+      if (state.currentPlanId!==planId || state.isGenerating) throw Error('Schedule changed');
+      // The selected date in the Workout tab is only a view. Resolve this
+      // conversation's actual day again for every request, including follow-ups.
+      const workout=await readCoachDay(planId,date);
+      if (!mountedRef.current) return;
+      setWorkout(workout);
+      if (asksForWorkout(text) || !workout) {
+        const content=workout ? workoutBrief(workout,todayStr) : missingCoachDay(state,date,todayStr);
+        const diagnostic=decisionRecord('shortcut','reply',{intent:'answer',workout});
+        await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic});
+        setMessages(prev=>[...prev,{role:'assistant',content,diagnostic}]);
         return;
       }
 
@@ -176,14 +218,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
       // Load plan rationales for coach awareness
       let rationales = null;
-      try {
-        const planMeta = await AsyncStorage.getItem('planMeta');
-        if (planMeta) {
-          let parsedMeta;
-          try { parsedMeta = JSON.parse(planMeta); } catch { parsedMeta = null; }
-          if (parsedMeta?.planId) rationales = await getPlanRationales(parsedMeta.planId);
-        }
-      } catch {}
+      try { rationales=await getPlanRationales(planId); } catch {}
 
       // Load available WODs for swap suggestions
       let availableWods = [];
@@ -206,8 +241,6 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       } catch {}
 
       // Load this week's schedule for day-swap awareness
-      const now = new Date();
-      const todayStr = new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
       let weekSchedule = [];
       let tomorrowWorkout = null;
       try {
@@ -216,12 +249,11 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         // Get 7 days starting from today
         weekSchedule = await db.getAllAsync(
           `SELECT date, title, is_rest_day FROM plan_days WHERE plan_id = ? AND date >= ? ORDER BY date LIMIT 7`,
-          [workout?.plan_id || "",todayStr]
+          [planId,todayStr]
         );
         // Tomorrow's full workout for detailed context
-        if (weekSchedule.length > 1) {
-          tomorrowWorkout = await getWorkoutForDate(weekSchedule[1].date,workout?.plan_id);
-        }
+        const next=weekSchedule.find(d=>d.date===addDays(todayStr,1));
+        if (next) tomorrowWorkout = await getWorkoutForDate(next.date,planId);
       } catch {}
 
       let recentActualWeights = [];
@@ -229,8 +261,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
       let fullPlanContext = [];
       try {
-        const { currentPlanId } = require('../store/useWorkoutStore').default.getState();
-        if (currentPlanId) fullPlanContext = await getFullPlanContext(currentPlanId);
+        fullPlanContext = await getFullPlanContext(planId);
       } catch {}
 
       // Look up any WOD mentioned by name in user's message
@@ -266,7 +297,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         mentionedWod,
       };
 
-      const local=shortcut?.intent==='swap_days' ? {...shortcut,source:workout?.date} : shortcut;
+      const local=shortcut?.intent==='swap_days' ? {...shortcut,source:workout.date} : shortcut || directSessionRequest(text);
       const reply=await prepareChatTurn(context,text.trim(),messages,onFallback=>requestCoachIntent(
         newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})),context,tier,onFallback
       ),local);
@@ -277,7 +308,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
     } catch (e) {
       if (!mountedRef.current) return;
       const msg = e.message || '';
-      const content = msg.includes('401') || msg.includes('authenticated')
+      const content = msg==='Schedule changed' ? 'Your plan is changing. Please try again when it finishes.'
+        : msg.includes('401') || msg.includes('authenticated')
         ? 'I couldn’t verify your coach session. Check your sign-in and try again.'
         : msg.includes('403') || msg.includes('Pro subscription')
         ? 'AI Coach requires a Pro subscription. Upgrade in Settings to unlock.'
@@ -287,15 +319,19 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       const diagnostic=decisionRecord(shortcut?'shortcut':'request','failed',{reason:failureCode(e)});
       await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic}).catch(()=>{});
       setMessages(prev=>[...prev,{role:'assistant',content,diagnostic}]);
+    } finally {
+      busy.current=false;
+      if (mountedRef.current) setIsLoading(false);
     }
-
-    busy.current=false;
-    if (!mountedRef.current) return;
-    setIsLoading(false);
   };
 
   const handleChoice = async (option, index, reply) => {
     if (busy.current || !ready) return;
+    if (today!==localDay()) {
+      onChangeDay(localDay());
+      Alert.alert('It’s a new day','Ask for fresh options. Nothing changed.');
+      return;
+    }
     busy.current=true;
     setIsLoading(true);
     try {
@@ -314,7 +350,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         diagnostic=decisionRecord('choice','kept');
         await saveCoachMessage(sessionId,'assistant',content,{version:1,diagnostic});
       } else {
-        if (messages[index].context.today!==localDay() || workout.plan_id!==useWorkoutStore.getState().currentPlanId)
+        const ctx=messages[index].context;
+        if (ctx.today!==localDay() || ctx.workout.date!==date || ctx.workout.plan_id!==planId ||
+            planId!==useWorkoutStore.getState().currentPlanId)
           throw new Error('Schedule changed');
         const receipt=await commitChoice(option.actions,messages[index].context,sessionId);
         setUndoStack(prev=>[...prev.slice(-4),receipt]);
@@ -325,6 +363,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
       const store=useWorkoutStore.getState();
       await store.loadTodayWorkout();
       await store.loadPlanOverview();
+      setWorkout(await readCoachDay(planId,date).catch(()=>null));
     } catch (error) {
       const failedSession=option?.actions?.some(action=>action.type==='replaceSession');
       const failedSwap=option?.actions?.some(action=>['swapDay','moveAndRest','restToday'].includes(action.type));
@@ -402,6 +441,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
   };
 
   const latest=messages[messages.length-1];
+  const alternate=date===today ? other : today;
+  const targetName=workout?.is_rest_day ? 'Rest day' : workout?.title;
+  const dayTitle=date===today ? 'Today' : dayLabel(date);
   const firstAction=latest?.options?.[0]?.actions?.[0];
   const oneRestChoice=latest?.options?.length===3 && (firstAction?.type==='restToday' ||
     (firstAction?.type==='swapDay' && latest.context?.swapTargets?.[firstAction.date2]?.is_rest_day));
@@ -416,10 +458,17 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
         <View style={styles.container}>
           {/* Header */}
           <View style={styles.header}>
-            <View>
+            <View style={{flex:1,marginRight:8}}>
               <Text style={styles.headerTitle}>{report?'REPORT ISSUE':'COACH CHARLIE'}</Text>
-              <Text style={styles.headerSub}>{report?'Coach Charlie':'Powered by Claude'}</Text>
+              <Text numberOfLines={1} style={styles.headerSub}>{report?'Coach Charlie':!canUseCoach?'Powered by Claude':
+                [dayTitle,ready && targetName].filter(Boolean).join(' · ')}</Text>
             </View>
+            {!report && canUseCoach && ready && workout && onOpenWorkout ? (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={'Open workout for '+dayTitle}
+                disabled={isLoading} onPress={onOpenWorkout} style={{padding:10,marginRight:8}}>
+                <Text style={styles.quickText}>Open</Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity onPress={close} accessibilityLabel={report?'Close report':'Close coach'} style={styles.closeBtn}>
               <Text style={styles.closeBtnText}>X</Text>
             </TouchableOpacity>
@@ -476,7 +525,8 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
             keyboardShouldPersistTaps="handled"
             onContentSizeChange={() => { if (!showFromStart) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
-            {messages.length === 0 ? (
+            {!ready && !messages.length ? <ActivityIndicator color="#FF4136" style={{marginTop:24}}/> : null}
+            {ready && messages.length === 0 ? (
               <View style={styles.emptyState}>
                 <Text style={styles.emptyTitle}>Hey coach!</Text>
                 <Text style={styles.emptyText}>Ask me anything about your workout, form, or training. I can swap exercises, adjust weights, and help with injuries.</Text>
@@ -496,7 +546,7 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
                     <Text style={styles.undoButtonText}>UNDO</Text>
                   </TouchableOpacity>
                 ) : null}
-                {i === messages.length-1 && msg.options?.length > 0 ? (
+                {ready && i === messages.length-1 && msg.options?.length > 0 ? (
                   <View style={styles.optionsList}>
                     {msg.options.map((opt, j) => (
                       // The delegate would just repeat the only rest button.
@@ -539,8 +589,14 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
 
           {/* Quick Actions */}
           <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
+            {alternate ? <TouchableOpacity style={styles.quickChip} disabled={!ready || isLoading}
+              onPress={()=>onChangeDay(alternate)}>
+              <Text style={styles.quickText}>{alternate===today?'Back to today':'Use '+dayLabel(alternate)}</Text>
+            </TouchableOpacity> : null}
             {QUICK_ACTIONS.map((qa, i) => (
-              <TouchableOpacity key={i} style={styles.quickChip} onPress={qa.review ? reviewFlags : () => sendMessage(qa.prompt,qa.shortcut)}>
+              <TouchableOpacity key={i} style={styles.quickChip} disabled={!ready || isLoading}
+                onPress={qa.review ? reviewFlags : () => sendMessage(
+                  qa.shortcut && date!==today ? qa.prompt.replace('for today','for this day') : qa.prompt,qa.shortcut)}>
                 <Text style={styles.quickText}>{qa.label}</Text>
               </TouchableOpacity>
             ))}
@@ -561,9 +617,9 @@ export default function CoachChat({ visible, onClose, workout, sessionId }) {
               numberOfLines={3}
             />
             <TouchableOpacity
-              style={[styles.sendBtn, (!inputText.trim() || isLoading) && styles.sendBtnDisabled]}
+              style={[styles.sendBtn, (!ready || !inputText.trim() || isLoading) && styles.sendBtnDisabled]}
               onPress={() => sendMessage(inputText)}
-              disabled={!inputText.trim() || isLoading}
+              disabled={!ready || !inputText.trim() || isLoading}
             >
               <Text style={styles.sendBtnText}>SEND</Text>
             </TouchableOpacity>
@@ -583,7 +639,7 @@ const styles = StyleSheet.create({
   // Header
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.06)' },
   headerTitle: { color: '#FF4136', fontSize: 16, fontWeight: '900', letterSpacing: 1.5 },
-  headerSub: { color: 'rgba(255,255,255,0.25)', fontSize: 10, fontFamily: 'monospace', marginTop: 2 },
+  headerSub: { color: '#C6C6C6', fontSize: 13, marginTop: 4 },
   closeBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
   closeBtnText: { color: 'rgba(255,255,255,0.5)', fontSize: 14, fontWeight: '700' },
 
