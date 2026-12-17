@@ -177,6 +177,70 @@ async function accounts() {
   console.log('PASS account A/B, signed-out migration, vault rollover, reinstall, failed and interrupted deletion');
 }
 
+async function wodCatalog() {
+  const {DatabaseSync}=require('node:sqlite');
+  const sql=new DatabaseSync(':memory:');
+  let rejectId;
+  const handle={
+    execAsync:async q=>sql.exec(q),
+    getFirstAsync:async(q,params=[])=>sql.prepare(q).get(...params),
+    getAllAsync:async(q,params=[])=>sql.prepare(q).all(...params),
+    runAsync:async(q,params=[])=>{
+      if (/INSERT INTO wods /.test(q) && params[0]===rejectId) throw Error('write interrupted');
+      return sql.prepare(q).run(...params);
+    },
+    withTransactionAsync:async fn=>{
+      sql.exec('BEGIN IMMEDIATE');
+      try {await fn();sql.exec('COMMIT');}
+      catch (error) {sql.exec('ROLLBACK');throw error;}
+    }
+  };
+  const owner={filename:'catalog.db'};
+  const seed=load('src/data/wodSeed');
+  const expected=seed.getWods();
+  const db=load('src/data/database',{
+    './accountStorage':{activeAccount:()=>owner,default:{getItem:async()=>null}},
+    '../core/planDates':{localDay:()=>'2026-12-17'},
+    './exerciseSeed':{seedExercises:()=>[],seedAlternatives:()=>[]},'./wodSeed':seed,
+    'expo-sqlite':{openDatabaseAsync:async()=>handle}
+  });
+  await db.initDatabase();
+  assert.ok(expected.length>=150);
+  const assertCatalog=async()=>{
+    const rows=await db.getWodsFromDb();
+    assert.equal(rows.length,expected.length);
+    const index=new Map(rows.map(w=>[w.id,w]));
+    for(const w of expected){
+      const row=index.get(w.id);
+      assert.equal(row.name,w.name);
+      assert.deepEqual(row.movements,w.movements);
+      assert.equal(row.category,w.category);
+      assert.equal(row.rx_weight,w.rxWeight||'');
+    }
+  };
+  await assertCatalog();
+  sql.exec(`ALTER TABLE wod_history DROP COLUMN wod_name;
+    INSERT INTO wods (id,name,category,type,movements) VALUES ('old','Past workout','test','AMRAP','[]');
+    INSERT INTO wod_history (wod_id,date,score,notes) VALUES ('old','2026-12-16','7','saved');
+    INSERT INTO plan_days (plan_id,date,day_of_week,week_number,phase,title) VALUES ('fixture','2026-12-16',3,1,'build','Original plan');
+    INSERT INTO plan_blocks (plan_day_id,sort_order,name) VALUES (1,1,'Past workout');`);
+  rejectId=expected[4].id;
+  await assert.rejects(db.initDatabase(),/write interrupted/);
+  assert.ok(await db.getWodById('old'));
+  rejectId=null;
+  await db.initDatabase();
+  assert.equal(await db.getWodById('old'),null);
+  await db.saveWodResult('fran','6:30','time',true,'new');
+  assert.equal(await db.resetWodLibrary(),expected.length);
+  await assertCatalog();
+  const stats=await db.getWodStats();
+  assert.deepEqual(stats.recentScores.map(x=>[x.wod_name,x.score]),[['FRAN','6:30'],['Past workout','7']]);
+  assert.equal((await db.getWodHistory('old'))[0].notes,'saved');
+  assert.equal(sql.prepare('SELECT name FROM plan_blocks').get().name,'Past workout');
+  sql.close();
+  console.log('PASS local WOD catalog, old score names, plan preservation, repeated resets and rollback',expected.length);
+}
+
 async function isolatedDatabases() {
   const {DatabaseSync}=require('node:sqlite');
   const deviceStorage=device();
@@ -186,7 +250,7 @@ async function isolatedDatabases() {
     await account.pinLegacyOwner(null);
     await account.activateAccount(id);
     const db=load('src/data/database',{
-      './accountStorage':account,'../core/planDates':{},'./exerciseSeed':{},'./wodSeed':{},'./sugarWodData':{},
+      './accountStorage':account,'../core/planDates':{},'./exerciseSeed':{},'./wodSeed':{},
       'expo-sqlite':{openDatabaseAsync:async file=>{
         if (!files.has(file)) files.set(file,new DatabaseSync(':memory:'));
         const sql=files.get(file);
@@ -557,4 +621,4 @@ async function proxy() {
   console.log('PASS server verification, denied free/sandbox/refunded access, forged limits, quota, provider failure and numeric logging');
 }
 
-(async()=>{await appBoot();await accounts();await isolatedDatabases();await payments();await preview();await paywall(true);await paywall();await paywall(false,true);await billing();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{await appBoot();await accounts();await isolatedDatabases();await wodCatalog();await payments();await preview();await paywall(true);await paywall();await paywall(false,true);await billing();await privacy();await proxy();})().catch(e=>{console.error(e);process.exitCode=1;});

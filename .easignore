@@ -49,3 +49,7 @@ scripts/__pycache__/
 
 # Review-only GIF copies and gallery. The player uses assets/demos.
 /docs/demos/
+
+# The app uses only the local catalog in wodSeed.js.
+/src/data/sugarWodData.js
+/src/data/syncSugarWod.js

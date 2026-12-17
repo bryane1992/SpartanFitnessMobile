@@ -20,7 +20,7 @@ import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import useWorkoutStore from '../store/useWorkoutStore';
 import useSubscriptionStore from '../store/useSubscriptionStore';
-import { initDatabase, deleteAllPlanData, exportPlanAsText, upgradeExercisesForNewEquipment } from '../data/database';
+import { initDatabase, resetWodLibrary, deleteAllPlanData, exportPlanAsText, upgradeExercisesForNewEquipment } from '../data/database';
 import { testArchetypes, TEST_PROFILES, getTestProfile } from '../core/testProfiles';
 
 const STYLE_LABELS = {
@@ -588,26 +588,8 @@ export default function Settings({ navigation }) {
 
           <TouchableOpacity style={styles.actionButton} onPress={async () => {
             try {
-              const { getSugarWods } = require('../data/sugarWodData');
-              const { getDatabase: getDb } = require('../data/database');
-              const db = await getDb();
-              await db.runAsync('DELETE FROM wods');
-              const wods = getSugarWods();
-              let count = 0;
-              for (const w of wods) {
-                try {
-                  await db.runAsync(
-                    `INSERT OR IGNORE INTO wods (id, name, category, type, description, movements, scheme, time_cap, rx_weight, difficulty, estimated_time, equipment, tips)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [w.id, w.name, w.category, w.type, w.description || '',
-                     JSON.stringify(w.movements), w.scheme || '', w.timeCap || '',
-                     w.rxWeight || '', w.difficulty || 'intermediate',
-                     w.estimatedTime || '', JSON.stringify(w.equipment || []), w.tips || '']
-                  );
-                  count++;
-                } catch { /* skip */ }
-              }
-              Alert.alert('Done', `Loaded ${count} verified WODs (Girls + Heroes) from SugarWOD data.`);
+              const count = await resetWodLibrary();
+              Alert.alert('Done', `Reloaded ${count} workouts. Your plans and scores are unchanged.`);
             } catch (e) {
               console.error('WOD reseed error:', e);
               Alert.alert('Error', e.message);
@@ -615,7 +597,7 @@ export default function Settings({ navigation }) {
           }}>
             <View style={styles.actionContent}>
               <Text style={styles.actionLabel}>Reset WOD Library</Text>
-              <Text style={styles.actionDesc}>Replace WODs with 266 verified SugarWOD benchmarks</Text>
+              <Text style={styles.actionDesc}>Reload the GritOS workouts and keep your scores</Text>
             </View>
           </TouchableOpacity>
 

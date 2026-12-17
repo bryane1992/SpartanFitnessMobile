@@ -2,7 +2,6 @@ import { localDay } from '../core/planDates';
 import * as SQLite from 'expo-sqlite';
 import { seedExercises, seedAlternatives } from './exerciseSeed';
 import { getWods } from './wodSeed';
-import { getSugarWods } from './sugarWodData';
 import AsyncStorage from './accountStorage';
 
 import {activeAccount} from './accountStorage';
@@ -235,21 +234,7 @@ export async function initDatabase() {
   // without duplicating existing ones
   await seedExerciseData(database);
 
-  // Seed WODs — always use SugarWOD verified data
-  const sugarWods = getSugarWods();
-  const wodCount = await database.getFirstAsync('SELECT COUNT(*) as count FROM wods');
-  // Always reseed WODs from latest bundled SugarWOD data to ensure accuracy
-  const needsReseed = true;
-  if (needsReseed) {
-    // Old seed data or missing — replace with SugarWOD verified data
-    if (sugarWods && sugarWods.length > 0) {
-      await database.runAsync('DELETE FROM wods');
-      await seedSugarWodData(database, sugarWods);
-      console.log('[DB] Replaced old WOD seed with SugarWOD verified data');
-    } else if (!wodCount || wodCount.count === 0) {
-      await seedWodData(database);
-    }
-  }
+  await refreshWodCatalog(database);
 
   // Schema migrations (idempotent — try each, ignore if already exists)
   const migrations = [
@@ -394,35 +379,36 @@ async function seedExerciseData(database) {
   }
 }
 
-async function seedSugarWodData(database, wods) {
-  for (const w of wods) {
-    try {
+// Keep the library, planning and Charlie on the same local catalog. Previously
+// recorded names belong to the score even when an ID leaves the catalog.
+async function refreshWodCatalog(database) {
+  const wods = getWods();
+  if (!wods.length) throw new Error('Missing workout catalog');
+  await database.withTransactionAsync(async () => {
+    const columns = await database.getAllAsync('PRAGMA table_info(wod_history)');
+    if (!columns.some(c => c.name === 'wod_name')) {
+      await database.execAsync('ALTER TABLE wod_history ADD COLUMN wod_name TEXT');
+    }
+    await database.runAsync(
+      'UPDATE wod_history SET wod_name = (SELECT name FROM wods WHERE id = wod_history.wod_id) WHERE wod_name IS NULL'
+    );
+    await database.runAsync('DELETE FROM wods');
+    for (const w of wods) {
       await database.runAsync(
-        `INSERT OR REPLACE INTO wods (id, name, category, type, description, movements, scheme, time_cap, rx_weight, difficulty, estimated_time, equipment, tips)
+        `INSERT INTO wods (id, name, category, type, description, movements, scheme, time_cap, rx_weight, difficulty, estimated_time, equipment, tips)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [w.id, w.name, w.category, w.type, w.description || '',
          JSON.stringify(w.movements), w.scheme || '', w.timeCap || '',
          w.rxWeight || '', w.difficulty || 'intermediate',
          w.estimatedTime || '', JSON.stringify(w.equipment || []), w.tips || '']
       );
-    } catch { /* skip duplicates */ }
-  }
-  console.log(`[DB] Seeded ${wods.length} SugarWOD verified WODs`);
+    }
+  });
+  return wods.length;
 }
 
-async function seedWodData(database) {
-  const wods = getWods();
-  for (const w of wods) {
-    await database.runAsync(
-      `INSERT OR IGNORE INTO wods (id, name, category, type, description, movements, scheme, time_cap, rx_weight, difficulty, estimated_time, equipment, tips)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [w.id, w.name, w.category, w.type, w.description || '',
-       JSON.stringify(w.movements), w.scheme || '', w.timeCap || '',
-       w.rxWeight || '', w.difficulty || 'intermediate',
-       w.estimatedTime || '', JSON.stringify(w.equipment || []), w.tips || '']
-    );
-  }
-  console.log(`[DB] Seeded ${wods.length} WODs`);
+export async function resetWodLibrary() {
+  return refreshWodCatalog(await getDatabase());
 }
 
 export async function getWodsFromDb(filters = {}) {
@@ -1605,7 +1591,7 @@ export async function getWodStats() {
 
   // Recent wod_history entries
   const recentScores = await database.getAllAsync(
-    `SELECT wh.wod_id, w.name as wod_name, wh.score, wh.score_type, wh.rx, wh.date
+    `SELECT wh.wod_id, COALESCE(wh.wod_name, w.name, wh.wod_id) as wod_name, wh.score, wh.score_type, wh.rx, wh.date
      FROM wod_history wh
      LEFT JOIN wods w ON w.id = wh.wod_id
      ORDER BY wh.date DESC
@@ -1977,8 +1963,8 @@ export async function searchSeedExercises(query, muscleGroup) {
 export async function saveWodResult(wodId, score, scoreType, rx, notes) {
   const database = await getDatabase();
   await database.runAsync(
-    'INSERT INTO wod_history (wod_id, date, score, score_type, rx, notes) VALUES (?, ?, ?, ?, ?, ?)',
-    [wodId, localDay(), score, scoreType, rx ? 1 : 0, notes]
+    'INSERT INTO wod_history (wod_id, date, score, score_type, rx, notes, wod_name) VALUES (?, ?, ?, ?, ?, ?, (SELECT name FROM wods WHERE id = ?))',
+    [wodId, localDay(), score, scoreType, rx ? 1 : 0, notes, wodId]
   );
 }
 

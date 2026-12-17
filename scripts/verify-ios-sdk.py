@@ -26,7 +26,12 @@ def verify_privacy(ipa, base, info, env_path):
     extra = json.loads(ipa.read(base + '/EXConstants.bundle/app.config'))['extra']
     require('exerciseDbApiKey' not in extra, 'Legacy exercise credential in app config')
     require(str(extra.get('revenueCatApiKeyIos', '')).startswith('appl_'), 'Wrong RevenueCat store')
-    require(b'claude-proxy-v2' in ipa.read(base + '/main.jsbundle'), 'Missing V2 coaching endpoint')
+    bundle = ipa.read(base + '/main.jsbundle')
+    require(b'claude-proxy-v2' in bundle, 'Missing V2 coaching endpoint')
+    if int(info['CFBundleVersion']) >= 93:
+        markers = ('getSugarWods', 'syncSugarWodBenchmarks', 'api.sugarwod.com', 'SugarWOD verified WODs')
+        require(not any(m.encode(enc) in bundle for m in markers for enc in ('ascii', 'utf-16le')),
+                'Legacy benchmark export or API in signed bundle')
 
     # Optional local reference values supplement pattern checks. Read only
     # simple dotenv assignments, never evaluate or import a shell file.
