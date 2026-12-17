@@ -1,6 +1,17 @@
 # GritOS release readiness · December 17, 2026
 
-**Hold public release.** Build 92 is the current internal TestFlight beta. The owner authorized withdrawing build 66's approval and replacing its listing, retiring the legacy coaching endpoint and publishing the privacy and support pages. Apple still has build 66 selected in the withdrawn iOS 1.0 draft. Do not submit that build. Selecting a replacement binary, requesting review and releasing the app remain separate decisions. US monthly products remain unsubmitted. Never deploy every function together from this branch.
+**Manual release only.** The owner authorized App Review. Public release still requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+
+## iOS 1.0 candidate · build 95
+
+- [TestFlight 1.0.0 (95)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/209fdfa5-7578-430e-b34d-d702b325ad91) is valid and in internal testing for Team (Expo) and Beta Internal. Update in place. The iOS 1.0 draft has build 95 selected and release is manual. Apple confirmed four Ready for Review items under draft `640837c9-8adc-4d66-ae05-8eb7df514b43`. The app version, Pro monthly, Elite monthly and subscription group have not been submitted.
+- The three missing age-rating answers are saved. GritOS has no social feed, no location sharing with other users and no dating feature. Apple's existing health and wellness disclosure is unchanged.
+
+- [Expo build 95](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/06b8bacd-1a8e-4457-84f1-0953e979984c) is based on `72fb6f0efd954f76faf2dda3c8b602da365475bc`. Signed IPA SHA-256 `c941d770e18921f7319698105b0a350a39f9861894896257cd8479d103010709`. Verified SDK 27.2, Xcode 27.2, V2, 16 privacy manifests, seven reference values, all 206 extracted positions and no legacy photos. Build 93 stopped during local packaging. Build 94 was held back because it still bundled the old images.
+- Library, plan generation, Charlie and reset now use the same 165 GritOS workouts. The April dataset and its API are excluded. Score names are saved across catalog changes. The migration preserves plan blocks and rolls back an interrupted refresh. All 74 offline checks and the four database groups passed.
+- The [image provider’s license notice](https://github.com/yuhonas/free-exercise-db#license--attribution) distinguishes open JSON from images. The app now uses GritOS video frames for 103 movement pairs. The independent written instructions retain the public domain source. No old provider GIF is displayed. The fifth store screenshot for each device reflects Key frames. App Store Connect verified all 14 checksums and their order.
+- The existing demo login worked. The reviewer is not yet on the sandbox allowlist. The draft contains Pro and Elite monthly and their subscription group with one-week introductory offers and US prices of $19.99 and $29.99. A private paywall preview shows both tiers with sample eligibility. Eligibility and pricing still depend on the actual Apple account and storefront.
+- Apple’s old privacy label stated every type was unlinked. Check the published label against the current account, reporting, billing and diagnostics flows. Confirm the dedicated reviewer can use an Apple sandbox purchase with the backend. A verified receipt and normal server limits must still apply. No token-bearing V2 response appeared in the aggregate check before the upload.
 
 ## December 17 verification
 
@@ -47,7 +58,7 @@ Use Node 24 with dependencies from the lockfile. These tests have no dependency 
 npm run eval:offline
 npm install --prefix .expo/release-tools --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.3.15
 npm run eval:database
-python scripts/verify-ios-sdk.py .expo/gritos-92.ipa --build 92 --privacy --env-file .env
+python scripts/verify-ios-sdk.py .expo/gritos-95.ipa --build 95 --privacy --env-file .env
 npm run pricing -- 80 20 100 100 0 10 5
 node node_modules/expo/bin/cli export --platform ios --output-dir .expo/release-ios
 ```
@@ -135,5 +146,5 @@ Client events are best effort. Apple sandbox testing can still generate client e
 - [ ] Decline, accept and withdraw cloud sharing. Confirm the network behavior for both chat and activity entry. Send a synthetic issue with optional text off and on. Match the recorded preview to the receipt and test cancellation and offline retry.
 - [ ] Test recovery for leg soreness, multiple sore regions and possible injury, full-day swaps with adjacent workouts, delegation, bench adjustment, Undo and persistence after reopening. Complete a real week including calendar start, ongoing rollover, deloads, equipment caps, missed reps, named and timed WODs. Get form and load guidance reviewed.
 - [ ] Small phone, iPad, large text, keyboard, offline media, interrupted timers, audio, locked-screen GPS, denied permissions, battery and saved runs. Check relaunch and task cleanup after sign-out.
-- [ ] Confirm commercial rights for SugarWOD, cached provider media and photos. Clear unresolved rights before release. Verify signed SDK and privacy manifests. Check phone and tablet screenshots against the release binary. Verify reviewer access, review notes, territories, agreements, tax, banking and all offered products.
-- [ ] Record the approved commit and exact tested build. A separate release decision is required before replacing Apple's current selection, submitting for review or releasing to customers.
+- [ ] Recheck content disclosures and permissions for any new source before including it in a build. Verify signed SDK and privacy manifests. Check phone and tablet screenshots against the release binary. Verify reviewer access, review notes, territories, agreements, tax, banking and all offered products.
+- [ ] Record the approved commit and exact tested build. Keep manual release enabled until the owner explicitly authorizes distribution to customers.
