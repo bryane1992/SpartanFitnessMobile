@@ -2,7 +2,20 @@
 
 **Manual release only.** Apple received iOS 1.0 (95) on December 17, 2026 at 10:27 a.m. Eastern. The submission is Waiting for Review. Public release still requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
 
-## iOS 1.0 candidate · build 95
+## TestFlight candidate · build 96
+
+- [TestFlight 1.0.0 (96)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/01654715-c570-4272-81e7-0bcd7cb0c90b) is valid, eligible for the App Store and in internal testing for Team (Expo) and Beta Internal. Apple completed processing with zero errors and zero warnings. The iOS 1.0 review still points to build 95. The description, support URL and all 14 ordered iPhone and iPad screenshots matched the approved files.
+- [Expo build 96](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/fc905244-94b0-4647-a8e2-a4b2be7e118e) uses `71f8e14cdab87edd8927af555bbfca2516aed4ad`. Signed IPA SHA-256 `41bf6271b30dab613c3a991275ac609092ca6a24753740e362fef76bcbaf8f0c`. Verified SDK 27.2, Xcode 27.2, 16 privacy manifests, 206 exercise frames, five new video and poster pairs, the Apple SDK key, Supabase public configuration, V2 endpoint and credential scan. The training changes use local SQLite and require no production server migration.
+- The [training tests](ADAPTIVE_TRAINING.md) and database suite passed. The beta matrix covered 20 simulated athletes and 100 plans. Plan preferences covered 144 combinations and 16 additional setups. Apple showed Pro at $19.99 and Elite at $29.99 per month in the US with one-week introductory offers. RevenueCat's default offering mapped both products to their intended entitlements.
+- Run `node scripts/eval-upgrade-95.cjs` with Node 24, Git, tar and commit `72fb6f0` available locally. It exports the baseline into the ignored Expo cache. Four-week, twelve-week and ongoing plans each preserved eight complete sessions and two partial sessions through migration. The test compares the existing rows, including notes, WOD scores, effort ratings and coach history. It edits a draft set and reloads it after a second database initialization. This test uses an in-memory database and synthetic accounts.
+
+### Before replacing build 95
+
+1. Update GritOS in place through TestFlight. Keep the app installed. Check the current plan and log, save a set, fully close the app and reopen it. Confirm the set and prior log are intact.
+2. In Settings, open **Compare plans or restore purchases** and use **Restore Purchases** with an active sandbox membership. Check the restored tier. With Cloud AI sharing enabled by the tester, type a free-form question into Charlie. Check for a full answer and verify a successful paid cloud request using token counts without reading messages. Counts alone cannot identify a build.
+3. After those checks pass, verify Apple's current review state before replacing the binary. Recheck the app version, both monthly products, subscription group, reviewer access and manual release setting together. Record the new review receipt separately. Public release requires a separate decision.
+
+## App Review submission · build 95
 
 - [TestFlight 1.0.0 (95)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/209fdfa5-7578-430e-b34d-d702b325ad91) is valid and in internal testing for Team (Expo) and Beta Internal. Update in place. The iOS 1.0 draft has build 95 selected and release is manual. Apple confirmed submission `640837c9-8adc-4d66-ae05-8eb7df514b43` at `2026-12-17T15:27:20.294Z` with four items. These are the app version, Pro monthly, Elite monthly and their group. The version and submission returned `WAITING_FOR_REVIEW` with release type `MANUAL`.
 - The three missing age-rating answers are saved. GritOS has no social feed, no location sharing with other users and no dating feature. Apple's existing health and wellness disclosure is unchanged.
