@@ -178,7 +178,7 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
     const {exercise}=row.props;
     const id=exercise.exercise_id;
     const button=nodes(row.type(row.props)).find(n=>n.type==='button'&&n.children.some(c=>c?.children?.includes('GIF')));
-    assert.equal(!!button,!!animatedGuides[id]||!!exercise.gif_url,id);
+    assert.equal(!!button,!!animatedGuides[id],id);
     if(recoveryDay) assert(button,id);
     if(!button)continue;
     button.props.onPress();
@@ -187,7 +187,7 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
     detail.props.onClose();
   }
   if (recoveryDay) return;
-  log('PASS warm-up, workout, WOD and cooldown GIF buttons open matching exercise IDs, including imported media');
+  log('PASS warm-up, workout, WOD and cooldown GIF buttons open matching exercise IDs, without surfacing imported provider media');
 }
 // Exercise the chat handlers and persisted options against the same SQLite fixture.
 // Mock native controls and the date, keeping real scheduling, save and undo logic.
@@ -506,8 +506,10 @@ async function run() {
   for (const [id,guide] of Object.entries(offlineGuides)) {
     assert(library.some(e=>e.id===id),id);
     assert(guide.source && guide.instructions.length && guide.instructions.every(x=>x.trim()),id);
-    assert.equal(guide.photos.length,2);
-    const photos=guide.photos.map(p=>fs.readFileSync(p));
+    assert(animatedGuides[id],id);
+    assert.equal(guide.frames.length,2);
+    guide.frames.forEach((file,index)=>assert.equal(path.resolve(file),path.resolve(__dirname,'../assets/positions',id+'-'+index+'.jpg')));
+    const photos=guide.frames.map(p=>fs.readFileSync(p));
     assert(!photos[0].equals(photos[1]),id);
     for (const photo of photos) {
       assert(photo.length>1500 && photo.readUInt16BE(0)===0xffd8 && photo.readUInt16BE(photo.length-2)===0xffd9,id);
@@ -519,11 +521,11 @@ async function run() {
     assert.equal(new URL(url).origin,'https://www.crossfit.com');
   }
   log('PASS',Object.keys(demoPages).length,'demo page mappings');
-  log('PASS',Object.keys(offlineGuides).length,'offline photo pairs and instructions of',library.length);
+  log('PASS',Object.keys(offlineGuides).length,'local video frame pairs and instructions of',library.length);
   if(process.argv.includes('--media-report')) fs.writeFileSync(path.join(__dirname,'../docs/EXERCISE_MEDIA.md'),
     ['# Exercise media audit','','Run node scripts/eval-offline.cjs --media-report to refresh.','',
-     Object.keys(offlineGuides).length+' of '+library.length+' seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
-     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.','',
+     Object.keys(offlineGuides).length+' of '+library.length+' seeded exercises have paired stills from GritOS videos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.',
+     '', Object.keys(demoPages).length+' external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. '+Object.keys(animatedGuides).length+' bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Imported thumbnails and GIFs are excluded.','',
      '## Original movement guides','','[Browse all local clips](demos/gallery.html) by exercise, equipment or muscle.','',
      'Red marks primary targets and orange marks selected supporting muscles. The highlights are illustrations and do not measure muscle activation.','',
      ...Object.keys(animatedGuides).map(id=>'- '+library.find(e=>e.id===id).name+' · [GIF](demos/'+id+'.gif) · [MP4](../assets/demos/'+id+'.mp4)'),'',

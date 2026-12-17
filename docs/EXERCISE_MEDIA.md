@@ -2,9 +2,9 @@
 
 Run node scripts/eval-offline.cjs --media-report to refresh.
 
-103 of 190 seeded exercises have paired offline photos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
+103 of 190 seeded exercises have paired stills from GritOS videos and written instructions. The test checks source IDs, distinct JPEG files and nonempty instructions. It cannot assess form quality.
 
-27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 189 bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Remote GIFs depend on provider availability.
+27 external CrossFit demo pages had matching titles and embedded video players on 2026-12-14. Playback requires a connection. 189 bundled MP4 loops with still frames and written instructions. The controls are tested with a simulated player. Movement quality and device playback need human review. Imported thumbnails and GIFs are excluded.
 
 ## Original movement guides
 

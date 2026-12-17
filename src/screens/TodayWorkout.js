@@ -682,7 +682,7 @@ function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, on
         </View>
 
         {/* Local catalog videos and imported exercises with remote media. */}
-        {exercise.exercise_id && (animatedGuides[exercise.exercise_id] || exercise.gif_url || exercise.api_id) ? (
+        {exercise.exercise_id && animatedGuides[exercise.exercise_id] ? (
           <TouchableOpacity style={styles.demoBtn} onPress={onNamePress}
             accessibilityRole="button" accessibilityLabel={'Show demo for ' + name}
             hitSlop={{top: 10, bottom: 10, left: 4, right: 4}}>

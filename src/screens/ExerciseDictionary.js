@@ -115,8 +115,6 @@ export default function ExerciseDictionary({ navigation }) {
     <TouchableOpacity style={styles.exerciseCard} onPress={() => setDetailId(item.id)}>
       {animatedGuides[item.id] ? (
         <Image source={animatedGuides[item.id].still} style={styles.thumbnail} resizeMode="cover" />
-      ) : item.gif_url ? (
-        <Image source={{ uri: item.gif_url }} style={styles.thumbnail} resizeMode="cover" />
       ) : (
         <View style={styles.thumbnailPlaceholder}>
           <Text style={styles.thumbnailText}>{String(item.name || '').charAt(0).toUpperCase()}</Text>

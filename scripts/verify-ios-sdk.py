@@ -1,5 +1,6 @@
 """Verify a signed GritOS IPA before TestFlight upload. Uses only Python 3."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,21 @@ def verify_privacy(ipa, base, info, env_path):
         markers = ('getSugarWods', 'syncSugarWodBenchmarks', 'api.sugarwod.com', 'SugarWOD verified WODs')
         require(not any(m.encode(enc) in bundle for m in markers for enc in ('ascii', 'utf-16le')),
                 'Legacy benchmark export or API in signed bundle')
+
+    if int(info['CFBundleVersion']) >= 95:
+        names = set(ipa.namelist())
+        require(not any('/assets/guides/' in n for n in names), 'Legacy guide images in archive')
+        frames = Path(__file__).resolve().parent.parent / 'assets' / 'positions'
+        pairs = list(frames.glob('*.jpg'))
+        require(len(pairs) >= 206, 'Local frame references missing')
+        for frame in pairs:
+            archived = base + '/assets/assets/positions/' + frame.name
+            require(archived in names and ipa.read(archived) == frame.read_bytes(),
+                    'Missing or changed guide still: ' + frame.name)
+        legacy = {hashlib.sha256(p.read_bytes()).digest() for p in (frames.parent/'guides').glob('*.jpg')}
+        require(not any(hashlib.sha256(ipa.read(n)).digest() in legacy for n in names if n.lower().endswith(('.jpg','.jpeg'))),
+                'A legacy photo was packaged under another name')
+        print('PASS', len(pairs), 'GritOS exercise frames and no legacy photos')
 
     # Optional local reference values supplement pattern checks. Read only
     # simple dotenv assignments, never evaluate or import a shell file.

@@ -17,7 +17,6 @@ import {
   Linking, Alert,
 } from 'react-native';
 import { getExerciseFullById } from '../data/database';
-import * as FileSystem from 'expo-file-system/legacy';
 
 function AnimatedGuide({demo}) {
   const player=useVideoPlayer(demo.video,setupGuide);
@@ -72,130 +71,29 @@ function list(value) {
   catch { return value.startsWith('[') ? [] : [value]; }
 }
 
-const GIF_CACHE_DIR = `${FileSystem.documentDirectory}exercise_gifs/`;
-
-// Verified mapping: seed exercise ID → ExerciseDB API ID (for animated GIFs)
-const SEED_TO_EXDB_ID = {
-  // Barbell
-  bench_press: '0025', incline_bench: '0047', back_squat: '0043', front_squat: '0024',
-  deadlift: '0032', overhead_press: '0774', barbell_row: '0027', sumo_deadlift: '0117',
-  romanian_deadlift: '0085', close_grip_bench: '0257', barbell_curl: '0031',
-  barbell_lunge: '0054', skull_crushers: '0060', trap_bar_deadlift: '0811',
-  power_clean: '0648', thrusters: '3305', good_morning: '0044',
-  // Dumbbell
-  db_bench_press: '0289', db_incline_press: '0314', db_shoulder_press: '0405',
-  db_row: '0294', bicep_curl: '0285', hammer_curl: '0313',
-  db_chest_fly: '0308', db_fly: '0308', lateral_raise: '0334',
-  db_lunges: '0336', db_lunge: '0291', goblet_squat: '1760', db_goblet_squat: '1760',
-  tricep_kickback: '0373', concentration_curl: '0297', db_arnold_press: '2137',
-  bulgarian_split_squat: '1757', step_ups: '0809',
-  db_reverse_fly: '0383', preacher_curl: '0372', db_push_press: '1700',
-  db_romanian_deadlift: '1459',
-  split_squat: '0410',
-  // Barbell extra
-  back_extension: '0573', hip_thrust: '3562',
-  // Spartan / functional
-  rope_climb: '0680', tire_flip: '2459', overhead_carry: '4244',
-  double_unders: '3885', pallof_press: '0979',
-  // Stretches
-  hamstring_stretch: '1511',
-  straight_arm_pulldown: '0237',
-  // Bodyweight
-  push_ups: '0662', pull_ups: '0652', chin_ups: '1326', dips: '0251',
-  mountain_climbers: '0630', sit_ups: '0001', russian_twists: '0687',
-  inverted_row: '1412', bench_dips: '0129', pike_push_ups: '0471',
-  burpees: '1160', dead_bug: '0276', v_ups: '0507',
-  glute_bridge: '3013', bear_crawl: '3360', jump_squats: '0514',
-  muscle_ups: '0631', jump_rope: '2612', air_squats: '3533',
-  // Cable/Machine
-  lat_pulldown: '2330', cable_tricep_pushdown: '0201', cable_bicep_curl: '0200',
-  leg_press: '0739', leg_extension: '0585', leg_curl: '0599',
-  cable_face_pulls: '1356', face_pulls: '1356',
-  cable_lateral_raise: '0178', cable_pull_through: '0196',
-  cable_curl: '0868', cable_row: '0862',
-  tricep_pushdown: '1723', machine_shoulder_press: '0603', machine_row: '1350',
-
-  // Kettlebell
-  kb_swing: '0549', kb_swings: '0549', kb_goblet_squat: '0534',
-  farmer_walk: '2133', turkish_getup: '0551', kb_thruster: '0550',
-  // Extra
-  box_jumps: '1374', machine_dip: '0009',
-  calf_raise_bodyweight: '0417', hanging_knee_raise: '0010',
-  // Olympic lifts
-  snatch: '0067', db_snatches: '3888', kb_snatch: '0542',
-  // Rehab/Prehab
-  calf_stretch_wall: '1377', seated_calf_stretch: '1390', ankle_circles: '1368',
-  glute_stretch_seated: '1424', wrist_circles: '1428', neck_stretch: '0716',
-  shoulder_ext_rotation: '0863',
-};
-
 export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
   const [exercise, setExercise] = useState(null);
-  const [photoMode, setPhotoMode] = useState(false);
-  const [gifLoading, setGifLoading] = useState(true);
-  const [gifError, setGifError] = useState(false);
-
+  const [frameMode, setFrameMode] = useState(false);
   useEffect(() => {
-    setPhotoMode(false);
-    if (visible && exerciseId) {
-      setGifLoading(true);
-      setGifError(false);
-      let active=true;
-      setExercise(null);
-      loadExercise(ex=>{if(active) setExercise(ex);});
-      return ()=>{active=false;};
-    }
-    if (!visible) {
-      setExercise(null);
-      setGifLoading(true);
-      setGifError(false);
-    }
+    setFrameMode(false);
+    setExercise(null);
+    if (!visible || !exerciseId) return;
+    let active = true;
+    getExerciseFullById(exerciseId).then(ex => {
+      if (active) setExercise(ex);
+    }).catch(() => {
+      if (active) setExercise({name:'Exercise unavailable'});
+    });
+    return () => { active = false; };
   }, [visible, exerciseId]);
-
-  const loadExercise = async (publish) => {
-    try {
-      let ex = await getExerciseFullById(exerciseId);
-      if (!ex) return;
-      // Older library rows can contain remote tracking URLs.
-      ex={...ex,gif_url:null};
-      publish(ex);
-      if (animatedGuides[ex.id] || offlineGuides[ex.id]) return;
-
-      const exdbId = SEED_TO_EXDB_ID[ex.id] || ex.api_id || null;
-      // Check if GIF is already cached locally on device
-      const localPath = exdbId ? `${GIF_CACHE_DIR}${exdbId}.gif` : null;
-      let gifUri = null;
-
-      if (localPath) {
-        try {
-          const info = await FileSystem.getInfoAsync(localPath);
-          // Discard cached file if it's suspiciously small (likely a previous error response)
-          if (info.exists && (info.size || 0) > 2000) {
-            gifUri = localPath;
-            console.log(`[GIF] Cache hit: ${localPath} (${info.size} bytes)`);
-          } else if (info.exists) {
-            await FileSystem.deleteAsync(localPath, { idempotent: true });
-            console.log(`[GIF] Discarded bad cache (${info.size} bytes)`);
-          }
-        } catch {}
-      }
-
-      if (gifUri) ex = { ...ex, gif_url: gifUri };
-
-      publish(ex);
-      setGifLoading(!!gifUri);
-    } catch (e) {
-      console.error('Error loading exercise detail:', e);
-    }
-  };
 
   if (!visible) return null;
 
   const animation = animatedGuides[exercise?.id];
   const guide = offlineGuides[exercise?.id];
   const demo = demoPages[exercise?.id];
-  const showPhotos = photoMode && Boolean(guide);
-  const instructions = showPhotos ? guide.instructions
+  const showFrames = frameMode && Boolean(guide);
+  const instructions = showFrames ? guide.instructions
     : animation?.instructions || guide?.instructions || list(exercise?.instructions);
   const targetMuscles = animation?.targets || list(exercise?.target_muscles);
   const secondaryMuscles = animation?.secondary || list(exercise?.secondary_muscles);
@@ -216,14 +114,14 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false}>
-            {/* Bundled video, photo guide or remote GIF */}
+            {/* Bundled video and stills from the same movement */}
             {animation && guide ? (
               <View style={styles.guideModes}>
-                {['Form video', 'Photo steps'].map((label, index) => {
-                  const selected = showPhotos === (index === 1);
+                {['Form video', 'Key frames'].map((label, index) => {
+                  const selected = showFrames === (index === 1);
                   return (
                     <TouchableOpacity key={label} accessibilityRole="button" accessibilityState={{selected}}
-                      onPress={() => setPhotoMode(index === 1)}
+                      onPress={() => setFrameMode(index === 1)}
                       style={[styles.guideOption, selected && styles.guideSelected]}>
                       <Text style={styles.guideLabel}>{label}</Text>
                     </TouchableOpacity>
@@ -231,35 +129,17 @@ export default function ExerciseDetailModal({ visible, exerciseId, onClose }) {
                 })}
               </View>
             ) : null}
-            {animation && !showPhotos ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
-              <View style={{flexDirection:'row', backgroundColor:'#fff'}}>
-                {guide.photos.map((photo,index)=><Image key={index} source={photo}
+            {animation && !showFrames ? <AnimatedGuide key={exercise.id} demo={animation} /> : guide ? (
+              <View style={{flexDirection:'row', backgroundColor:'#101722'}}>
+                {guide.frames.map((frame,index)=><Image key={index} source={frame}
                   accessibilityLabel={exercise.name+' position '+(index+1)}
                   style={{width:'50%',height:210}} resizeMode="contain" />)}
-              </View>
-            ) : exercise?.gif_url && !gifError ? (
-              <View style={styles.gifContainer}>
-                {gifLoading ? (
-                  <View style={styles.gifLoaderWrap}>
-                    <ActivityIndicator size="large" color="#FF4136" />
-                    <Text style={styles.gifLoadingText}>Loading demo...</Text>
-                  </View>
-                ) : null}
-                <Image
-                  source={{ uri: exercise.gif_url }}
-                  style={[styles.gif, gifLoading && { position: 'absolute', opacity: 0 }]}
-                  resizeMode="contain"
-                  onLoad={() => setGifLoading(false)}
-                  onError={() => { setGifLoading(false); setGifError(true); }}
-                />
               </View>
             ) : exercise ? (
               <View style={styles.placeholderGif}>
                 <Text style={styles.placeholderText}>{String(exercise.name).toUpperCase()}</Text>
                 <Text style={styles.placeholderSub}>{exercise.category || ''}</Text>
-                {!exercise.gif_url ? (
-                  <Text style={styles.placeholderHint}>{demo ? 'Video demonstration below' : 'No demo image available for this exercise'}</Text>
-                ) : null}
+                <Text style={styles.placeholderHint}>{demo ? 'Video demonstration below' : 'No demo image available for this exercise'}</Text>
               </View>
             ) : (
               <View style={styles.gifContainer}>
@@ -436,21 +316,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#111',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  gif: {
-    width: '100%',
-    height: 280,
-  },
-  gifLoaderWrap: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 280,
-  },
-  gifLoadingText: {
-    color: 'rgba(255,255,255,0.3)',
-    fontSize: 11,
-    fontFamily: 'monospace',
-    marginTop: 10,
   },
   placeholderGif: {
     width: '100%',

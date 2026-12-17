@@ -53,3 +53,6 @@ scripts/__pycache__/
 # The app uses only the local catalog in wodSeed.js.
 /src/data/sugarWodData.js
 /src/data/syncSugarWod.js
+
+# Legacy reference photos stay out of every build.
+/assets/guides/
