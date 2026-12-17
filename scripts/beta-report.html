@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GritOS · Workout audit</title>
+<style>
+:root{color-scheme:dark;--bg:#101113;--panel:#1c1e22;--line:#36393e;--low:#b8bec9;--accent:#ff705e;--yellow:#f6c681;--green:#84dfb8}
+*{box-sizing:border-box}
+body{background:var(--bg);color:#f7f7f4;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:auto;max-width:1110px;padding:48px 5% 60px}
+header,.label,h4{color:var(--accent);font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+header{display:flex;justify-content:space-between;gap:16px}
+header span{color:var(--low);text-align:right}
+h1{font-size:clamp(32px,5vw,56px);line-height:1.08;letter-spacing:-.045em;margin:24px 0 12px}
+h2{font-size:25px;letter-spacing:-.025em;line-height:1.16;margin:36px 0 14px}
+h3{margin:4px 0 6px;font-size:17px}
+p{margin:6px 0 10px;color:var(--low)}
+small{display:block;color:var(--low);font-size:14px}
+.stats,.split{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0}
+.split{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}
+.card,.profile{background:var(--panel);padding:18px;border-radius:12px;overflow-wrap:anywhere}
+strong{display:block;color:white;line-height:1.2;font-size:clamp(24px,3.4vw,36px);font-variant-numeric:tabular-nums}
+.match{margin:15px 0}
+.bar{overflow:hidden;height:6px;border-radius:3px;background:#37393e;margin:9px 0}
+.bar i{display:block;height:100%;background:var(--yellow)}
+.finding{padding:15px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:95px 1fr;gap:15px}
+.finding strong{font-size:27px}
+.finding p{margin:4px 0 0;font-size:15px}
+.warning{color:var(--accent)}.review{color:var(--yellow)}.good{color:var(--green)}
+nav{display:flex;flex-wrap:wrap;gap:7px;margin:16px 0}
+button{cursor:pointer;border:1px solid #51545c;border-radius:24px;background:transparent;color:inherit;font:inherit;font-size:14px;padding:6px 13px}
+button[aria-pressed=true]{background:#f7f7f4;color:#17181b}
+details{border-top:1px solid var(--line)}
+summary{display:grid;grid-template-columns:20px 1fr 128px;gap:12px;align-items:center;padding:14px 4px;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+summary::before{content:'+';font-size:22px;color:var(--low)}
+details[open] summary::before{content:'−'}
+summary:hover{background:#202226}
+.status{text-align:right;font-size:14px;font-weight:650}
+.profile{margin:0 0 14px}
+h4{margin:15px 0 4px;color:var(--low)}
+ul{padding-left:18px;margin:4px 0 13px}
+li{margin-bottom:4px;font-size:15px}
+.hint{border-left:3px solid var(--yellow);padding-left:12px;margin:14px 0}
+footer{border-top:1px solid var(--line);margin-top:30px;font-size:14px}
+@media(max-width:680px){
+  body{padding:24px 4%}.stats{grid-template-columns:repeat(2,1fr)}.split{grid-template-columns:1fr}
+  .card,.profile{padding:14px}.finding{grid-template-columns:65px 1fr;gap:8px}
+  summary{grid-template-columns:16px 1fr 68px;gap:7px}.status,small{font-size:13px}
+}
+</style>
+</head>
+<body>
+<header>GritOS &nbsp; / &nbsp; Plan testing <span>Offline · Synthetic athletes</span></header>
+<h1>Who gets what workout?</h1>
+<p>Each person starts with a clean install for every plan. The audit checks the workouts saved by GritOS, including warm-ups, conditioning and cooldowns.</p>
+<main id="report"></main>
+<footer>
+<h2>What this test covers</h2>
+<p>Five plans per profile. The 4-, 12-week and ongoing plans start Monday, the 8-week plan starts Wednesday and the 16-week plan starts Sunday. Ongoing covers its first 12 weeks. If the first day is normally off, GritOS moves the next workout to that day once. Counts include repeat prescriptions across plans and weeks.</p>
+<p>Checks cover the calendar, saved exercises, selected exclusions, catalog equipment and common unlisted requirements, numeric equipment limits, beginner rules and block times. The timer check counts explicit timed holds per side. It excludes transitions and repetitions without a duration. A block overrun alone does not establish how long a whole session will take.</p>
+<p>Review flags identify questions for human testers. The original 20 profiles leave the new assessment blank to test compatibility. Separate assessment tests vary push-ups, squats, floor access, walking, pull-ups and recency. Body weight alone does not establish what someone can do. No real performance, live coach, sign-in, payment or physical device was tested here.</p>
+</footer>
+<script>
+const rows=/*RESULTS*/[];
+const progression=/*PROGRESSION*/null;
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const list=a=>'<ul>'+a.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>';
+const sum=k=>rows.reduce((a,r)=>a+r[k],0);
+const labels={Exclusion:'Excluded movements',Load:'Unavailable weights',Timer:'Timing conflicts',
+  Difficulty:'Beginner rule conflicts',Gear:'Missing equipment',Error:'Plan or schedule errors'};
+const items=rows.flatMap(r=>Object.values(r.issues).map(i=>({...i,name:r.name})));
+const stats=[[rows.length,'Profiles'],[sum('plans'),'Plans saved'],[sum('sessions'),'Workouts'],[sum('exercises'),'Exercise entries']];
+let html='<div class="stats">'+stats.map(([n,k])=>'<div class="card"><strong>'+n.toLocaleString('en-US')+'</strong><small>'+k+'</small></div>').join('')+'</div>';
+const aggregate=k=>rows.reduce((n,r)=>n+(r.replay?.[k]||0),0);
+html+='<h2>Three weeks of workout logs</h2><p>'+aggregate('logs')+' exercises and '+aggregate('scores')+' WOD scores saved across '+aggregate('daysLogged')+' simulated workout days. '+aggregate('weighted')+' exercise logs used adjustable loads. Strength sessions test different performance patterns in week one and follow the updated prescription for weeks two and three.</p>';
+if(progression) {
+  const p=progression;
+  html+='<div class="card"><span class="label">Bench press · generated ongoing plan</span>';
+  for(const t of p.trace) {
+    html+='<div class="match"><b>Week '+t.week+' · '+t.weight+' lb × '+t.reps+' target</b><small>Logged reps · '+esc(t.sets.map(s=>s.reps).join(' / '))+'</small><div class="bar"><i style="width:'+Math.min(100,t.next/1.5)+'%"></i></div>Next working weight · '+t.next+' lb</div>';
+  }
+  html+='<h4>Through week 20</h4><p>Working weights in pounds, excluding deloads. The test includes a second miss in week 11 and an ongoing plan extension after week 12.</p><div style="display:flex;flex-wrap:wrap;gap:13px">';
+  for(const t of p.extended) html+='<div><small>W'+t.week+'</small><b>'+t.weight+'</b></div>';
+  html+='</div></div><h2>Controlled tests</h2><div class="split">';
+  for (const s of p.scenarios) html+='<div class="card"><h3>'+esc(s.name)+'</h3><small>Next working weights · lb</small><b class="good">'+s.results.map(r=>r.next).join(' → ')+'</b></div>';
+  html+='</div><h2>Assessment checks</h2>';
+  for (const a of p.assessed) html+='<div class="finding"><b>'+esc(a.assessment.push)+'</b><div><small>'+esc(Object.entries(a.assessment).map(([k,v])=>k+' · '+v).join(' / '))+'</small>'+esc(a.ids.map(id=>id.replaceAll('_',' ')).join(', '))+'</div></div>';
+}
+html+='<h2>Checks across all plans</h2>';
+for(const kind of Object.keys(labels)){
+  const hits=items.filter(i=>i.kind===kind);
+  const total=hits.reduce((n,i)=>n+i.count,0);
+  const who=[...new Set(hits.map(i=>i.name))];
+  const grouped={};
+  for(const i of hits) grouped[i.why]=(grouped[i.why]||0)+i.count;
+  const summary=Object.entries(grouped).map(([k,v])=>v+' × '+k).join('  ·  ');
+  html+='<div class="finding"><strong class="'+(total?(kind==='Timer'?'review':'warning'):'good')+'">'+total.toLocaleString('en-US')+'</strong><div><b>'+labels[kind]+'</b>'+
+    (total?'<p>'+esc(summary)+'</p><small>'+(who.length===rows.length?'All profiles':esc(who.join(', ')))+'</small>':'<small>No flags in these plans</small>')+'</div></div>';
+}
+html+='<p class="hint">In '+sum('budgetRisk')+' sessions, allowing for the full timed holds while keeping every other block at its stated duration would exceed the session budget. This is an estimate based on written prescriptions.</p>';
+html+='<h2>Changing one input at a time</h2><div class="split">';
+for (const [i,j,title] of [[0,1,'Beginner · only weight changes'],[2,3,'Advanced · only weight changes'],[1,3,'265 lb · only experience changes'],[5,6,'250 lb · only experience changes']]){
+  const a=rows[i],b=rows[j],n=a.programs.filter((v,k)=>v.signature===b.programs[k]?.signature).length;
+  const label=r=>r.name+' · '+r.lb+' lb · '+r.level+' · '+r.track;
+  html+='<div class="card"><h3>'+esc(title)+'</h3><small>'+esc(label(a))+'</small><small>'+esc(label(b))+'</small>'+
+    '<div class="bar"><i style="width:'+n*20+'%"></i></div><b>'+n+' of 5 identical workout sequences</b></div>';
+}
+html+='</div><p>Comparisons include exercise order, sets, reps, loads, rest, notes and block timers. A match is descriptive. It does not imply that someone should get an easier workout based on weight.</p>';
+const test=rows[8];
+html+='<div class="card"><span class="label">Ability check · '+esc(test.name)+'</span><h3>“'+esc(test.input.additionalNotes)+'”</h3>'+
+  '<p>'+esc(test.week1[0]?.work.join(' / ')||'No first week saved')+'</p><small>First training day, excluding warm-up and cooldown. The notes were saved with the profile.</small></div>';
+html+='<h2>Inspect each athlete</h2><p>Open a row for the input settings, flagged examples and first week of training. BW means bodyweight. DB and KB mean dumbbell and kettlebell.</p>';
+const filters=['All','Exclusions or gear','Beginner','Intermediate','Advanced','Elite'];
+html+='<nav aria-label="Filter athletes">'+filters.map((s,i)=>'<button aria-pressed="'+(i===0)+'">'+s+'</button>').join('')+'</nav><small id="count" aria-live="polite"></small>';
+const clean=s=>s.replaceAll('_',' ');
+rows.forEach((r,i)=>{
+  const p=r.input, equipment=p.equipment.map(k=>{
+    const spec=p.equipmentDetails[k];
+    return clean(k)+(spec?.maxWeight?' up to '+spec.maxWeight+' lb':spec?.weights?' ('+spec.weights+' lb)':'');
+  });
+  const conflict=Object.values(r.issues).some(x=>['Load','Gear','Exclusion'].includes(x.kind));
+  const label=r.critical?'Conflict':r.flags.some(f=>f.startsWith('Review'))?'Review':r.flags.length?'Timer':'Clear';
+  html+='<details data-level="'+r.level+'" data-conflict="'+conflict+'"><summary><div><b>'+esc(r.name+' · '+r.scenario)+'</b>'+
+    '<small>'+r.lb+' lb · '+r.level+' · '+r.days+' days × '+r.minutes+' min</small></div><span class="status '+(r.critical?'warning':r.flags.length?'review':'good')+'">'+label+'</span></summary>'+
+    '<div class="profile"><div class="split"><div><h3>Profile</h3><p>'+esc([p.height,p.sex,clean(p.goal),p.workoutStyle].join(' · '))+'</p>'+
+    '<small>Equipment</small>'+esc(equipment.join(', '))+'<h4>Exclusions</h4>'+esc(p.exclusions.map(clean).join(', ')||'None')+
+    (p.workingWeights.bench?'<p>Working bench press · '+esc(p.workingWeights.bench)+' lb</p>':'')+
+    (p.additionalNotes?'<p>“'+esc(p.additionalNotes)+'”</p>':'')+
+    '<h4>Observed</h4><p>'+esc(r.summary)+'</p>'+list(r.flags)+
+    (r.replay?'<h4>Simulated logs · '+esc(r.replay.logs?r.replay.pattern:'WOD scoring')+'</h4><p>'+r.replay.logs+' exercise entries and '+r.replay.scores+' WOD scores in '+r.replay.daysLogged+' days</p>'+list(r.replay.examples.map(x=>'Week '+x.week+' · '+x.name+' · '+x.sets.filter(s=>s.reps).map(s=>s.reps+' × '+s.weight).join(' / ')+' → '+(x.next.weight || (x.next.reps ? x.next.reps+' reps' : x.next.reason)))):'')+
+    '</div><div><h3>First session · '+esc(r.title)+'</h3>'+
+    r.sample.map(b=>'<h4>'+esc(b.block)+'</h4>'+list(b.exercises)).join('')+'</div></div>'+
+    '<h3>Rest of week one · main work</h3>'+r.week1.slice(1).map(d=>'<h4>'+esc(d.date+' · '+d.day)+'</h4>'+list(d.work)).join('')+'</div></details>';
+});
+document.getElementById('report').innerHTML=html;
+function select(button){
+  const filter=button.textContent;
+  for(const b of document.querySelectorAll('button')) b.setAttribute('aria-pressed',String(b===button));
+  let count=0;
+  for(const d of document.querySelectorAll('details')){
+    d.hidden=!(filter==='All'||filter.toLowerCase()===d.dataset.level||filter===filters[1]&&d.dataset.conflict==='true');
+    if(!d.hidden) count++;
+  }
+  document.getElementById('count').textContent=count+' of '+rows.length+' athletes';
+}
+for(const b of document.querySelectorAll('button')) b.onclick=()=>select(b);
+select(document.querySelector('button'));
+</script>
+</body>
+</html>

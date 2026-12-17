@@ -1,4 +1,5 @@
 import {trainingCatalog} from './trainingCatalog';
+import {conditioningMode} from './conditioning';
 import {replaceSession} from './coachTools';
 import {previewChanges} from './sessionEngine';
 import {decisionRecord} from './coachDiagnostics';
@@ -14,6 +15,8 @@ const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 30
 
 export function validAction(a, ctx) {
   if (!a || typeof a.type !== 'string') return false;
+  if (ctx.injuries?.length && ['swap','replaceSession','swapWod','swapWodOnDate','swapDay','adjustWeight','adjustReps'].includes(a.type)) return false;
+  if (ctx.profile && a.newWodId && conditioningMode(ctx.profile)==='off') return false;
   const blocks = ctx.workout?.blocks || [];
   const row = blocks.flatMap(b=>b.exercises || []).find(e=>e.id===Number(a.planExerciseId) && !e.is_completed);
   const block = blocks.find(b=>b.id===Number(a.planBlockId));
@@ -255,6 +258,8 @@ export async function commitChoice(actions,ctx,sessionId) {
     const fresh=await data.getWorkoutForDate(ctx.workout.date,ctx.workout.plan_id);
     if(!fresh || fresh.date < ctx.today || (fresh.is_completed && !actions.every(a=>['nextLoad','capLoads','swapDay'].includes(a.type))) || JSON.stringify(fresh)!==JSON.stringify(ctx.workout)) throw new Error('Stale workout');
     const profile=JSON.parse(await require('../data/accountStorage').default.getItem('userProfile') || '{}');
+    const injuries=await data.getActiveInjuries();
+    if (!actions.every(a=>validAction(a,{...ctx,profile,injuries}))) throw Error('Stale proposal. Workout preferences or injury flags changed. Ask for a fresh suggestion.');
     const { buildExerciseMenu }=require('./menuBuilder');
     const { detectArchetype,adjustArchetypeForEquipment }=require('./archetypes');
     const ids=new Set(buildExerciseMenu(profile,adjustArchetypeForEquipment(detectArchetype(profile),profile.equipment || [])).map(e=>e.id));

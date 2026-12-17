@@ -44,7 +44,7 @@ export default function ProgressionPlan({ navigation }) {
       await loadPlanOverview();
       // Find current week
       const today = localDay();
-      const todayDay = planDays.find(d => d.date === today);
+      const todayDay = useWorkoutStore.getState().planDays.find(d => d.date >= today);
       if (todayDay) {
         setSelectedWeek(todayDay.week_number);
       } else {
@@ -59,7 +59,7 @@ export default function ProgressionPlan({ navigation }) {
   useEffect(() => {
     if (planDays.length > 0 && !selectedWeek) {
       const today = localDay();
-      const todayDay = planDays.find(d => d.date === today);
+      const todayDay = planDays.find(d => d.date >= today);
       setSelectedWeek(todayDay?.week_number || 1);
     }
   }, [planDays]);

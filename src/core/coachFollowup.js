@@ -2,7 +2,7 @@ import {getDatabase} from '../data/database';
 
 export function started(day) {
   return !day || day.is_completed || day.blocks.some(b=>b.amrap_rounds != null || b.wod_elapsed != null ||
-    b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null));
+    b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null || e.logged_sets != null || e.has_user_note));
 }
 
 // Affirmation is only consent to one complete, displayed schedule exchange.

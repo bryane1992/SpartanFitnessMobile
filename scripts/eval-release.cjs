@@ -299,6 +299,7 @@ async function preview() {
     '../data/accountStorage':stubs['@react-native-async-storage/async-storage'],
     './useSubscriptionStore':{getState:()=>({canUse:()=>false})},
     '../data/database':{getWorkoutForDate:async()=>null,getPlanOverview:async()=>[]},
+    '../data/adaptiveTraining':{},
     '../core/aiPlanGenerator':{generateAIPlan:async()=>({planId:++generations,startDate:start})}
   }).default;
   const generate=store.getState().generateNewPlan;

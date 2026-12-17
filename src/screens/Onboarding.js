@@ -19,8 +19,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '../data/accountStorage';
-import { initDatabase, saveUserEquipment, getWorkoutForDate } from '../data/database';
+import { initDatabase, getWorkoutForDate } from '../data/database';
 import useWorkoutStore from '../store/useWorkoutStore';
+import {questions} from '../core/fitnessAssessment';
 
 const TOTAL_STEPS = 8;
 
@@ -73,10 +74,11 @@ const EXPERIENCE = [
 ];
 
 const WORKOUT_STYLES = [
-  { id: 'crossfit', label: 'CrossFit', icon: '', desc: 'WODs, AMRAPs, EMOMs, functional fitness' },
-  { id: 'traditional', label: 'Traditional Gym', icon: '', desc: 'Classic splits, progressive overload' },
-  { id: 'bodyweight', label: 'Bodyweight', icon: '', desc: 'Calisthenics, minimal equipment' },
-  { id: 'hybrid', label: 'Hybrid', icon: '', desc: 'Best of everything, mixed methods' },
+  { id: 'hybrid', label: 'Hybrid', desc: 'Strength plus conditioning. Beginners start with paced circuits.' },
+  { id: 'traditional', label: 'Traditional Gym', desc: 'Strength and progressive overload without WODs.' },
+  { id: 'crossfit', label: 'CrossFit only', desc: 'A dedicated WOD every training day, with a warm-up and cooldown.' },
+  { id: 'bodyweight', label: 'Bodyweight', desc: 'Equipment-free workouts without WODs.' },
+  { id: 'custom', label: 'Custom', desc: 'Choose how many days include a timed WOD.' },
 ];
 
 const EQUIPMENT_PRESETS = {
@@ -134,7 +136,8 @@ const DAYS_OF_WEEK = [
 // Component
 // ═══════════════════════════════════════════════════════════════
 
-export default function Onboarding({ navigation }) {
+export default function Onboarding({ navigation,route }) {
+  const editing=!!route?.params?.editing;
   const [step, setStep] = useState(1);
 
   // Step 1: Goals (multi-select)
@@ -147,6 +150,7 @@ export default function Onboarding({ navigation }) {
   const [runningLevel, setRunningLevel] = useState(null); // 'none' | 'beginner' | 'intermediate' | 'strong'
   // Step 3: Experience + working weights
   const [selectedExperience, setSelectedExperience] = useState(null);
+  const [assessment,setAssessment] = useState({});
   const [workingWeights, setWorkingWeights] = useState({});
   // Step 4: Equipment
   const [selectedEquipment, setSelectedEquipment] = useState([]);
@@ -160,6 +164,8 @@ export default function Onboarding({ navigation }) {
   const [sessionDuration, setSessionDuration] = useState(null);
   // Step 7: Preferences (style + body comp + exclusions)
   const [workoutStyles, setWorkoutStyles] = useState([]);
+  const [wodDays,setWodDays]=useState(1);
+  const [wodOnly,setWodOnly]=useState(false);
   const [exclusions, setExclusions] = useState([]);
   const [bodyCompGoals, setBodyCompGoals] = useState([]);
   // Race date
@@ -178,6 +184,36 @@ export default function Onboarding({ navigation }) {
   const [generatingStatus, setGeneratingStatus] = useState('');
   const [planSummary, setPlanSummary] = useState(null);
   const [adjustmentNotes, setAdjustmentNotes] = useState('');
+  useEffect(()=>{
+    if (!editing) return;
+    let active=true;
+    AsyncStorage.getItem('userProfile').then(raw=>{
+      if (!active || !raw) return;
+      const p=JSON.parse(raw);
+      setSelectedGoals(p.goals || [p.goal].filter(Boolean));
+      setSex(p.sex);setRunningLevel(p.runningLevel);setSelectedExperience(p.experience);
+      if (p.heightInches) {
+        setHeightFt(String(Math.floor(p.heightInches/12)));
+        setHeightIn(String(p.heightInches%12));
+      }
+      setBodyWeight(String(p.weight || ''));
+      setAssessment(p.assessment || {});setWorkingWeights(p.workingWeights || {});
+      setSelectedEquipment(p.equipment?.length ? p.equipment : ['outdoor']);setEquipmentDetails(p.equipmentDetails || {});
+      setDaysPerWeek(p.trainingDaysPerWeek);setTrainingDays(p.trainingDays || []);
+      setSessionDuration(p.sessionDuration);
+      const previous=p.workoutStyles || [p.workoutStyle];
+      setWorkoutStyles(previous.length===1 && WORKOUT_STYLES.some(w=>w.id===previous[0]) ? previous : ['hybrid']);
+      setWodDays(p.wodDaysPerWeek ?? 1);setWodOnly(!!p.wodOnly);
+      setExclusions(p.exclusions || []);setBodyCompGoals(p.bodyCompGoals || [p.bodyCompGoal].filter(Boolean));
+      setPlanWeeks(p.planWeeks ?? 16);setHasRaceDate(!!p.hasRaceDate);
+      if (p.hasRaceDate && p.eventDate) {
+        const [y,m,d]=p.eventDate.split('-');
+        setRaceYear(y);setRaceMonth(m);setRaceDay(d);setRaceType(p.raceType);
+      }
+      setAdditionalNotes(p.additionalNotes || '');
+    }).catch(()=>{if (active) Alert.alert('Unable to load preferences','Cancel to keep your current plan.');});
+    return ()=>{active=false;};
+  },[editing]);
 
   const blockAccount=React.useContext(DeleteContext);
   function accountMenu() {
@@ -264,13 +300,6 @@ export default function Onboarding({ navigation }) {
     }
   };
 
-  const toggleWorkoutStyle = (id) => {
-    if (workoutStyles.includes(id)) {
-      setWorkoutStyles(workoutStyles.filter(s => s !== id));
-    } else {
-      setWorkoutStyles([...workoutStyles, id]);
-    }
-  };
 
   const toggleBodyCompGoal = (id) => {
     if (bodyCompGoals.includes(id)) {
@@ -319,6 +348,7 @@ export default function Onboarding({ navigation }) {
         equipment: selectedEquipment,
         equipmentDetails: equipmentDetails,
         experience: selectedExperience,
+        assessment,
         workingWeights: Object.fromEntries(
           Object.entries(workingWeights).filter(([, v]) => v && parseFloat(v) > 0)
         ),
@@ -330,6 +360,8 @@ export default function Onboarding({ navigation }) {
         trainingDays: trainingDays,
         sessionDuration: sessionDuration,
         workoutStyles: workoutStyles,
+        preferenceVersion: 1,
+        ...(workoutStyles[0]==='custom' ? {wodDaysPerWeek:Math.min(daysPerWeek,wodDays),wodOnly} : {}),
         workoutStyle: workoutStyles.length === 1 ? workoutStyles[0] : 'hybrid',
         exclusions: exclusions,
         bodyCompGoals: bodyCompGoals,
@@ -342,29 +374,6 @@ export default function Onboarding({ navigation }) {
 
       // Init database and generate plan
       await initDatabase();
-
-      // Save equipment details to DB
-      const equipItems = [];
-      if (equipmentDetails.barbell?.maxWeight) {
-        equipItems.push({ type: 'barbell', name: 'Barbell', maxWeight: parseFloat(equipmentDetails.barbell.maxWeight), availableWeights: [] });
-      }
-      if (equipmentDetails.kettlebell?.weights) {
-        const kbWeights = equipmentDetails.kettlebell.weights.split(',').map(w => parseFloat(w.trim())).filter(w => w > 0);
-        equipItems.push({ type: 'kettlebell', name: 'Kettlebells', maxWeight: Math.max(...kbWeights, 0), availableWeights: kbWeights });
-      }
-      if (equipmentDetails.dumbbells?.maxWeight) {
-        const maxDb = parseFloat(equipmentDetails.dumbbells.maxWeight);
-        equipItems.push({ type: 'dumbbell', name: 'Dumbbells', maxWeight: maxDb, availableWeights: [] });
-      }
-      // Add non-weighted equipment
-      for (const eq of selectedEquipment) {
-        if (!['barbell', 'kettlebell', 'dumbbells'].includes(eq)) {
-          equipItems.push({ type: eq, name: eq.replace(/_/g, ' '), maxWeight: null, availableWeights: [] });
-        }
-      }
-      if (equipItems.length > 0) {
-        await saveUserEquipment(equipItems);
-      }
 
       const result = await generateNewPlan(profile, setGeneratingStatus);
 
@@ -381,7 +390,7 @@ export default function Onboarding({ navigation }) {
         } catch {}
       }
 
-      membershipEvent('preview');
+      if (!editing) membershipEvent('preview');
       // Show plan summary before navigating
       setIsGenerating(false);
       setPlanSummary({
@@ -564,6 +573,23 @@ export default function Onboarding({ navigation }) {
         {/* Optional working weights */}
         {selectedExperience && (
           <>
+            <Text style={[styles.sectionLabel, {marginTop:24}]}>Your starting point</Text>
+            <Text style={styles.sectionDesc}>Optional. Choose what feels comfortable today. Tap again to clear an answer. You can exclude specific movements in Preferences.</Text>
+            {questions.map(([key,question,options])=>(
+              <View key={key} style={{marginTop:16}}>
+                <Text style={styles.optionLabel}>{question}</Text>
+                <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:9}}>
+                  {options.map(([id,label])=>{
+                    const selected=assessment[key]===id;
+                    return <TouchableOpacity key={id} accessibilityRole="button" accessibilityState={{selected}}
+                      style={[styles.smallCard,{minHeight:44,width:'auto',paddingHorizontal:12},selected && styles.smallCardSelected]}
+                      onPress={()=>setAssessment(prev=>({...prev,[key]:prev[key]===id?undefined:id}))}>
+                      <Text style={[styles.smallLabel,selected && styles.smallLabelSelected]}>{label}</Text>
+                    </TouchableOpacity>;
+                  })}
+                </View>
+              </View>
+            ))}
             <Text style={[styles.sectionLabel, { marginTop: 25 }]}>Know your numbers?</Text>
             <Text style={styles.sectionDesc}>Optional — helps us pick the right starting weights. Enter what you can comfortably do for 8-10 reps.</Text>
 
@@ -857,7 +883,7 @@ export default function Onboarding({ navigation }) {
           <TouchableOpacity
             key={ws.id}
             style={[styles.optionCard, workoutStyles.includes(ws.id) && styles.optionCardSelected]}
-            onPress={() => toggleWorkoutStyle(ws.id)}
+            onPress={() => setWorkoutStyles([ws.id])}
           >
             <View style={styles.optionContent}>
               <Text style={[styles.optionLabel, workoutStyles.includes(ws.id) && styles.optionLabelSelected]}>{ws.label}</Text>
@@ -867,6 +893,21 @@ export default function Onboarding({ navigation }) {
           </TouchableOpacity>
         ))}
 
+        {workoutStyles[0]==='custom' && <>
+          <Text style={styles.sectionLabel}>WOD days per week</Text>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
+            {Array.from({length:daysPerWeek+1},(_,i)=>i).map(n=>
+              <TouchableOpacity key={n} accessibilityRole="button" accessibilityState={{selected:Math.min(daysPerWeek,wodDays)===n}}
+                onPress={()=>setWodDays(n)} style={[styles.dayCountButton,Math.min(daysPerWeek,wodDays)===n && styles.dayCountSelected]}>
+                <Text style={styles.dayCountText}>{n}</Text>
+              </TouchableOpacity>)}
+          </View>
+          {wodDays>0 && <TouchableOpacity accessibilityRole="switch" accessibilityState={{checked:wodOnly}}
+            onPress={()=>setWodOnly(!wodOnly)} style={[styles.smallCard,wodOnly && styles.smallCardSelected]}>
+            <Text style={styles.smallLabel}>{wodOnly?'✓ ':''}Keep WOD days separate from lifting</Text>
+          </TouchableOpacity>}
+          {wodDays>0 && <Text style={styles.optionDesc}>{wodOnly?'Dedicated sessions with a warm-up and cooldown.':'WODs follow your strength work.'}</Text>}
+        </>}
         {/* Body Comp */}
         <Text style={[styles.sectionLabel, { marginTop: 25 }]}>Body composition focus?</Text>
         {BODY_COMP_GOALS.map(bcg => (
@@ -925,7 +966,7 @@ export default function Onboarding({ navigation }) {
           <View style={{marginVertical:16}}>
             <Text style={styles.smallLabel}>Training duration</Text>
             <View style={{flexDirection:'row', flexWrap:'wrap', gap:8, marginVertical:12}}>
-              {[4,8,12,16,0].map(n => (
+              {[3,4,8,12,16,0].map(n => (
                 <TouchableOpacity key={n} accessibilityRole="button" accessibilityState={{selected:planWeeks === n}}
                   style={[styles.smallCard, {flexBasis:'30%'}, planWeeks === n && styles.smallCardSelected]} onPress={() => setPlanWeeks(n)}>
                   <Text style={[styles.smallLabel, planWeeks === n && styles.smallLabelSelected]}>{n ? n + ' weeks' : 'Ongoing'}</Text>
@@ -1280,7 +1321,7 @@ export default function Onboarding({ navigation }) {
             </TouchableOpacity>
           </View>}
           <TouchableOpacity style={isPaid?styles.buildButton:{alignItems:'center',paddingVertical:16}}
-            onPress={()=>navigation.replace('Main')}>
+            onPress={()=>editing ? navigation.reset({index:0,routes:[{name:'Main'}]}) : navigation.replace('Main')}>
             <Text style={styles.buildButtonText}>{isPaid?'OPEN MY PLAN':'CONTINUE WITH FREE'}</Text>
           </TouchableOpacity>
         </ScrollView>
@@ -1296,6 +1337,7 @@ export default function Onboarding({ navigation }) {
         </View>
         <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}>
           <Text style={styles.stepIndicator}>Step {step} of {TOTAL_STEPS}</Text>
+          {editing && <TouchableOpacity onPress={()=>navigation.goBack()} accessibilityRole="button" hitSlop={10}><Text style={{color:'#fff'}}>Cancel</Text></TouchableOpacity>}
           <TouchableOpacity accessibilityRole="button" hitSlop={10} onPress={accountMenu}><Text style={{color:'#ddd'}}>Account</Text></TouchableOpacity>
         </View>
       </View>

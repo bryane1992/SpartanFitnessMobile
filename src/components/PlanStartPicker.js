@@ -3,14 +3,14 @@ import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { addDays, localDay, prettyDay, weekday } from '../core/planDates';
 
-export default function PlanStartPicker({value,onChange,trainingDays}) {
+export default function PlanStartPicker({value,onChange,trainingDays,editing=false}) {
   const [open,setOpen]=useState(false);
   const today=localDay();
   const tomorrow=addDays(today,1);
   const date=value || today;
   return (
     <View style={styles.panel}>
-      <Text style={styles.title}>First workout</Text>
+      <Text style={styles.title}>{editing?'Apply changes from':'First workout'}</Text>
       <Text style={styles.date}>{prettyDay(date)}</Text>
       <View style={styles.row}>
         {['Today','Tomorrow','Pick date'].map((label,i)=>{
@@ -32,7 +32,7 @@ export default function PlanStartPicker({value,onChange,trainingDays}) {
           onChange(localDay(next)===today ? null : localDay(next));
         }}/>}
       {trainingDays?.length>0 && !trainingDays.includes(weekday(date)) ?
-        <Text style={styles.note}>Usually a rest day. Your next session moves here for week one only.</Text> : null}
+        <Text style={styles.note}>{editing?'Existing workouts keep their weekdays. A new plan starts on this date.':'Usually a rest day. Your next session moves here for week one only.'}</Text> : null}
     </View>
   );
 }

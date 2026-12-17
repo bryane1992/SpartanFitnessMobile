@@ -1,4 +1,5 @@
-import {getDatabase} from '../data/database';
+import {getDatabase,loggedDaySQL} from '../data/database';
+export {pauseSchedule} from './scheduleChanges';
 import {addDays, validateStart, weekday, weekSlots} from './planDates';
 
 export async function moveUnstartedPlan(planId, oldStart, newStart) {
@@ -12,9 +13,7 @@ export async function moveUnstartedPlan(planId, oldStart, newStart) {
     if (!meta || meta.planId!==planId || meta.startDate!==oldStart || profile.hasRaceDate)
       throw new Error('Choose your start date in Settings and regenerate the plan to keep race dates and preferences aligned.');
     const logs=await db.getFirstAsync(
-      'SELECT d.id FROM plan_days d LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id '+
-      'WHERE d.plan_id=? AND (d.is_completed=1 OR e.is_completed=1 OR e.actual_weight IS NOT NULL OR e.actual_reps IS NOT NULL '+
-      'OR b.amrap_rounds IS NOT NULL OR b.wod_elapsed IS NOT NULL) LIMIT 1',[planId]);
+      'SELECT d.id FROM plan_days d WHERE d.plan_id=? AND '+loggedDaySQL+' LIMIT 1',[planId]);
     if (logs) throw new Error('This plan already has workout logs. Your dates were left unchanged.');
     const days=await db.getAllAsync('SELECT * FROM plan_days WHERE plan_id=? ORDER BY date',[planId]);
     const training=profile.trainingDays || days.slice(0,7).filter(d=>!d.is_rest_day).map(d=>d.day_of_week);

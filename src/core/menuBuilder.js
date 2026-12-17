@@ -1,5 +1,6 @@
 // Shared eligibility rules for plan generation and local coach proposals.
 import { seedExercises, getMovementPattern } from '../data/exerciseSeed';
+import { capacity,compatible } from './fitnessAssessment';
 import { getWods, getWodMetadata } from '../data/wodSeed';
 import { canDoBodyweightPull, canDoBarbell } from './abilityFilter';
 import { getExercisesByFilter } from '../data/database';
@@ -17,10 +18,13 @@ export function buildExerciseMenu(userProfile, archetype, includePrep=false) {
     console.error('[MenuBuilder] Failed to load seed exercises:', e.message);
     return [];
   }
-  const userEquip = new Set((userProfile.equipment || []).map(e => e.toLowerCase()));
+  const styles=userProfile.workoutStyles || [userProfile.workoutStyle];
+  const gear=styles.length===1 && styles[0]==='bodyweight' ? ['outdoor'] : userProfile.equipment || [];
+  const userEquip = new Set(gear.map(e => e.toLowerCase()));
   const notes = (userProfile.additionalNotes || '').toLowerCase();
   const cantRun = /can'?t run|no running|don'?t run|unable to run/i.test(notes);
   const excludes = new Set(userProfile.exclusions || []);
+  const assessment=capacity(userProfile);
   const canPull = canDoBodyweightPull(userProfile);
   const canBB = canDoBarbell(userProfile);
 
@@ -54,6 +58,7 @@ export function buildExerciseMenu(userProfile, archetype, includePrep=false) {
   };
   const filtered = exercises.filter(ex => {
     try {
+    if (!compatible(ex,assessment,excludes,userProfile.experience)) return false;
     // Equipment check
     const options = gearOptions[ex.id];
     if (options && !options.some(eq=>availableEquip.has(eq))) return false;

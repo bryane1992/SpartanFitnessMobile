@@ -11,12 +11,13 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   TextInput,
-  PanResponder, Alert,
+  PanResponder, Alert, AppState,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import useWorkoutStore from '../store/useWorkoutStore';
-import { displayWeight, convertDistanceText, contentWidth } from '../utils/units';
+import { displayWeight, convertDistanceText, contentWidth,parseInputWeight,weightUnit } from '../utils/units';
+import {readSets} from '../core/loadFeedback';
 import ExerciseSwapModal from './ExerciseSwapModal';
 import ExerciseDetailModal from '../components/ExerciseDetailModal';
 import { animatedGuides } from '../data/animatedGuides';
@@ -33,18 +34,13 @@ export default function TodayWorkout({ navigation }) {
     loadTodayWorkout,
     loadWorkoutForDate,
     toggleExercise,
-    updateExerciseLog,
+    saveSets,saveNotes,
     saveAmrapRounds,
     completeDay,
     lastAdjustment,
-    pendingAdjustment,
-    confirmAdjustment,
-    dismissAdjustment,
-    pendingHeavy,
-    dismissHeavy,
-    tellCharlieHeavy,
+    clearAdjustment,
     requestActiveRecovery,
-    planStartDate, previewStart, startPlanToday, isGenerating,
+    planStartDate, planDays, previewStart, startPlanToday, isGenerating,
   } = useWorkoutStore();
 
   const paid=useSubscriptionStore(s=>s.canUse('planGeneration'));
@@ -80,9 +76,13 @@ export default function TodayWorkout({ navigation }) {
     },
   })).current;
   const [detailExerciseId, setDetailExerciseId] = useState(null);
+  useEffect(()=>{
+    const subscription=AppState?.addEventListener('change',state=>{
+      if (state==='active') useWorkoutStore.getState().refreshCalendarDay();
+    });
+    return ()=>subscription?.remove();
+  },[]);
   // Coach chat moved to global App.js — available on all screens
-  const [repSuggestion, setRepSuggestion] = useState(null); // coach suggestion for rep drop-off
-
   useFocusEffect(
     useCallback(() => {
       loadTodayWorkout();
@@ -160,6 +160,16 @@ export default function TodayWorkout({ navigation }) {
                 </>
               );
             }
+            const resume=planDays?.find(d=>d.date>selectedDate && !d.is_rest_day);
+            if (resume && planDays.some(d=>d.date<selectedDate)) return (
+              <>
+                <Text style={styles.emptyTitle}>Training paused</Text>
+                <Text style={styles.emptySub}>Next workout on {new Date(resume.date+'T12:00:00').toLocaleDateString()}.</Text>
+                <TouchableOpacity accessibilityRole="button" style={{padding:16}} onPress={()=>loadWorkoutForDate(resume.date)}>
+                  <Text style={{color:'#FF4136',fontWeight:'800'}}>VIEW NEXT WORKOUT</Text>
+                </TouchableOpacity>
+              </>
+            );
             return (
               <>
                 <Text style={styles.emptyTitle}>{isTodaySelected ? 'Rest Day' : 'No workout scheduled'}</Text>
@@ -255,75 +265,15 @@ export default function TodayWorkout({ navigation }) {
   return (
     <SafeAreaView style={styles.container} {...swipeResponder.panHandlers}>
       <View style={styles.innerContainer}>
-      {paid && pendingHeavy ? (
-        <View style={[styles.adjustmentPrompt, { borderLeftColor: '#FF851B', borderLeftWidth: 3 }]}>
-          <Text style={styles.adjustmentPromptTitle}>WEIGHT CHECK</Text>
-          <Text style={styles.adjustmentPromptText}>
-            {`Logged ${pendingHeavy.actual} on ${pendingHeavy.exerciseName} (prescribed ${pendingHeavy.prescribed}). If this weight is consistently too heavy, tell Coach Charlie to adjust your program.`}
-          </Text>
-          <View style={styles.adjustmentButtons}>
-            <TouchableOpacity style={[styles.adjustmentBtnYes, { backgroundColor: '#FF851B' }]} onPress={tellCharlieHeavy}>
-              <Text style={styles.adjustmentBtnYesText}>TELL CHARLIE</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.adjustmentBtnNo} onPress={dismissHeavy}>
-              <Text style={styles.adjustmentBtnNoText}>DISMISS</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
-      {paid && pendingAdjustment ? (
-        <View style={styles.adjustmentPrompt}>
-          <Text style={styles.adjustmentPromptTitle}>WEIGHT ADJUSTMENT</Text>
-          <Text style={styles.adjustmentPromptText}>
-            {`You logged ${pendingAdjustment.actual} on ${pendingAdjustment.exerciseName} (prescribed ${pendingAdjustment.prescribed}) — ${pendingAdjustment.pctDiff}% ${pendingAdjustment.direction}.`}
-          </Text>
-          <Text style={styles.adjustmentPromptSub}>Scale future workouts to match?</Text>
-          <View style={styles.adjustmentButtons}>
-            <TouchableOpacity style={styles.adjustmentBtnYes} onPress={confirmAdjustment}>
-              <Text style={styles.adjustmentBtnYesText}>YES, ADJUST</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.adjustmentBtnNo} onPress={dismissAdjustment}>
-              <Text style={styles.adjustmentBtnNoText}>KEEP AS-IS</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
-      {paid && repSuggestion ? (
-        <View style={styles.adjustmentPrompt}>
-          <Text style={styles.adjustmentPromptTitle}>COACH SUGGESTION</Text>
-          <Text style={styles.adjustmentPromptText}>{repSuggestion.message}</Text>
-          <View style={styles.adjustmentButtons}>
-            {repSuggestion.options.map((opt, i) => (
-              <TouchableOpacity
-                key={i}
-                style={i === 0 ? styles.adjustmentBtnYes : styles.adjustmentBtnNo}
-                onPress={async () => {
-                  if (useSubscriptionStore.getState().isPro && opt.type === 'reduce_weight') {
-                    const prescribed = parseFloat(repSuggestion.options.find(o => o.newWeight)?.newWeight);
-                    const original = parseFloat(workout?.blocks?.flatMap(b => b.exercises || []).find(e => e.id === repSuggestion.planExerciseId)?.weight);
-                    if (prescribed > 0 && original > 0) {
-                      const { adjustFutureWeights } = require('../data/database');
-                      await adjustFutureWeights(repSuggestion.exerciseId, prescribed / original);
-                    }
-                  }
-                  setRepSuggestion(null);
-                }}
-              >
-                <Text style={i === 0 ? styles.adjustmentBtnYesText : styles.adjustmentBtnNoText}>{opt.label}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={styles.adjustmentBtnNo} onPress={() => setRepSuggestion(null)}>
-              <Text style={styles.adjustmentBtnNoText}>DISMISS</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
-      {lastAdjustment ? (
-        <View style={styles.adjustmentToast}>
+      {lastAdjustment && lastAdjustment.day===workout.date ? (
+        <TouchableOpacity style={styles.adjustmentToast} onPress={clearAdjustment} accessibilityRole="button"
+          accessibilityHint="Dismiss this message">
           <Text style={styles.adjustmentText}>
-            {`${lastAdjustment.exerciseName} scaled to ${lastAdjustment.newWeight} for ${lastAdjustment.count} future workout${lastAdjustment.count > 1 ? 's' : ''}`}
+            {lastAdjustment.name} · {lastAdjustment.reason}
+            {lastAdjustment.weight ? '\nNext working day · '+lastAdjustment.date+' · '+displayWeight(lastAdjustment.weight) : ''}
+            {lastAdjustment.reps ? '\nNext working day · '+lastAdjustment.date+' · '+lastAdjustment.reps+' reps per set' : ''}
           </Text>
-        </View>
+        </TouchableOpacity>
       ) : null}
       <ScrollView showsVerticalScrollIndicator={false}>
         {dayNavContent}
@@ -409,12 +359,8 @@ export default function TodayWorkout({ navigation }) {
                       recovery={isRecovery}
                       blockColor={blockColor}
                       onToggle={() => toggleExercise(exercise.id, !!exercise.is_completed)}
-                      onLogChange={(field, value) => {
-                        const reps = field === 'reps' ? value : (exercise.actual_reps || '');
-                        const weight = field === 'weight' ? value : (exercise.actual_weight || '');
-                        const notes = field === 'notes' ? value : (exercise.notes || '');
-                        updateExerciseLog(exercise.id, reps, weight, notes);
-                      }}
+                      onSets={sets=>saveSets(exercise.id,sets)}
+                      onNotes={notes=>saveNotes(exercise.id,notes)}
                       onLongPress={() => {
                         setSwapModal({
                           planExerciseId: exercise.id,
@@ -422,37 +368,6 @@ export default function TodayWorkout({ navigation }) {
                         });
                       }}
                       onNamePress={() => setDetailExerciseId(exercise.exercise_id)}
-                      onRepDropOff={(data) => {
-                        if (!paid) return;
-                        const isCompound = /bench|squat|deadlift|row|press|clean|jerk|snatch/i.test(data.exerciseName);
-                        const avgReps = Math.round(data.actualReps.reduce((a, b) => a + b, 0) / data.actualReps.length);
-                        const weightNum = parseFloat(data.weight) || 0;
-                        const reducedWeight = `${Math.round((weightNum * 0.9) / 5) * 5} lb`;
-                        const reducedReps = Math.max(3, data.targetReps - 2);
-
-                        if (isCompound) {
-                          setRepSuggestion({
-                            exerciseName: data.exerciseName,
-                            exerciseId: data.exerciseId,
-                            planExerciseId: data.planExerciseId,
-                            message: `You hit ${data.actualReps.join('/')} on ${data.exerciseName} at ${data.weight} (target: ${data.targetSets}x${data.targetReps}).`,
-                            options: [
-                              { label: `Drop to ${data.targetSets}x${reducedReps} at ${data.weight}`, type: 'reduce_reps', newReps: reducedReps },
-                              { label: `Reduce to ${reducedWeight}, keep ${data.targetSets}x${data.targetReps}`, type: 'reduce_weight', newWeight: reducedWeight },
-                            ],
-                          });
-                        } else {
-                          setRepSuggestion({
-                            exerciseName: data.exerciseName,
-                            exerciseId: data.exerciseId,
-                            planExerciseId: data.planExerciseId,
-                            message: `${data.actualReps.join('/')} on ${data.exerciseName} at ${data.weight} (target: ${data.targetSets}x${data.targetReps}). Looks a bit heavy.`,
-                            options: [
-                              { label: `Adjust to ${reducedWeight}`, type: 'reduce_weight', newWeight: reducedWeight },
-                            ],
-                          });
-                        }
-                      }}
                     />
                   ))}
 
@@ -547,6 +462,7 @@ export default function TodayWorkout({ navigation }) {
 
         <View style={styles.footer}>
           <Text style={styles.footerText}>Long press exercise to swap</Text>
+          {!isRecovery && !isCompleted && <Text style={styles.footerText}>Completing the workout saves sets with logged reps.</Text>}
         </View>
       </ScrollView>
 
@@ -575,7 +491,7 @@ export default function TodayWorkout({ navigation }) {
 // Exercise Row Component with logging
 // ═══════════════════════════════════════════════════════════════
 
-function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, onLongPress, onNamePress, onRepDropOff }) {
+function ExerciseRow({exercise,recovery,blockColor,onToggle,onSets,onNotes,onLongPress,onNamePress}) {
   const isDone = !!exercise.is_completed;
   const [isExpanded, setIsExpanded] = useState(false);
   const rawName = String(exercise.name || 'Exercise');
@@ -592,51 +508,16 @@ function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, on
 
   // Parse target reps and sets from prescribed (e.g., "4x10" → 4 sets of 10)
   const targetReps = parseInt((sets.match(/x(\d+)/) || [])[1]) || 0;
-  const targetSets = parseInt(sets) || 1;
-
-  // Parse existing per-set data from actual_reps (e.g., "10,9,9,7")
-  const existingReps = (exercise.actual_reps || '').split(',').map(r => r.trim()).filter(Boolean);
-  const [setData, setSetData] = useState(() => {
-    return Array.from({ length: Math.max(targetSets, 1) }, (_, i) => ({
-      reps: existingReps[i] || '',
-      weight: exercise.actual_weight || weight || '',
-    }));
-  });
-
-  // Sync set data back to the exercise log as comma-separated values
-  const syncToLog = (updatedSets) => {
-    const repsStr = updatedSets.map(s => s.reps).filter(Boolean).join(',');
-    // Use max weight across all sets so autoregulation triggers if any set is heavier
-    const numericWeights = updatedSets.map(s => parseFloat(s.weight)).filter(v => !isNaN(v));
-    const weightStr = numericWeights.length > 0 ? String(Math.max(...numericWeights)) : (updatedSets[0]?.weight || '');
-    onLogChange('reps', repsStr);
-    onLogChange('weight', weightStr);
-
-    // Check for rep drop-off
-    if (targetReps > 0 && onRepDropOff) {
-      const repNums = updatedSets.map(s => parseInt(s.reps)).filter(r => !isNaN(r));
-      // Only trigger after ALL sets are logged
-      if (repNums.length >= targetSets) {
-        const missedSets = repNums.filter(r => r < targetReps - 1).length;
-        const lastSet = repNums[repNums.length - 1];
-        const lastSetDrop = lastSet / targetReps;
-        if (missedSets >= 2 || lastSetDrop < 0.75) {
-          onRepDropOff({
-            exerciseName: name, exerciseId: exercise.exercise_id,
-            planExerciseId: exercise.id, targetReps, targetSets,
-            actualReps: repNums, weight: exercise.weight,
-          });
-        }
-      }
-    }
-  };
-
-  const updateSet = (index, field, value) => {
-    const updated = [...setData];
-    updated[index] = { ...updated[index], [field]: value };
+  const count = Math.min(50,Number(/^(\d+)\s*x/i.exec(sets)?.[1]) || 1);
+  const [setData,setSetData]=useState(()=>readSets(exercise,count));
+  const current=useRef(setData);
+  const updateSet=(i,key,value)=>{
+    const updated=current.current.map((s,index)=>index===i?{...s,[key]:value}:s);
+    current.current=updated;
     setSetData(updated);
+    onSets(updated);
   };
-
+  const displayInput=value=>displayWeight(value).replace(/\s*(lb|kg)$/i,'');
   return (
     <View>
       <TouchableOpacity
@@ -707,29 +588,22 @@ function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, on
                   placeholderTextColor="rgba(255,255,255,0.15)"
                   keyboardType="number-pad"
                   defaultValue={s.reps}
-                  onEndEditing={(e) => {
-                    updateSet(i, 'reps', e.nativeEvent.text);
-                    // Sync after last set
-                    const updated = [...setData];
-                    updated[i] = { ...updated[i], reps: e.nativeEvent.text };
-                    syncToLog(updated);
-                  }}
+                  onEndEditing={e=>updateSet(i,'reps',e.nativeEvent.text.trim())}
                 />
                 <Text style={styles.setDivider}>@</Text>
                 <TextInput
                   style={styles.setInput}
-                  placeholder={weight.replace(' lb', '')}
+                  placeholder={displayInput(exercise.weight || '')}
                   placeholderTextColor="rgba(255,255,255,0.15)"
-                  keyboardType="number-pad"
-                  defaultValue={s.weight.replace(' lb', '')}
-                  onEndEditing={(e) => {
-                    updateSet(i, 'weight', e.nativeEvent.text);
-                    const updated = [...setData];
-                    updated[i] = { ...updated[i], weight: e.nativeEvent.text };
-                    syncToLog(updated);
+                  keyboardType="decimal-pad"
+                  defaultValue={displayInput(s.weight)}
+                  onEndEditing={e=>{
+                    const value=e.nativeEvent.text.trim().replace(',','.');
+                    if (value!==displayInput(s.weight)) updateSet(i,'weight',
+                      /^\d+(\.\d+)?$/.test(value) ? String(parseInputWeight(value)) : '');
                   }}
                 />
-                <Text style={styles.setUnit}>lb</Text>
+                <Text style={styles.setUnit}>{weightUnit()}</Text>
               </View>
             );
           })}
@@ -739,7 +613,7 @@ function ExerciseRow({ exercise, recovery, blockColor, onToggle, onLogChange, on
             placeholder="Notes..."
             placeholderTextColor="rgba(255,255,255,0.15)"
             defaultValue={String(exercise.notes || '')}
-            onEndEditing={(e) => onLogChange('notes', e.nativeEvent.text)}
+            onEndEditing={(e) => onNotes(e.nativeEvent.text)}
           />
         </View>
       ) : null}

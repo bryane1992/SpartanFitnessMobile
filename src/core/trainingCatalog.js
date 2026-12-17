@@ -21,7 +21,7 @@ function metadata(e) {
   const eligibleBlocks=preparation ? ['warmup','cooldown'] : run.test(e.id) ? ['run'] : ['conditioning'];
   if (!preparation && !['cardio','plyometric','olympic','core'].includes(pattern)) {
     eligibleBlocks.push('accessory');
-    if (e.is_compound || anchors.has(e.id) || pattern==='carry') eligibleBlocks.push('strength');
+      if (e.is_compound || anchors.has(e.id) || pattern==='carry' || pattern==='calf') eligibleBlocks.push('strength');
   }
   if (pattern==='core') eligibleBlocks.push('core');
   if (recoveryUpper.has(e.id)) eligibleBlocks.push('upperMobility');

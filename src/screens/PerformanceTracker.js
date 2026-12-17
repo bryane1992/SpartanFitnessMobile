@@ -751,13 +751,18 @@ export default function PerformanceTracker() {
                   <Text style={{ color: 'rgba(255,255,255,0.3)', fontSize: 10, fontFamily: 'monospace' }}>{String(day.date)}</Text>
                 </View>
                 <Text style={{ color: 'rgba(255,255,255,0.25)', fontSize: 9, fontFamily: 'monospace', letterSpacing: 1, marginBottom: 10 }}>
+                  {day.partial?'PARTIAL · ':day.archived?'ARCHIVED · ':''}
                   {day.focus==='mobility' ? 'ACTIVE RECOVERY' : `WEEK ${day.week} · ${String(day.phase || '').toUpperCase()}`}
                 </Text>
+                {day.scores?.map((score,k)=><Text key={k} style={{color:'#bbb'}}>{score}</Text>)}
                 {day.exercises.map((ex, j) => (
                   <View key={j} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.04)' }}>
-                    <Text style={{ color: '#fff', fontSize: 13, fontWeight: '500', flex: 1 }} numberOfLines={1}>{String(ex.exercise_name || '')}</Text>
+                    <View style={{flex:1}}>
+                      <Text style={{color:'#fff',fontSize:13,fontWeight:'500'}}>{String(ex.exercise_name || '')}</Text>
+                      {ex.has_user_note ? <Text style={{color:'#bbb',fontSize:12}}>{ex.notes}</Text> : null}
+                    </View>
                     <Text style={{ color: '#FF4136', fontSize: 13, fontWeight: '700', fontFamily: 'monospace', marginRight: 8 }}>
-                      {day.focus==='mobility' ? ex.sets : ex.actual_weight ? `${ex.actual_weight} lb` : ''}
+                      {day.focus==='mobility' ? ex.sets : ex.actual_weight ? (/^\d+(\.\d+)?$/.test(ex.actual_weight)?ex.actual_weight+' lb':ex.actual_weight) : ''}
                     </Text>
                     <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 12, fontFamily: 'monospace', minWidth: 40, textAlign: 'right' }}>
                       {ex.actual_reps ? String(ex.actual_reps) : ''}

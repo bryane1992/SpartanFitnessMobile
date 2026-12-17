@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
+    "eval:beta": "node scripts/eval-beta.cjs",
+    "eval:progression": "node scripts/eval-progression.cjs",
+    "eval:preferences": "node scripts/eval-plan-preferences.cjs",
+    "eval:changes": "node scripts/eval-schedule-changes.cjs && node scripts/eval-plan-settings.cjs",
+    "eval:training": "npm run eval:offline && npm run eval:beta && npm run eval:progression && npm run eval:preferences && npm run eval:changes",
     "eval:offline": "node scripts/eval-startup.cjs && node scripts/eval-release.cjs && node scripts/eval-offline.cjs",
     "eval:database": "node scripts/eval-database.cjs",
     "membership:report": "node scripts/membership-report.cjs",

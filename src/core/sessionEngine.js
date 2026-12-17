@@ -4,7 +4,8 @@ import {buildExerciseMenu} from './menuBuilder';
 import {detectArchetype,adjustArchetypeForEquipment} from './archetypes';
 import {calculateWeight} from './progressionRules';
 import {isDeloadWeek} from './phaseCalculator';
-import {mixedCircuit} from './conditioning';
+import {mixedCircuit,conditioningMode} from './conditioning';
+import {capacity} from './fitnessAssessment';
 import {muscleTargets} from './daySwaps';
 import {started,injuryLanguage} from './coachFollowup';
 
@@ -14,14 +15,14 @@ const prep=['arm_circles','wall_angels','wrist_circles','cat_cow'];
 const cool=['shoulder_stretch','lat_stretch','chest_doorway_stretch','wrist_flexor_stretch'];
 const lowerPrep=['ankle_circles','knee_circles','hip_90_90'];
 const lowerCool=['seated_calf_stretch','glute_stretch_seated','hamstring_stretch'];
-const push=['db_floor_press','db_bench_press','machine_chest_press','push_ups'];
+const push=['db_floor_press','db_bench_press','machine_chest_press','push_ups','wall_push_ups','incline_push_ups','knee_push_ups'];
 const pull=['chest_supported_row','machine_row','cable_row','db_seal_row'];
 const slot=(pattern,ids)=>({pattern,ids});
 const overhead=slot('vertical_push',['db_shoulder_press','machine_shoulder_press']);
 const pulldown=slot('vertical_pull',['lat_pulldown','band_assisted_pull_ups','pull_ups','chin_ups']);
-const squat=['db_goblet_squat','kb_goblet_squat','leg_press','air_squats'];
+const squat=['db_goblet_squat','kb_goblet_squat','leg_press','air_squats','supported_squat'];
 const hinge=['db_romanian_deadlift','romanian_deadlift','glute_bridge'];
-const core=['dead_bug','bird_dog','plank'];
+const core=['dead_bug','bird_dog','plank','standing_march'];
 const pressSlot=slot('horizontal_push',push),rowSlot=slot('horizontal_pull',pull);
 const squatSlot=slot('squat',squat),hingeSlot=slot('hinge',hinge),coreSlot=slot('core',core);
 
@@ -87,7 +88,7 @@ export function getAthleteProfile(profile,request) {
   const menu=buildExerciseMenu(user,archetype,true);
   const allowed=new Set(menu.filter(e=>!request.bodyweight || !catalog[e.id].equipment_required?.length &&
     !/barbell|dumbbell|kettlebell|machine|cable|band/.test(catalog[e.id].category)).map(e=>e.id));
-  return {profile:user,allowed,beginner:user.experience==='beginner'||archetype.exerciseComplexity==='simple'};
+  return {profile:user,allowed,beginner:user.experience==='beginner'||archetype.exerciseComplexity==='simple'||capacity(user).restricted};
 }
 
 export function getRecoveryContext(day,request,history,injuries) {
@@ -169,7 +170,8 @@ function build(template,ctx) {
     const minutes=budget-bookend-blocks.reduce((n,b)=>n+b.minutes,0);
     if (minutes<6) return null;
     let circuit;
-    try { circuit=mixedCircuit({allowed,used,week:day.week_number,index:0,minutes,reduced,beginner}); }
+    try { circuit=mixedCircuit({allowed,used,week:day.week_number,index:0,minutes,reduced,beginner,ability:capacity(ctx.profile),
+      exact:['custom','only'].includes(conditioningMode(ctx.profile))}); }
     catch { return null; }
     if (circuit.chosen.some(e=>used.has(e.id))) return null;
     blocks.push(block('CONDITIONING',circuit.type,circuit.cap,circuit.chosen.map((e,i)=>({
@@ -293,6 +295,8 @@ export function sessionGate({profile,day,request,injuries=[],today}) {
     return request.severity==='high' ? {code:'high_fatigue',message:'With that much fatigue, I’d take full rest today.'} :
       {code:'area_excluded',message:'I’d keep full rest today. The full-body stretch would include an area you asked me to leave out.'};
   if (!profile || !day.week_number) return {code:'profile',message:'I couldn’t load your training profile or plan week.'};
+  if (conditioningMode(profile)==='off' && ['wod','hybrid'].includes(request.kind))
+    return {code:'no_wods',message:'Your preferences exclude WODs. Choose a strength or mobility workout, or update your training preferences.'};
   if (request.gear?.some(id=>!profile.equipment?.includes(id))) return {code:'equipment',message:'That equipment isn’t in your current profile.'};
   if (timeBudget(profile,request)<10) return {code:'time',message:'The shortest routine takes 10 minutes, more than the time available.'};
   return null;
@@ -308,9 +312,12 @@ export function generateWorkoutCandidates(input) {
   const context=getRecoveryContext(day,request,history,injuries);
   const budget=timeBudget(profile,request);
   const athlete=getAthleteProfile(profile,request);
+  const mode=conditioningMode(profile);
   const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
   let choices=templates.filter(t=>t.id==='restore-full' ? fullRecovery(request) :
     (request.kind?t.kind===request.kind:t.kind!=='mobility') &&
+    !(mode==='off' && ['wod','hybrid'].includes(t.kind)) &&
+    !(mode==='only' && !request.kind && t.kind!=='wod') &&
     (!request.focus || request.focus===t.area) && (!request.legs || t.area==='upper' || gentleLegs(request,t)) &&
     (!request.upper || t.area==='lower') && (!request.noUpper || t.area==='lower') && (!request.noLegs || t.area==='upper') &&
     !(t.kind==='run' && (profile.exclusions?.includes('running') || reduced)));

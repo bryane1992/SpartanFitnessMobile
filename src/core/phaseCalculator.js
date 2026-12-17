@@ -19,7 +19,7 @@ export function calculatePhases(startDate, eventDate, hasRace = true) {
   const start = new Date(startDate);
   const end = new Date(eventDate);
   const totalDays = Math.floor((end - start) / (1000 * 60 * 60 * 24));
-  const totalWeeks = Math.max(4, Math.floor(totalDays / 7));
+  const totalWeeks = Math.max(hasRace ? 4 : 3, Math.floor(totalDays / 7));
 
   let phases;
 

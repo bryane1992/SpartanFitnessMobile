@@ -1,22 +1,19 @@
-import { firstPreviewDay } from '../core/planAccess';
+import { firstPreviewDay,recordedBlock } from '../core/planAccess';
 import useSubscriptionStore from './useSubscriptionStore';
-import {moveUnstartedPlan} from '../core/movePlan';
+import {moveUnstartedPlan,pauseSchedule} from '../core/movePlan';
 import { localDay, addDays } from '../core/planDates';
 import { create } from 'zustand';
 import AsyncStorage from '../data/accountStorage';
 import {
   getWorkoutForDate,
   getPlanOverview,
-  completeExercise as dbCompleteExercise,
-  uncompleteExercise as dbUncompleteExercise,
-  updateExerciseLog as dbUpdateExerciseLog,
   saveAmrapRounds as dbSaveAmrapRounds,
   completeDay as dbCompleteDay,
   swapExercise as dbSwapExercise,
-  adjustFutureWeights as dbAdjustFutureWeights,
   getDatabase,
 } from '../data/database';
 import { generateAIPlan } from '../core/aiPlanGenerator';
+import { saveTrainingLog,finishLoggedSets } from '../data/adaptiveTraining';
 
 const paid=()=>useSubscriptionStore.getState().canUse('planGeneration');
 async function rememberPreview(start,existing=false) {
@@ -40,15 +37,9 @@ const useWorkoutStore = create((set, get) => ({
   // Today's view
   todayWorkout: null,
   selectedDate: localDay(),
-  lastAdjustment: null, // { exerciseName, newWeight, count } — for success toast
-  pendingAdjustment: null, // { exerciseName, exerciseId, prescribed, actual, ratio, direction, pctDiff } — for user prompt
-  pendingHeavy: null, // { exerciseName, exerciseId, prescribed, actual, pctDiff } — nudge to Coach Charlie, no auto-cascade
-  pendingCoachMessage: null, // pre-filled message for Coach Charlie, auto-sent when chat opens
-  adjustedExercises: {}, // { exerciseId: true } — already adjusted this session
-  dismissedExercises: {}, // { exerciseId: true } — user said "keep as is"
-  lastAdjustmentRatio: {}, // { exerciseId: ratio } — track what we last adjusted to
-  _lastCheckedWeights: {}, // { planExerciseId: weight } — prevent duplicate checks on same weight
-
+  calendarDay:localDay(),
+  lastAdjustment:null,
+  pendingCoachMessage:null,
   // Plan overview
   planDays: [],
 
@@ -114,13 +105,22 @@ const useWorkoutStore = create((set, get) => ({
     }
   },
 
+  refreshCalendarDay: async (today=localDay()) => {
+    const {calendarDay,selectedDate,todayWorkout,isGenerating,currentPlanId}=get();
+    if (calendarDay===today || !currentPlanId || isGenerating) return;
+    const draft=todayWorkout && !todayWorkout.is_completed && todayWorkout.blocks?.some(recordedBlock);
+    set({calendarDay:today});
+    // Travel and midnight change the meaning of Today, never the dates of saved work.
+    if (selectedDate===calendarDay && !draft) await get().loadWorkoutForDate(today);
+  },
+
   loadWorkoutForDate: async (date) => {
     let { currentPlanId } = get();
     if (!currentPlanId) {
       await get().loadPlanMeta();
       currentPlanId = get().currentPlanId;
     }
-    set({ selectedDate: date, isLoading: true, _lastCheckedWeights: {}, adjustedExercises: {}, dismissedExercises: {} });
+    set({ selectedDate: date, isLoading: true, lastAdjustment:null });
     try {
       const workout = await getWorkoutForDate(date, currentPlanId);
       set({ todayWorkout: workout, isLoading: false });
@@ -150,194 +150,32 @@ const useWorkoutStore = create((set, get) => ({
     }));
   },
 
-  toggleExercise: async (planExerciseId, isCurrentlyCompleted) => {
-    // Optimistic update — toggle in state immediately, no full reload
-    set(state => {
-      const workout = state.todayWorkout;
-      if (!workout?.blocks) return state;
-      const updatedBlocks = workout.blocks.map(block => ({
-        ...block,
-        exercises: (block.exercises || []).map(ex =>
-          ex.id === planExerciseId ? { ...ex, is_completed: isCurrentlyCompleted ? 0 : 1 } : ex
-        ),
-      }));
-      return { todayWorkout: { ...workout, blocks: updatedBlocks } };
-    });
-
-    // Persist to DB in background
+  persistExercise: async (id,change) => {
+    const planId=get().todayWorkout?.plan_id || get().currentPlanId;
     try {
-      if (isCurrentlyCompleted) {
-        await dbUncompleteExercise(planExerciseId);
-      } else {
-        // Use already-entered actual weight if available, otherwise fall back to prescribed
-        // so every completed exercise shows up in PRs and history
-        const workout = get().todayWorkout;
-        let actualWeight = null;
-        let actualReps = null;
-        if (workout?.blocks) {
-          for (const block of workout.blocks) {
-            const ex = (block.exercises || []).find(e => e.id === planExerciseId);
-            if (ex) {
-              const isBW = /^(BW|bodyweight|assisted|band)/i.test(String(ex.weight || ''));
-              actualWeight = ex.actual_weight || (!isBW ? ex.weight : null);
-              actualReps = ex.actual_reps || null;
-              break;
-            }
-          }
-        }
-        await dbCompleteExercise(planExerciseId, actualWeight, actualReps);
-      }
-    } catch (e) {
-      console.error('Error toggling exercise:', e);
-      await get().loadTodayWorkout(); // Revert on failure
-    }
-  },
-
-  updateExerciseLog: async (planExerciseId, actualReps, actualWeight, notes) => {
-    try {
-      await dbUpdateExerciseLog(planExerciseId, actualReps, actualWeight, notes);
-
-      // Sync to Zustand state so toggleExercise reads the correct actual values
-      set(state => {
-        const workout = state.todayWorkout;
-        if (!workout?.blocks) return state;
-        return {
-          todayWorkout: {
-            ...workout,
-            blocks: workout.blocks.map(block => ({
-              ...block,
-              exercises: (block.exercises || []).map(ex =>
-                ex.id === planExerciseId
-                  ? { ...ex, actual_weight: actualWeight ?? ex.actual_weight, actual_reps: actualReps ?? ex.actual_reps }
-                  : ex
-              ),
-            })),
-          },
-        };
+      const saved=await saveTrainingLog(id,{...change,planId},paid());
+      if (!saved) return;
+      const {row,feedback}=saved;
+      set(state=>{
+        const workout=state.todayWorkout;
+        if (!workout || workout.plan_id!==row.plan_id || workout.date!==row.date) return state;
+        const fields={actual_weight:row.actual_weight,actual_reps:row.actual_reps,logged_sets:row.logged_sets,
+          notes:row.notes,has_user_note:row.has_user_note,is_completed:row.is_completed};
+        return {todayWorkout:{...workout,blocks:workout.blocks.map(b=>({...b,
+          exercises:b.exercises.map(e=>e.id===id?{...e,...fields}:e)}))},
+          lastAdjustment:feedback ? {...feedback,day:row.date} : null};
       });
-
-      if (!paid()) return;
-      // Autoregulation: detect significant weight difference and prompt user
-      // Rules:
-      // - Only check when weight actually changed (not on reps-only updates)
-      // - Don't ask if user dismissed this exercise ("keep as is")
-      // - Don't ask if already adjusted, UNLESS new weight is even higher
-      const lastCheckedWeight = get()._lastCheckedWeights?.[planExerciseId];
-      const weightChanged = actualWeight && String(actualWeight).trim() && String(actualWeight) !== String(lastCheckedWeight);
-      if (weightChanged) {
-        set({ _lastCheckedWeights: { ...get()._lastCheckedWeights, [planExerciseId]: actualWeight } });
-        const workout = get().todayWorkout;
-        const { dismissedExercises, adjustedExercises } = get();
-        if (workout?.blocks) {
-          for (const block of workout.blocks) {
-            const exercise = (block.exercises || []).find(e => e.id === planExerciseId);
-            if (exercise) {
-              const exId = exercise.exercise_id;
-              // User said "keep as is" — never ask again this session
-              if (dismissedExercises[exId]) break;
-
-              // Skip autoregulation for bodyweight exercises (weight = "BW", "Assisted", etc.)
-              const weightStr = String(exercise.weight || '').trim();
-              const isBW = !weightStr || /^(BW|bodyweight|assisted|band)/i.test(weightStr);
-              if (isBW) break;
-
-              const prescribed = parseFloat(exercise.weight);
-              const actual = parseFloat(actualWeight);
-              console.log(`[Autoregulation] ${exId}: prescribed=${prescribed}, actual=${actual}, diff=${prescribed > 0 ? Math.round(((actual-prescribed)/prescribed)*100) : '?'}%`);
-              if (!isNaN(prescribed) && !isNaN(actual) && prescribed > 0 && actual > 0) {
-                const diff = (actual - prescribed) / prescribed;
-
-                if (diff > 0.10) {
-                  // Upward — user beat the prescription. Safe to cascade up.
-                  if (adjustedExercises[exId]) {
-                    const lastRatio = get().lastAdjustmentRatio?.[exId] || 1;
-                    const newRatio = actual / prescribed;
-                    if (newRatio <= lastRatio) break;
-                  }
-                  const ratio = actual / prescribed;
-                  set({
-                    pendingAdjustment: {
-                      exerciseName: exercise.name,
-                      exerciseId: exId,
-                      prescribed: `${prescribed} lb`,
-                      actual: `${Math.round(actual / 5) * 5} lb`,
-                      ratio,
-                      direction: 'higher',
-                      pctDiff: Math.round(diff * 100),
-                    },
-                  });
-                } else if (diff < -0.10) {
-                  // Downward — user lifted less than prescribed. Don't auto-cascade.
-                  // Show a nudge so they can tell Coach Charlie to adjust the program.
-                  set({
-                    pendingHeavy: {
-                      exerciseName: exercise.name,
-                      exerciseId: exId,
-                      prescribed: `${prescribed} lb`,
-                      actual: `${Math.round(actual / 5) * 5} lb`,
-                      pctDiff: Math.abs(Math.round(diff * 100)),
-                    },
-                  });
-                }
-              }
-              break;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.error('Error updating exercise log:', e);
+      return saved;
+    } catch {
+      set({lastAdjustment:{day:get().todayWorkout?.date,name:'Log not saved',reason:'Please reopen the workout and try again.'}});
+      return null;
     }
   },
-
-  confirmAdjustment: async () => {
-    if (!paid()) return set({pendingAdjustment:null});
-    const pending = get().pendingAdjustment;
-    if (!pending) return;
-    try {
-      const adjusted = await dbAdjustFutureWeights(pending.exerciseId, pending.ratio);
-      set({
-        pendingAdjustment: null,
-        adjustedExercises: { ...get().adjustedExercises, [pending.exerciseId]: true },
-        lastAdjustmentRatio: { ...get().lastAdjustmentRatio, [pending.exerciseId]: pending.ratio },
-        lastAdjustment: { exerciseName: pending.exerciseName, newWeight: pending.actual, count: adjusted },
-      });
-      setTimeout(() => set({ lastAdjustment: null }), 4000);
-    } catch (e) {
-      console.error('Error adjusting future weights:', e);
-      set({ pendingAdjustment: null });
-    }
-  },
-
-  dismissAdjustment: () => {
-    const pending = get().pendingAdjustment;
-    if (pending) {
-      set({ pendingAdjustment: null, dismissedExercises: { ...get().dismissedExercises, [pending.exerciseId]: true } });
-    } else {
-      set({ pendingAdjustment: null });
-    }
-  },
-
-  dismissHeavy: () => {
-    const pending = get().pendingHeavy;
-    if (pending) {
-      set({ pendingHeavy: null, dismissedExercises: { ...get().dismissedExercises, [pending.exerciseId]: true } });
-    } else {
-      set({ pendingHeavy: null });
-    }
-  },
-
-  tellCharlieHeavy: () => {
-    const pending = get().pendingHeavy;
-    if (pending) {
-      set({
-        pendingHeavy: null,
-        dismissedExercises: { ...get().dismissedExercises, [pending.exerciseId]: true },
-        pendingCoachMessage: `${pending.exerciseName} feels too heavy at ${pending.prescribed}. I could only do it at ${pending.actual}. Can you adjust my program so future weeks use a weight I can actually work with?`,
-      });
-    }
-  },
-
+  toggleExercise: (id,wasDone)=>get().persistExercise(id,{done:!wasDone}),
+  saveSets: (id,sets)=>get().persistExercise(id,{sets}),
+  saveNotes: (id,notes)=>get().persistExercise(id,{notes}),
+  updateExerciseLog: (id,reps,weight,notes)=>get().persistExercise(id,{reps,weight,notes}),
+  clearAdjustment: ()=>set({lastAdjustment:null}),
   requestActiveRecovery: () => {
     const day=get().todayWorkout;
     if (day?.is_rest_day && !day.is_completed && day.date>=localDay()) {
@@ -354,22 +192,18 @@ const useWorkoutStore = create((set, get) => ({
     }
   },
 
-  completeExercise: async (planExerciseId, actualWeight, actualReps) => {
-    try {
-      await dbCompleteExercise(planExerciseId, actualWeight, actualReps);
-      await get().loadTodayWorkout(); // refresh
-    } catch (e) {
-      console.error('Error completing exercise:', e);
-    }
-  },
-
+  completeExercise: (id,weight,reps)=>get().persistExercise(id,{done:true,weight,reps}),
   completeDay: async (planDayId) => {
     try {
+      const planId=get().todayWorkout?.plan_id || get().currentPlanId;
+      const feedback=await finishLoggedSets(planDayId,planId,paid());
       await dbCompleteDay(planDayId);
       await get().loadTodayWorkout();
       await get().loadPlanOverview();
+      if (feedback.length && get().todayWorkout?.id===planDayId)
+        set({lastAdjustment:{...feedback[0],day:get().todayWorkout.date}});
     } catch (e) {
-      console.error('Error completing day:', e);
+      set({lastAdjustment:{day:get().todayWorkout?.date,name:'Workout not saved',reason:'Check your entries and try again.'}});
     }
   },
 
@@ -398,6 +232,41 @@ const useWorkoutStore = create((set, get) => ({
       } catch { console.warn('Plan moved. Using SQLite metadata.'); }
       await get().loadTodayWorkout();
       await get().loadPlanOverview();
+    } finally { set({isGenerating:false}); }
+  },
+
+  changeUpcoming: async (changes,from=localDay()) => {
+    if (!paid()) throw Error('Full plan changes require Pro or Elite.');
+    if (get().isGenerating) throw Error('A plan change is already in progress.');
+    set({isGenerating:true});
+    try {
+      const id=get().currentPlanId;
+      let result;
+      if (changes.pauseWeeks!=null) {
+        result=await pauseSchedule(id,from,changes.pauseWeeks);
+      } else {
+        const db=await getDatabase();
+        const active=await db.getFirstAsync('SELECT profile FROM plan_activation WHERE id=1');
+        const profile=JSON.parse(active.profile);
+        if (changes.sessionDuration!=null) {
+          if (![30,45,60,75,90].includes(changes.sessionDuration)) throw Error('Choose a session duration.');
+          profile.sessionDuration=changes.sessionDuration;
+        }
+        if (Array.isArray(changes.equipment)) profile.equipment=changes.equipment;
+        if (changes.returnWeeks!=null) {
+          if (!Number.isInteger(changes.returnWeeks) || changes.returnWeeks<1 || changes.returnWeeks>6) throw Error('Choose one to six weeks off.');
+          profile.returnWeeks=changes.returnWeeks;
+          profile.returnDate=from;
+        }
+        const meta=await generateAIPlan(profile,null,null,id,from);
+        result={profile,meta};
+      }
+      const {meta,profile}=result;
+      await AsyncStorage.multiSet([['planMeta',JSON.stringify(meta)],['userProfile',JSON.stringify(profile)]]);
+      set({planStartDate:meta.startDate,planEndDate:meta.eventDate,planPhases:meta.phases});
+      await get().loadWorkoutForDate(get().selectedDate || localDay());
+      await get().loadPlanOverview();
+      return result;
     } finally { set({isGenerating:false}); }
   },
 
@@ -446,7 +315,10 @@ const useWorkoutStore = create((set, get) => ({
       planPhases: [],
       totalWeeks: 0,
       todayWorkout: null,
+      lastAdjustment:null,
+      pendingCoachMessage:null,
       selectedDate: localDay(),
+      calendarDay:localDay(),
       planDays: [],
       expandedBlocks: {},
       isGenerating: false,

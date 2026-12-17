@@ -380,6 +380,30 @@ define('leg_curl leg_extension leg_press','quads','glutes','Keep the hips agains
 },24,12,3.5);
 
 // Floor and bar work
+define('wall_push_ups incline_push_ups','chest','triceps','Brace against a stable surface.','Press away in a straight line.',({p,id,q,box})=>{
+  const wall=id==='wall_push_ups', a=wall?.16+.28*q:.72+.22*q;
+  const x=wall?.84:1.31,z=wall?1.39:.86;
+  box([x+(wall?.06:.19),0,z/2],[wall?.04:.48,.91,z+(wall?.72:0)],trim);
+  p.hip=[.856*sin(a),0,.085+.856*cos(a)];p.tilt=a;
+  p.leg=stance(.127);
+  p.arm=s=>({hand:[x,s*.248,z],pole:[-.57,s*.54,-.85]});
+},-24,11,3.6);
+define('knee_push_ups','chest','triceps','Keep knees, hips and shoulders aligned.','Press up without bending at the hips.',({p,q})=>{
+  const a=.68-.53*q;
+  p.hip=[-.32+.435*cos(a),0,.068+.435*sin(a)];p.tilt=PI/2-a;
+  p.leg=s=>({knee:[-.32,s*.112,.068],foot:[-.733,s*.112,.208],angle:1.05});
+  p.arm=s=>({hand:[.513,s*.261,.052],pole:[-1,s*.66,.34]});
+},27,15,3.5);
+define('supported_squat','quads','glutes','Hold a stable counter for balance.','Sit back a little, then stand.',({p,q,box})=>{
+  squat(p,.56*q);
+  box([.634,0,.544],[.33,.87,1.088],trim);
+  p.arm=s=>({hand:[.49,s*.235,1.132],pole:[-1,s*.21,-1]});
+},-24,13,3.5);
+define('standing_march','abs','glutes','Stand tall. Lift one knee at a time.','Lower slowly and alternate sides.',({p,a})=>{
+  p.hip[2]=.936;
+  p.leg=s=>{const h=max(0,s*sin(a))**2;return {foot:[.22*h,s*.139,.085+.248*h],pole:[1,s*.14,0]};};
+  p.arm=(s,sh)=>({hand:add(sh,[.06-.17*s*sin(a),s*.045,-.551]),pole:[-1,s*.25,-.51]});
+},33,9,3.4);
 function prone(p,height){
   const a=Math.asin((height-.198)/1.369);
   p.hip=[0,0,.198+.864*sin(a)];p.tilt=PI/2-a;

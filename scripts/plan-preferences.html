@@ -1,0 +1,59 @@
+<!doctype html><html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GritOS · Plan preferences</title>
+<style>
+*{box-sizing:border-box}body{background:#101214;color:#fafafa;max-width:1000px;margin:auto;padding:40px 5%;font:16px/1.5 system-ui,sans-serif}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.06;letter-spacing:-.045em;margin:15px 0}h2{margin:36px 0 8px;line-height:1.2;font-size:24px}
+p,small{color:#bbc2cb}p{margin:8px 0 16px}small{display:block;font-size:14px}b{color:#ff816e}
+header{color:#ff816e;letter-spacing:.1em;font-weight:800;font-size:13px}
+section,.call{background:#202328;padding:16px 20px;border-radius:12px;margin:14px 0}
+.call{border-left:3px solid #ff816e}select{background:#30343a;padding:8px;border:1px solid #70737a;color:white;border-radius:7px;font:inherit}
+nav{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}label{display:grid;gap:4px}
+.bar{display:flex;background:#434951;border-radius:6px;overflow:hidden;height:11px;margin:9px 0}
+i{display:block;background:#87dfbc}i.combo{background:#80aeff}
+summary{cursor:pointer;list-style:none;padding:12px 0}summary::-webkit-details-marker{display:none}summary:before{content:'+ ';color:#bbc2cb}details[open] summary:before{content:'− '}
+details{border-top:1px solid #35383e}strong{float:right}li{margin:4px 0}.note{color:#f8c482}.ok{color:#87dfbc}
+table{border-collapse:collapse;width:100%}td,th{padding:10px 8px;text-align:left;border-bottom:1px solid #41454c}th{font-size:13px;color:#bbc2cb}td:not(:first-child){font-variant-numeric:tabular-nums}
+@media(max-width:600px){body{padding:24px 4%}section{padding:14px}table{font-size:13px}td,th{padding:8px 3px}strong{float:none;display:block}}
+</style>
+<header>GRITOS &nbsp; / &nbsp; OFFLINE TESTS</header>
+<h1>Does the plan match the request?</h1>
+<p>Four experience levels, six plan lengths and six variations of the same athlete’s preferences. The comparison holds equipment and weekly schedule constant. All logs are synthetic.</p>
+<div class="call" id="headline"></div>
+<h2>Compare the plans</h2>
+<nav><label>Experience<select id="level"><option>beginner</option><option selected>intermediate</option><option>advanced</option><option>elite</option></select></label>
+<label>Length<select id="weeks"><option value="3">3 weeks</option><option value="4">4 weeks</option><option value="8">8 weeks</option><option value="12" selected>12 weeks</option><option value="16">16 weeks</option><option value="0">Ongoing · 24 weeks</option></select></label></nav>
+<small>4 × 45 minutes per week · Full gym · General fitness</small>
+<p><span class="ok">■ Standalone WOD</span> &nbsp; <span style="color:#80aeff">■ WOD plus other work</span> &nbsp; <span style="color:#a4acb6">■ No WOD</span></p>
+<div id="chart"></div>
+<p>Open a row to see week one. WOD days contain a timed AMRAP, EMOM or For Time workout. Standalone days allow a warm-up and cooldown. Beginner finishers are counted separately. Benchmark counts include retests.</p>
+<h2>Short and ongoing plans</h2><section id="duration"></section>
+<h2>Other intermediate schedules</h2>
+<p>WOD days out of all training days in each 12-week plan. The athlete returning from a break uses the assessment’s recency setting.</p>
+<div id="more"></div>
+<h2>Changing a plan during week three</h2>
+<p>Each disposable account started with eight completed workout days, one checked exercise on an unfinished day and one draft set on a separate day. The test reads the archive and the app’s workout log independently.</p>
+<div id="history"></div>
+<p>These tests use the local generator, store and SQLite database. Plan switches call the underlying replacement or reset operations directly. There was no interaction with a live account, iPhone or AI service.</p>
+<script>
+const data=/*DATA*/null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const {rows,extras,boundary,switches}=data;
+const miss=rows.filter(r=>r.issue);
+$('headline').innerHTML='<b>'+(rows.length-miss.length)+' of '+rows.length+' controlled plans matched the requested style.</b> '+miss.filter(r=>r.intent==='every').length+' missed the every-day WOD request. '+miss.filter(r=>r.intent==='none').length+' ignored a WOD opt-out. CrossFit only requires a standalone WOD for every training day.';
+function show(){
+  const selected=rows.filter(r=>r.level===$('level').value && r.horizon===Number($('weeks').value));
+  $('chart').innerHTML=selected.map(r=>'<details><summary><strong>'+r.wods+' / '+r.days+' WOD days</strong>'+esc(r.label)+
+    '<div class="bar"><i style="width:'+100*r.solo/r.days+'%"></i><i class="combo" style="width:'+100*(r.wods-r.solo)/r.days+'%"></i></div>'+
+    '<small>'+r.solo+' standalone · '+r.benchmarks+' benchmark or retest · '+r.finishers+' beginner finishers</small>'+
+    (r.issue?'<small class="note">'+esc(r.issue)+'</small>':'')+'</summary><ul>'+
+    r.examples.map(d=>'<li>'+esc(d.date+' · '+d.blocks.join(' + '))+'</li>').join('')+'</ul></details>').join('');
+}
+$('level').onchange=$('weeks').onchange=show;show();
+$('duration').innerHTML='The shortest fixed plan generated <b>'+esc(boundary.fixed)+' weeks</b>. Race dates have a different limit. “'+esc(boundary.race)+'”<p>All '+rows.filter(r=>!r.horizon).length+' ongoing cases extended from 12 to 24 weeks at the two-week threshold and kept their original day summaries.</p>';
+const labels=['Traditional','Hybrid','CrossFit only, explicitly','Hybrid, no WODs'];
+$('more').innerHTML='<table><tr><th>Schedule</th><th>Traditional</th><th>Hybrid</th><th>WOD daily</th><th>No WODs</th></tr>'+
+  [...new Set(extras.map(r=>r.setup))].map(s=>'<tr><td>'+esc(s)+'</td>'+labels.map(l=>{const x=extras.find(r=>r.setup===s&&r.label===l);return '<td class="'+(x.issue?'note':'')+'">'+x.wods+'/'+x.days+'</td>';}).join('')+'</tr>').join('')+'</table>';
+$('history').innerHTML=switches.map(s=>'<section>'+esc(s.path)+'<small>'+s.after.completedDays+'/8 completed days retained in storage · '+s.after.history+'/8 returned by Workout Log</small><small class="note">Checked exercise on unfinished day · '+(s.after.finishedExercise?'retained':'lost')+' &nbsp; Draft set · '+(s.after.partial?'retained':'lost')+'</small></section>').join('');
+</script></html>

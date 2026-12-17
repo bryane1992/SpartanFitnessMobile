@@ -11,6 +11,8 @@ export function getMovementPattern(exercise) {
 
   // Explicit overrides for ambiguous exercises
   const PATTERN_MAP = {
+    wall_push_ups:'horizontal_push', incline_push_ups:'horizontal_push', knee_push_ups:'horizontal_push',
+    supported_squat:'squat', standing_march:'core',
     // Horizontal push
     bench_press: 'horizontal_push', incline_bench: 'horizontal_push', db_bench_press: 'horizontal_push',
     db_incline_press: 'horizontal_push', push_ups: 'horizontal_push', db_fly: 'horizontal_push',
@@ -91,7 +93,7 @@ export function getMovementPattern(exercise) {
     cat_cow: 'warmup', child_pose: 'warmup', cobra_stretch: 'warmup', superman_hold: 'warmup',
     lat_stretch: 'warmup', calf_stretch_wall: 'warmup', seated_calf_stretch: 'warmup',
     tibialis_raise: 'warmup', ankle_circles: 'warmup', toe_walks: 'warmup', heel_walks: 'warmup',
-    calf_raise_bodyweight: 'warmup', quad_stretch: 'warmup', knee_circles: 'warmup',
+    calf_raise_bodyweight: 'calf', quad_stretch: 'warmup', knee_circles: 'warmup',
     wall_sit: 'warmup', terminal_knee_ext: 'warmup', banded_lateral_walk: 'warmup',
     hip_90_90: 'warmup', glute_stretch_seated: 'warmup', clam_shells: 'warmup',
     fire_hydrants: 'warmup', adductor_stretch: 'warmup',
@@ -117,6 +119,16 @@ export function getMovementPattern(exercise) {
 
 export function seedExercises() {
   return [
+    ...[
+      ['wall_push_ups','Wall Push-Ups'],['incline_push_ups','Incline Push-Ups'],['knee_push_ups','Knee Push-Ups'],
+      ['supported_squat','Supported Squat'],['standing_march','Standing March'],
+    ].map(([id,name])=>{
+      const push=id.endsWith('push_ups'), march=id==='standing_march';
+      return {id,name,emoji:'',muscle_group:push?'chest':march?'core':'legs',
+        secondary_muscles:push?['triceps','shoulders']:['glutes'],category:'bodyweight',
+        style_tags:['traditional','hybrid','bodyweight'],exclusion_tags:[],equipment_required:[],
+        default_sets:2,default_reps:march?'6 ea':'6',default_weight:'BW',is_compound:!march,difficulty:'beginner'};
+    }),
     // ═══════════════════════════════════════════════════════════
     //  BARBELL COMPOUNDS
     // ═══════════════════════════════════════════════════════════

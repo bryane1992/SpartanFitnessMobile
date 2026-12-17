@@ -98,6 +98,12 @@ export async function initDatabase() {
       is_completed INTEGER DEFAULT 0,
       actual_weight TEXT,
       actual_reps TEXT,
+      logged_sets TEXT,
+      has_user_note INTEGER DEFAULT 0,
+      planned_weight TEXT,
+      adaptive_weight TEXT,
+      planned_reps TEXT,
+      adaptive_reps TEXT,
       swapped_from TEXT,
       FOREIGN KEY (plan_block_id) REFERENCES plan_blocks(id) ON DELETE CASCADE,
       FOREIGN KEY (exercise_id) REFERENCES exercises(id)
@@ -238,6 +244,12 @@ export async function initDatabase() {
 
   // Schema migrations (idempotent — try each, ignore if already exists)
   const migrations = [
+    "ALTER TABLE plan_exercises ADD COLUMN logged_sets TEXT",
+    "ALTER TABLE plan_exercises ADD COLUMN has_user_note INTEGER DEFAULT 0",
+    "ALTER TABLE plan_exercises ADD COLUMN planned_weight TEXT",
+    "ALTER TABLE plan_exercises ADD COLUMN adaptive_weight TEXT",
+    "ALTER TABLE plan_exercises ADD COLUMN planned_reps TEXT",
+    "ALTER TABLE plan_exercises ADD COLUMN adaptive_reps TEXT",
     "ALTER TABLE exercises ADD COLUMN source TEXT DEFAULT 'seed'",
     "ALTER TABLE exercises ADD COLUMN gif_url TEXT",
     "ALTER TABLE exercises ADD COLUMN instructions TEXT",
@@ -795,9 +807,7 @@ export async function getPlanOverview(planId) {
     "(SELECT b.name FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_name, "+
     "(SELECT b.time_cap FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_cap, "+
     "(SELECT b.type FROM plan_blocks b WHERE d.is_rest_day=0 AND b.plan_day_id=d.id AND b.is_amrap=1 AND b.type IN ('AMRAP','EMOM','FOR TIME') ORDER BY b.sort_order LIMIT 1) AS wod_type "+
-    ',EXISTS (SELECT 1 FROM plan_blocks lb LEFT JOIN plan_exercises le ON le.plan_block_id=lb.id '+
-    'WHERE lb.plan_day_id=d.id AND (lb.amrap_rounds IS NOT NULL OR lb.wod_elapsed>0 OR le.is_completed=1 '+
-    "OR COALESCE(le.actual_weight,'')<>'' OR COALESCE(le.actual_reps,'')<>'')) AS has_log "+
+    ','+loggedDaySQL+' AS has_log '+
     'FROM plan_days d WHERE d.plan_id = ? ORDER BY d.date',
     [planId]
   );
@@ -2139,34 +2149,58 @@ export async function savePlanRationales(planId, archetype, selections) {
   );
 }
 
+// The same definition protects drafts during replacement, travel and gear changes.
+export const loggedDaySQL=`(d.is_completed=1 OR EXISTS (
+  SELECT 1 FROM plan_blocks b LEFT JOIN plan_exercises e ON e.plan_block_id=b.id
+  WHERE b.plan_day_id=d.id AND (b.amrap_rounds IS NOT NULL OR b.wod_elapsed>0 OR
+    e.is_completed=1 OR COALESCE(e.actual_weight,'')<>'' OR COALESCE(e.actual_reps,'')<>''
+    OR e.has_user_note=1 OR e.logged_sets IS NOT NULL OR EXISTS (SELECT 1 FROM session_rpe r WHERE r.plan_exercise_id=e.id))))`;
+
+function scoreLabel(b) {
+  return [b.name,b.amrap_rounds!=null ? Number(b.amrap_rounds)+' rounds' : '',
+    b.wod_elapsed>0 ? b.wod_elapsed+' s' : ''].filter(Boolean).join(' · ');
+}
+
 export async function getWorkoutLog(limit = 30) {
   const database = await getDatabase();
-  const rows = await database.getAllAsync(
-    `SELECT pd.id AS day_id, pd.date, pd.title, pd.week_number, pd.phase, pd.focus, pe.is_completed AS logged,
-            COALESCE(e.name, pe.exercise_id) as exercise_name,
-            pe.sets, pe.weight as prescribed, pe.actual_weight, pe.actual_reps, pe.notes
-     FROM plan_days pd
-     JOIN plan_blocks pb ON pb.plan_day_id = pd.id
-     JOIN plan_exercises pe ON pe.plan_block_id = pb.id
-     LEFT JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pd.is_completed = 1 AND pd.is_rest_day = 0
-       AND (pd.focus = 'mobility' OR (
-         pe.is_completed = 1 AND (e.category IS NULL OR e.category != 'cardio')
-         AND pe.actual_weight IS NOT NULL
-         AND pe.actual_weight != ''
-         AND pe.actual_weight != 'BW'
-       ))
-     ORDER BY pd.date DESC, pb.sort_order, pe.sort_order
-     LIMIT ?`,
-    [limit * 10]
-  );
-  // A completed session can appear without claiming any unchecked movements.
-  const byDay = new Map();
-  for (const row of rows) {
-    if (!byDay.has(row.day_id)) byDay.set(row.day_id, { id: row.day_id, date: row.date, title: row.title, week: row.week_number, phase: row.phase, focus: row.focus, exercises: [] });
-    if (row.logged) byDay.get(row.day_id).exercises.push(row);
+  // Limit by days before joining, so long sessions never truncate history.
+  const rows=await database.getAllAsync(
+    `SELECT d.id day_id,d.date,d.title,d.week_number,d.phase,d.focus,d.is_completed done,
+      b.id block_id,b.name,b.amrap_rounds,b.wod_elapsed,e.is_completed logged,e.actual_reps,
+      e.actual_weight,e.logged_sets,e.sets,e.notes,e.has_user_note,e.weight prescribed,
+      COALESCE(x.name,e.exercise_id) exercise_name
+    FROM (SELECT d.* FROM plan_days d WHERE d.is_rest_day=0 AND ${loggedDaySQL}
+          ORDER BY d.date DESC,d.id DESC LIMIT ?) d
+    LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id
+    LEFT JOIN exercises x ON x.id=e.exercise_id ORDER BY d.date DESC,d.id DESC,b.sort_order,e.sort_order`,[limit]);
+  const byDay=new Map(),scored=new Set();
+  for (const r of rows) {
+    if (!byDay.has(r.day_id)) byDay.set(r.day_id,{id:r.day_id,date:r.date,title:r.title,week:r.week_number,
+      phase:r.phase,focus:r.focus,partial:!r.done,exercises:[],scores:[]});
+    const day=byDay.get(r.day_id);
+    if ((r.amrap_rounds!=null || r.wod_elapsed>0) && !scored.has(r.block_id)) {
+      day.scores.push(scoreLabel(r));
+      scored.add(r.block_id);
+    }
+    if (r.actual_reps!=='SKIP' && (r.logged || r.actual_reps || r.actual_weight || r.logged_sets || r.has_user_note))
+      day.exercises.push(r);
   }
-  return [...byDay.values()].slice(0, limit);
+  const snapshots=await database.getAllAsync(
+    'SELECT id, snapshot FROM workout_history WHERE snapshot IS NOT NULL ORDER BY date DESC, id DESC LIMIT ?', [limit]);
+  const archived=[];
+  for (const entry of snapshots) {
+    let day;
+    try { day=JSON.parse(entry.snapshot); } catch { continue; }
+    if (!day?.date || !Array.isArray(day.blocks)) continue;
+    const exercises=day.blocks.flatMap(b=>b.exercises || [])
+      .filter(e=>e.actual_reps!=='SKIP' && (e.is_completed || e.actual_reps || e.actual_weight || e.logged_sets || e.has_user_note))
+      .map(e=>({...e,exercise_name:e.name || e.exercise_id,logged:e.is_completed,prescribed:e.weight}));
+    archived.push({id:'archive-'+entry.id,date:day.date,title:day.title,week:day.week_number,
+      phase:day.phase,focus:day.focus,archived:true,partial:!day.is_completed,exercises,
+      scores:day.blocks.filter(b=>b.amrap_rounds!=null || b.wod_elapsed>0)
+        .map(scoreLabel)});
+  }
+  return [...byDay.values(),...archived].sort((a,b)=>b.date.localeCompare(a.date)).slice(0, limit);
 }
 
 export async function getFullPlanContext(planId) {
@@ -2269,10 +2303,11 @@ export async function getMaxWeightForEquipment(equipmentType) {
 
 export async function deleteAllPlanData() {
   const database = await getDatabase();
-  await database.runAsync('DELETE FROM plan_activation');
-  await database.runAsync('DELETE FROM plan_exercises');
-  await database.runAsync('DELETE FROM plan_blocks');
-  await database.runAsync('DELETE FROM plan_days');
+  await database.withTransactionAsync(async()=>{
+    for (const row of await database.getAllAsync('SELECT DISTINCT plan_id FROM plan_days'))
+      await deletePlan(row.plan_id);
+    await database.runAsync('DELETE FROM plan_activation');
+  });
 }
 
 export async function deletePlan(planId) {
@@ -2282,14 +2317,13 @@ export async function deletePlan(planId) {
   const dayIds = days.map(d => d.id);
 
   if (dayIds.length > 0) {
-    // Save completed workouts to history
-    const completedDays = await database.getAllAsync(
-      `SELECT * FROM plan_days WHERE plan_id = ? AND is_completed = 1`,
-      [planId]
-    );
-
-    for (const day of completedDays) {
+    // Snapshot completed days and in-progress work inside the replacement transaction.
+    const loggedDays = await database.getAllAsync(
+      'SELECT d.* FROM plan_days d WHERE d.plan_id=? AND '+loggedDaySQL,[planId]);
+    for (const day of loggedDays) {
       const workout = await getWorkoutForDate(day.date, planId);
+      workout.effort=await database.getAllAsync('SELECT r.* FROM session_rpe r JOIN plan_exercises e ON r.plan_exercise_id=e.id '+
+        'JOIN plan_blocks b ON b.id=e.plan_block_id WHERE b.plan_day_id=?',[day.id]);
       await database.runAsync(
         `INSERT INTO workout_history (date, plan_day_id, title, phase, exercises_completed, exercises_total, snapshot)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -2302,6 +2336,8 @@ export async function deletePlan(planId) {
       );
     }
 
+    await database.runAsync('DELETE FROM session_rpe WHERE plan_exercise_id IN ('+
+      'SELECT e.id FROM plan_exercises e JOIN plan_blocks b ON b.id=e.plan_block_id JOIN plan_days d ON d.id=b.plan_day_id WHERE d.plan_id=?)',[planId]);
     // Delete plan data (cascading)
     for (const dayId of dayIds) {
       const blocks = await database.getAllAsync('SELECT id FROM plan_blocks WHERE plan_day_id = ?', [dayId]);

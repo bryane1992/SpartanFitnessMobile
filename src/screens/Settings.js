@@ -20,11 +20,12 @@ import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import useWorkoutStore from '../store/useWorkoutStore';
 import useSubscriptionStore from '../store/useSubscriptionStore';
-import { initDatabase, resetWodLibrary, deleteAllPlanData, exportPlanAsText, upgradeExercisesForNewEquipment } from '../data/database';
+import { initDatabase, resetWodLibrary, exportPlanAsText } from '../data/database';
 import { testArchetypes, TEST_PROFILES, getTestProfile } from '../core/testProfiles';
 
 const STYLE_LABELS = {
-  crossfit: 'CrossFit',
+  crossfit: 'CrossFit only',
+  custom: 'Custom',
   traditional: 'Traditional Gym',
   bodyweight: 'Bodyweight',
   hybrid: 'Hybrid',
@@ -128,133 +129,49 @@ export default function Settings({ navigation }) {
     setEditEquipment(prev => prev.includes(id) ? prev.filter(e => e !== id) : [...prev, id]);
   };
 
-  const saveEquipmentChanges = async () => {
-    if (!profile) return;
-    const oldEquip = new Set(profile.equipment || []);
-    const added = editEquipment.filter(e => !oldEquip.has(e));
-    const removed = [...oldEquip].filter(e => !new Set(editEquipment).has(e));
-
-    // Save updated profile
-    const updated = { ...profile, equipment: editEquipment };
-    await AsyncStorage.setItem('userProfile', JSON.stringify(updated));
-    setProfile(updated);
-    setShowEquipModal(false);
-
-    if (added.length === 0 && removed.length === 0) return;
-    if (!useSubscriptionStore.getState().isPro) {
-      Alert.alert('Equipment saved','Full-plan equipment changes are included with Pro and Elite.',[
-        {text:'Done'}, {text:'View plans',onPress:()=>presentPaywall('Full plan adjustments')}
-      ]);
-      return;
-    }
-
-    const changes = [];
-    if (added.length > 0) changes.push(`Added: ${added.join(', ')}`);
-    if (removed.length > 0) changes.push(`Removed: ${removed.join(', ')}`);
-
-    // Build swap map from newly available exercises using movement pattern matching
-    // For each exercise in the current plan, check if a better version is now available
-    const { seedExercises, getMovementPattern } = require('../data/exerciseSeed');
-    const allExercises = seedExercises();
-
-    // Equipment mapping for filter
-    const equipMap = {
-      dumbbells: ['dumbbell'], barbell: ['barbell', 'bench'], squat_rack: ['rack', 'barbell'],
-      bench: ['bench'], pull_up_bar: ['pull_up_bar'], kettlebell: ['kettlebell'],
-      cables: ['cable'], machines: ['machine'], bands: ['band'],
-    };
-    const newAvailEquip = new Set();
-    editEquipment.forEach(eq => (equipMap[eq] || []).forEach(m => newAvailEquip.add(m)));
-    newAvailEquip.add('bodyweight');
-
-    const oldAvailEquip = new Set();
-    [...oldEquip].forEach(eq => (equipMap[eq] || []).forEach(m => oldAvailEquip.add(m)));
-    oldAvailEquip.add('bodyweight');
-
-    // Find exercises that are newly available (require equipment the user just added)
-    const newlyAvailable = allExercises.filter(ex => {
-      const req = ex.equipment_required || [];
-      if (req.length === 0) return false; // bodyweight — already available
-      const availableNow = req.every(r => newAvailEquip.has(r));
-      const availableBefore = req.every(r => oldAvailEquip.has(r));
-      return availableNow && !availableBefore; // newly unlocked
-    });
-
-    if (newlyAvailable.length === 0) {
-      Alert.alert('Equipment Updated', `${changes.join('\n')}\n\nNo new exercises unlocked. Equipment saved for future plans.`);
-      return;
-    }
-
-    // Build swap map: for each newly available exercise, find what it could replace
-    // Match by movement pattern — pull-ups replace lat pulldowns, barbell squat replaces goblet squat
-    const UPGRADE_PRIORITY = { barbell: 4, kettlebell: 3, dumbbell: 2, machine: 2, cable: 2, bodyweight: 1 };
-    const swapMap = {};
-    const swapDescriptions = [];
-
-    for (const newEx of newlyAvailable) {
-      const pattern = getMovementPattern(newEx);
-      if (!pattern || pattern === 'warmup' || pattern === 'cardio') continue;
-
-      // Find current plan exercises with the same pattern but lower equipment priority
-      const candidates = allExercises.filter(old => {
-        if (old.id === newEx.id) return false;
-        if (getMovementPattern(old) !== pattern) return false;
-        const oldPri = UPGRADE_PRIORITY[old.category] || 1;
-        const newPri = UPGRADE_PRIORITY[newEx.category] || 1;
-        return newPri > oldPri; // new exercise uses better equipment
-      });
-
-      for (const old of candidates) {
-        if (!swapMap[old.id]) {
-          swapMap[old.id] = newEx.id;
-          swapDescriptions.push(`${old.name} → ${newEx.name}`);
-          if (swapDescriptions.length >= 8) break;
-        }
-      }
-      if (swapDescriptions.length >= 8) break;
-    }
-
-    console.log(`[Equipment] Newly available: ${newlyAvailable.map(e => e.id).join(', ')}`);
-    console.log(`[Equipment] Swap map: ${JSON.stringify(swapMap)}`);
-    console.log(`[Equipment] Descriptions: ${swapDescriptions.join(', ')}`);
-
-    if (Object.keys(swapMap).length === 0) {
-      Alert.alert('Equipment Updated', `${changes.join('\n')}\n\n${newlyAvailable.length} new exercises unlocked! They'll appear in your next plan.`);
-      return;
-    }
-
-    Alert.alert(
-      'Upgrade Exercises?',
-      `${changes.join('\n')}\n\n${newlyAvailable.length} new exercises unlocked. Suggested swaps:\n\n${swapDescriptions.join('\n')}\n\nApply to future workouts?`,
-      [
-        { text: 'Save for Next Plan', style: 'cancel' },
-        {
-          text: 'Apply Swaps',
-          onPress: async () => {
-            try {
-              console.log('[Equipment] Applying swaps:', JSON.stringify(swapMap));
-              const total = await upgradeExercisesForNewEquipment(added, swapMap);
-              console.log(`[Equipment] Total swapped: ${total}`);
-              Alert.alert('Done', `${total} exercises upgraded across future workouts.`);
-              await useWorkoutStore.getState().loadTodayWorkout();
-            } catch (e) {
-              console.error('Upgrade error:', e);
-              Alert.alert('Error', 'Swap failed. New exercises saved for next plan.');
-            }
-          },
-        },
-      ]
-    );
+  const changeUpcoming=(changes,label)=>{
+    if (!useSubscriptionStore.getState().isPro) return presentPaywall('Full plan adjustments');
+    const from=startChoice || localDay();
+    const pause=!!changes.pauseWeeks;
+    Alert.alert(label,prettyDay(from)+' onward. '+(pause ?
+      'Move the remaining schedule forward by whole weeks. Logged days cannot move.' :
+      'Rebuild unstarted workouts with these preferences. Dates, completed workouts and partial logs stay in place. Unlogged custom edits may be replaced.'),[
+      {text:'Cancel',style:'cancel'},
+      {text:pause?'Pause':'Update',onPress:async()=>{
+        setIsRegenerating(true);
+        try {
+          const result=await useWorkoutStore.getState().changeUpcoming(changes,from);
+          setProfile(result.profile);
+          setStartChoice(null);
+          Alert.alert('Plan updated',result.resume?'Next workout after the pause is '+prettyDay(result.resume)+'.':'Your upcoming workouts are ready.');
+        } catch (e) { Alert.alert('Could not update plan',e.message); }
+        finally { setIsRegenerating(false); }
+      }},
+    ]);
   };
 
+  const saveEquipmentChanges = async () => {
+    if (!profile) return;
+    setShowEquipModal(false);
+    if (!useSubscriptionStore.getState().isPro || !currentPlanId) {
+      const updated={...profile,equipment:editEquipment};
+      await AsyncStorage.setItem('userProfile',JSON.stringify(updated));
+      setProfile(updated);
+      Alert.alert('Equipment saved','Your current workouts are unchanged. Full-plan updates require Pro or Elite.');
+      return;
+    }
+    changeUpcoming({equipment:editEquipment},'Update equipment?');
+  };
   const handleRegenerate = (weeks, mix = false) => {
     if (!useSubscriptionStore.getState().isPro) return presentPaywall('Plan regeneration');
     const next = {...profile, planStartDate:startChoice || localDay()};
+    delete next.returnWeeks;
+    delete next.returnDate;
     if (typeof weeks === 'number') Object.assign(next,{planWeeks:weeks,hasRaceDate:false,raceType:null,eventDate:null});
-    if (mix) next.workoutStyles = ['hybrid','crossfit'];
+    if (mix) Object.assign(next,{workoutStyles:['hybrid'],workoutStyle:'hybrid'});
     Alert.alert(
       'Regenerate Plan',
-      'Start '+(mix?'a hybrid plan':'your new plan')+' on '+prettyDay(next.planStartDate)+'? This replaces the schedule and archives completed workouts.',
+      'Start '+(mix?'a hybrid plan':'your new plan')+' on '+prettyDay(next.planStartDate)+'? This replaces the schedule and archives completed and partial workouts.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -302,20 +219,12 @@ export default function Settings({ navigation }) {
     if (!useSubscriptionStore.getState().isPro) return presentPaywall('Plan regeneration');
     Alert.alert(
       'Redo Onboarding',
-      'This will take you back to the onboarding flow to update all your preferences and generate a fresh plan.',
+      'Your current schedule stays in place until you generate a replacement. Completed and partial workouts stay in your workout log.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: "Let's go",
-          onPress: async () => {
-            // Wipe all plan data from database
-            await deleteAllPlanData();
-            await AsyncStorage.removeItem('onboardingComplete');
-            await AsyncStorage.removeItem('userProfile');
-            await AsyncStorage.removeItem('planMeta');
-            useWorkoutStore.getState().resetStore();
-            navigation.replace('Onboarding');
-          },
+          onPress: () => navigation.navigate('Onboarding',{editing:true}),
         },
       ]
     );
@@ -457,13 +366,13 @@ export default function Settings({ navigation }) {
                   );
                 })}
               </View>
-              {profile.equipmentDetails?.barbell?.maxWeight ? (
+              {profile.equipment?.includes('barbell') && profile.equipmentDetails?.barbell?.maxWeight ? (
                 <Text style={styles.equipDetail}>Barbell max: {profile.equipmentDetails.barbell.maxWeight} lbs</Text>
               ) : null}
-              {profile.equipmentDetails?.dumbbells?.maxWeight ? (
+              {profile.equipment?.includes('dumbbells') && profile.equipmentDetails?.dumbbells?.maxWeight ? (
                 <Text style={styles.equipDetail}>Dumbbells up to {profile.equipmentDetails.dumbbells.maxWeight} lbs each</Text>
               ) : null}
-              {profile.equipmentDetails?.kettlebell?.weights ? (
+              {profile.equipment?.includes('kettlebell') && profile.equipmentDetails?.kettlebell?.weights ? (
                 <Text style={styles.equipDetail}>Kettlebells: {profile.equipmentDetails.kettlebell.weights} lbs</Text>
               ) : null}
             </View>
@@ -535,8 +444,25 @@ export default function Settings({ navigation }) {
             </View>
           </TouchableOpacity>
 
+          <Text style={[styles.sectionTitle,{marginTop:18}]}>Change your schedule</Text>
+          <PlanStartPicker editing value={startChoice} onChange={setStartChoice} trainingDays={profile?.trainingDays} />
+          {currentPlanId && [
+            ['Session length','Change the time available for upcoming workouts.','sessionDuration',[30,45,60,90],' min'],
+            ['Returning after a break','Choose how many weeks you missed. Ease back in with lighter strength work and shorter conditioning.','returnWeeks',[1,2,3,4,5,6],' wk'],
+            ...(!profile?.hasRaceDate ? [['Pause training','Choose how long to pause starting on the date above. Your training weekdays stay the same.','pauseWeeks',[1,2,3,4,5,6],' wk']] : []),
+          ].map(([label,caption,key,values,unit])=>
+            <View key={key} style={styles.actionButton}><View style={styles.actionContent}>
+              <Text style={styles.actionLabel}>{label}</Text>
+              <Text style={styles.actionDesc}>{caption}</Text>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10}}>
+                {values.map(n=><TouchableOpacity accessibilityRole="button" key={n} disabled={!profile || isRegenerating}
+                  onPress={()=>changeUpcoming({[key]:n},label+' · '+n+unit)}
+                  style={{padding:12,backgroundColor:key==='sessionDuration' && n===profile?.sessionDuration?'#912922':'#292929',borderRadius:8}}>
+                  <Text style={{color:'#fff'}}>{n}{unit}</Text>
+                </TouchableOpacity>)}
+              </View>
+            </View></View>)}
           <Text style={[styles.sectionTitle,{marginTop:18}]}>New training plan</Text>
-          <PlanStartPicker value={startChoice} onChange={setStartChoice} trainingDays={profile?.trainingDays} />
           <TouchableOpacity style={styles.actionButton} disabled={!profile || isRegenerating}
             onPress={()=>handleRegenerate(undefined,true)}>
             <View style={styles.actionContent}>
@@ -549,7 +475,7 @@ export default function Settings({ navigation }) {
               <Text style={styles.actionLabel}>Change training duration</Text>
               <Text style={styles.actionDesc}>Choose a new plan without a race date. Confirm before replacing your schedule.</Text>
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10}}>
-                {[4,8,12,16,0].map(n => <TouchableOpacity key={n} disabled={!profile || isRegenerating}
+                {[3,4,8,12,16,0].map(n => <TouchableOpacity key={n} disabled={!profile || isRegenerating}
                   onPress={() => handleRegenerate(n)} style={{padding:12,backgroundColor:'#292929',borderRadius:8}}>
                   <Text style={{color:'#fff'}}>{n ? n + ' wk' : 'Ongoing'}</Text>
                 </TouchableOpacity>)}
@@ -566,7 +492,7 @@ export default function Settings({ navigation }) {
           <TouchableOpacity style={styles.actionButton} onPress={handleRestartOnboarding}>
             <View style={styles.actionContent}>
               <Text style={styles.actionLabel}>Redo Onboarding</Text>
-              <Text style={styles.actionDesc}>Change all preferences from scratch</Text>
+              <Text style={styles.actionDesc}>Review your saved preferences, training style and weekly WOD count. Cancel to keep your plan.</Text>
             </View>
           </TouchableOpacity>
         </View>

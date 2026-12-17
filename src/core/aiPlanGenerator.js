@@ -1,5 +1,5 @@
 import { getBenchmarks, standaloneWod, wodMinutes } from './benchmarkPlan';
-import { conditioningMode, scheduleConditioning, mixedCircuit } from './conditioning';
+import { conditioningMode, scheduleConditioning, mixedCircuit, focusedWod } from './conditioning';
 import { localDay, addDays, validateStart, weekSlots, weekday } from './planDates';
 // The public function name is retained for existing callers and saved plans.
 import {programPools,rotate,trainingCatalog,validateProgramDay} from './trainingCatalog';
@@ -12,13 +12,24 @@ import { buildExerciseMenu, buildWodMenu } from './menuBuilder';
 import { seedExercises, getMovementPattern } from '../data/exerciseSeed';
 import { getWodMetadata } from '../data/wodSeed';
 import { getDefaultDayConfigs } from './dayTemplates';
+import { capacity,startingDose } from './fitnessAssessment';
+import { rebuildUpcoming,saveProfileGear } from './scheduleChanges';
+import { stepFor } from './loadFeedback';
+import { orderForRecovery } from './weeklyRecovery';
 
-export async function generateAIPlan(userProfile, onStatus, previous = null, replaceId = null) {
-  if (!previous) {
+export async function generateAIPlan(userProfile, onStatus, previous = null, replaceId = null, upcomingFrom = null) {
+  const ability=capacity(userProfile);
+  if (upcomingFrom) validateStart(upcomingFrom);
+  else if (!previous) {
     const day = validateStart(userProfile.planStartDate ?? localDay(), userProfile.hasRaceDate ? userProfile.eventDate || '' : null);
     userProfile = {...userProfile, planStartDate:day};
   }
   if (onStatus) onStatus('Analyzing your goals...');
+  const savedProfile=userProfile;
+  const styles=userProfile.workoutStyles || [userProfile.workoutStyle];
+  if (styles.length===1 && styles[0]==='bodyweight') {
+    userProfile={...userProfile,equipment:['outdoor'],equipmentDetails:{}};
+  }
 
   // Step 1: Detect archetype (deterministic)
   let archetype = detectArchetype(userProfile);
@@ -27,8 +38,8 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
 
   // Step 2: Build filtered menus (deterministic)
   const mode=conditioningMode(userProfile,archetype);
-  if (mode==='mixed') {
-    userProfile={...userProfile,workoutStyles:[...new Set([...(userProfile.workoutStyles || []),'hybrid'])]};
+  if (['mixed','only','custom'].includes(mode)) {
+    if (mode==='mixed') userProfile={...userProfile,workoutStyles:[...new Set([...(userProfile.workoutStyles || []),'hybrid'])]};
     archetype={...archetype,conditioningStyle:'wod'};
   }
   let exerciseMenu, wodMenu;
@@ -60,7 +71,7 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   const cantRun = /can'?t run|no running|don'?t run|unable to run|hate running|avoid running/i.test(notes);
   const excludesRunning = (userProfile.exclusions || []).includes('running');
   const hasExplicitRunGoal = /endurance|athletic|spartan|race|marathon|10k|5k/i.test(goals.join(' ') + ' ' + notes);
-  const shouldHaveRuns = hasExplicitRunGoal && !cantRun && !excludesRunning;
+  const shouldHaveRuns = mode!=='only' && hasExplicitRunGoal && !cantRun && !excludesRunning && ability.walk!=='short';
 
   // Apply run constraints to day configs
   for (const day of dayConfigs) {
@@ -90,40 +101,32 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   const userNotes = (userProfile.additionalNotes || '').toLowerCase();
   const trainingDayNames = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
   const noLegsMatch = userNotes.match(/no\s+(?:legs?|lower|squat)\s+(?:on\s+)?(\w+day)/i);
-  if (noLegsMatch) {
-    const avoidDay = trainingDayNames.indexOf(noLegsMatch[1].toLowerCase());
-    const trainingDaysList = userProfile.trainingDays || Array.from({ length: daysPerWeek }, (_, i) => i);
-    const avoidIdx = trainingDaysList.indexOf(avoidDay);
-    if (avoidIdx >= 0 && avoidIdx < dayConfigs.length) {
-      const isLegPattern = (d) => d.primary_patterns?.some(p => p === 'squat' || p === 'hinge');
-      // Only swap if the day currently at avoidIdx is actually a lower-body day
-      if (isLegPattern(dayConfigs[avoidIdx])) {
-        // Find the first non-leg day to swap with (prefer one that has upper patterns)
-        const swapIdx = dayConfigs.findIndex((d, i) => i !== avoidIdx && !isLegPattern(d) && d.primary_patterns?.length > 0);
-        if (swapIdx >= 0) {
-          console.log(`[PlanV5] Reordering: moving leg day off ${noLegsMatch[1]} (idx ${avoidIdx}) → swapping with idx ${swapIdx}`);
-          [dayConfigs[avoidIdx], dayConfigs[swapIdx]] = [dayConfigs[swapIdx], dayConfigs[avoidIdx]];
-        }
-      }
-    }
-  }
-
-  // Safety: fix any back-to-back lower days regardless of split template
-  const isLowerDay = (d) => d?.primary_patterns?.some(p => p === 'squat' || p === 'hinge');
-  for (let i = 0; i < dayConfigs.length - 1; i++) {
-    if (isLowerDay(dayConfigs[i]) && isLowerDay(dayConfigs[i + 1])) {
-      // Find nearest non-lower day after the pair to swap with
-      const swapIdx = dayConfigs.findIndex((d, idx) => idx > i + 1 && !isLowerDay(d));
-      if (swapIdx >= 0) {
-        [dayConfigs[i + 1], dayConfigs[swapIdx]] = [dayConfigs[swapIdx], dayConfigs[i + 1]];
-        console.log(`[PlanV5] Fixed back-to-back leg days: swapped positions ${i + 1} and ${swapIdx}`);
-      }
-    }
-  }
-
+  const weekdays=userProfile.trainingDays || dayConfigs.map((_,i)=>i);
+  const avoidLower=noLegsMatch ? trainingDayNames.indexOf(noLegsMatch[1]) : -1;
+  const ordered=orderForRecovery(dayConfigs,weekdays,avoidLower);
+  dayConfigs.splice(0,dayConfigs.length,...ordered);
   if (onStatus) onStatus('Designing your program...');
 
-  scheduleConditioning(dayConfigs,mode,userProfile.experience==='beginner' || archetype.exerciseComplexity==='simple');
+  const gentle=ability.walk==='short' || ability.avoidFloor || ['support','none'].includes(ability.squat) ||
+    ['none','few','some','wall','knees','incline'].includes(userProfile.assessment?.push) ||
+    ability.pull==='few' || ['new','break'].includes(ability.recent);
+  scheduleConditioning(dayConfigs,mode,userProfile.experience==='beginner' || archetype.exerciseComplexity==='simple' || gentle,userProfile);
+  // Keep a useful strength block even when the split's nominal patterns need gear
+  // or a movement the athlete cannot do. Choose only from this person's menu.
+  const simpleKit=!equip.some(e=>/^(barbell|dumbbells|cables|machines|squat_rack)$/.test(e));
+  if (gentle || simpleKit) {
+    const options=[ability.variant,ability.squat==='support'?'supported_squat':'air_squats','glute_bridge','calf_raise_bodyweight']
+      .filter(id=>exerciseMenu.some(e=>e.id===id));
+    dayConfigs.forEach((day,i)=>{
+      if (day.run) return;
+      const usable=exerciseMenu.some(e=>day.primary_patterns?.includes(e.pattern) && trainingCatalog[e.id]?.eligibleBlocks.includes('strength'));
+      const hingeMissing=day.primary_patterns?.includes('hinge') && !exerciseMenu.some(e=>e.pattern==='hinge' && e.equipment!=='bodyweight');
+      if (!usable || simpleKit && (ability.restricted || hingeMissing)) {
+        const fallback=rotate(options,i).slice(0,2).map(id=>trainingCatalog[id].pattern);
+        if (fallback.length) day.primary_patterns=[...new Set([...fallback,...(day.primary_patterns||[])])];
+      }
+    });
+  }
 
   // Recompute from the current profile on every extension, including pre-v6 plans.
   const selections=programPools(dayConfigs,exerciseMenu,archetype);
@@ -133,20 +136,28 @@ export async function generateAIPlan(userProfile, onStatus, previous = null, rep
   const db = await getDatabase();
   let result;
   await db.withTransactionAsync(async () => {
-    result = await buildProgram(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous);
+    const {getActiveInjuries}=require('../data/database');
+    if ((await getActiveInjuries()).length) throw Error('Review active injury flags with Charlie before generating a new schedule. Your existing plan is unchanged.');
+    const build=window=>buildProgram(selections,dayConfigs,userProfile,exerciseMenu,wodMenu,targetDistance,
+      shouldHaveRuns,archetype,onStatus,window,replaceId,upcomingFrom);
+    result=upcomingFrom ? await rebuildUpcoming(db,replaceId,upcomingFrom,(offset,start,dates)=>
+      build({planId:generateUUID(),totalWeeks:offset,eventDate:start,phases:[],dates})) : await build(previous);
     if (replaceId && replaceId !== result.planId) await deletePlan(replaceId);
-    await db.runAsync('INSERT OR REPLACE INTO plan_activation (id, metadata, profile) VALUES (1, ?, ?)', [JSON.stringify(result), JSON.stringify(userProfile)]);
+    if (!previous) await saveProfileGear(savedProfile);
+    await db.runAsync('INSERT OR REPLACE INTO plan_activation (id, metadata, profile) VALUES (1, ?, ?)', [JSON.stringify(result), JSON.stringify(savedProfile)]);
   });
   return result;
 }
 
-async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous) {
+async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, wodMenu, targetDistance, shouldHaveRuns, archetype, onStatus, previous,replaceId,upcomingFrom) {
+  const ability=capacity(userProfile);
   const planId = previous?.planId || generateUUID();
   const offset = previous?.totalWeeks || 0;
   const startDate = previous?.eventDate || userProfile.planStartDate;
   const hasRace = !!userProfile.hasRaceDate;
   const ongoing = !hasRace && userProfile.planWeeks === 0;
-  const duration = ongoing ? 12 : [4,8,12,16].includes(userProfile.planWeeks) ? userProfile.planWeeks : 16;
+  const duration = ongoing ? 12 : userProfile.planWeeks ?? 16;
+  if (!hasRace && ![3,4,8,12,16].includes(duration)) throw Error('Choose 3, 4, 8, 12, 16 weeks or ongoing training.');
   const eventDate = hasRace ? userProfile.eventDate : addWeeks(startDate, duration);
   if (hasRace && (!eventDate || !Number.isFinite(Date.parse(eventDate)) || eventDate < addWeeks(startDate,4) || eventDate > addWeeks(startDate,52))) {
     throw new Error('Choose a race 4 to 52 weeks from the start, or use ongoing training.');
@@ -172,22 +183,35 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
   }
 
   const limits=new Map();
-  if (previous) {
+  const historyEnd=upcomingFrom || startDate;
+  if (previous || replaceId) {
     const {getDatabase}=require('../data/database');
     const db=await getDatabase();
     const rows=await db.getAllAsync(
-      'SELECT e.exercise_id,e.is_completed,e.actual_reps,e.actual_weight,e.reps,d.date,d.week_number FROM plan_exercises e '+
+      'SELECT e.exercise_id,e.is_completed,e.actual_reps,e.actual_weight,e.reps,e.sets,e.logged_sets,e.weight,d.title,d.date,d.week_number FROM plan_exercises e '+
       'JOIN plan_blocks b ON b.id=e.plan_block_id JOIN plan_days d ON d.id=b.plan_day_id '+
       "WHERE d.plan_id=? AND d.date>=? AND d.date<? AND d.is_rest_day=0 AND b.name IN ('MAIN LIFTS','STRENGTH','ACCESSORIES','ARM BLASTER') "+
       'AND e.is_completed=1 AND e.actual_weight IS NOT NULL ORDER BY d.date DESC,e.id DESC',
-      [planId,addDays(startDate,-42),startDate]);
+      [replaceId || planId,addDays(historyEnd,-56),historyEnd]);
     for (const [id,value] of observedLoadLimits(rows)) limits.set(id,value);
   }
+  let returnCut=0;
   const prescribed=(ex,week,phase,goal)=>{
     if (/^(wall_balls|ball_slams)$/.test(ex.id)) return 'Available ball';
-    const value=calculateWeight(ex,week,phase,goal,userProfile.experience,sanitizedProfile.equipmentDetails,
+    let value=calculateWeight(ex,week,phase,goal,userProfile.experience,sanitizedProfile.equipmentDetails,
       sanitizedProfile.workingWeights,userProfile.sex,totalWeeks);
     const limit=limits.get(ex.id);
+    if (returnCut && parseFloat(value)>0 && ['barbell','dumbbell','cable','machine','kettlebell'].includes(ex.category)) {
+      const base=Math.min(parseFloat(value),limit ?? Infinity);
+      const step=stepFor(base);
+      const lower=Math.floor(base*(1-returnCut)/step)*step;
+      value=lower>0 ? lower+' lb' : 'Choose lighter load';
+    }
+    if (ex.category==='kettlebell' && userProfile.equipmentDetails?.kettlebell?.weights) {
+      const available=String(userProfile.equipmentDetails.kettlebell.weights).split(',').map(Number)
+        .filter(n=>n>0 && n<=parseFloat(value));
+      return available.length ? Math.max(...available)+' lb' : 'Choose lighter load';
+    }
     return ['barbell','dumbbell','cable','machine'].includes(ex.category) && parseFloat(value)>limit ? limit+' lb' : value;
   };
 
@@ -248,7 +272,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
   // Pre-filter WOD pool for beginners — remove dangerous WODs before the weekly loop
   // This prevents fallback code from ever selecting them
   // Check BOTH archetype complexity AND experience level (general_fitness beginners need safety too)
-  const isBeginnerProfile = archetype?.exerciseComplexity === 'simple' || userProfile.experience === 'beginner';
+  const isBeginnerProfile = archetype?.exerciseComplexity === 'simple' || userProfile.experience === 'beginner' || ability.restricted;
   if (isBeginnerProfile) {
     const beforeCount = wodPool.length;
     wodPool = wodPool.filter(id => {
@@ -326,6 +350,12 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
       }
 
       const dayConfig = dayConfigs[tdi % dayConfigs.length];
+      // A return ramp lasts at most three weeks. Ongoing extensions must not restart it.
+      const weeksOff=userProfile.returnWeeks || (ability.recent==='break' ? 4 : 0);
+      const returnStart=userProfile.returnDate || userProfile.planStartDate;
+      const workoutDate=previous?.dates?.get((week+offset)+'-'+appDay) || date;
+      const elapsed=Math.floor((Date.parse(workoutDate)-Date.parse(returnStart))/604800000);
+      returnCut=elapsed>=0 ? Math.max(0,Math.min(3,Math.ceil(weeksOff/2))-elapsed)*0.05 : 0;
       const daySelection = (selections.days || [])[tdi % (selections.days || []).length] || {};
 
       // Day name — themed pools per pattern type, rotated by week for variety
@@ -381,17 +411,22 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
       const baseTitle = runLabel && primaryPatterns.length === 0
         ? (DAY_NAME_POOLS.run[(week * dayConfigs.length + tdi) % DAY_NAME_POOLS.run.length])
         : pool[(week * dayConfigs.length + tdi) % pool.length];
-      const standalone=dayConfig.wod?.mixed && dayConfig.wod.index===0 && !dayConfig.run &&
-        !deload && displayPhase!=='race_prep' && !isBeginnerProfile ? standaloneWod({
+      const featured=dayConfig.wod?.mixed && dayConfig.wod.index===0 && !dayConfig.run &&
+        (!dayConfig.wod.exact || dayConfig.wod.standalone) &&
+        !returnCut && !deload && displayPhase!=='race_prep' && !isBeginnerProfile ? standaloneWod({
           week,totalWeeks,offset,minutes:sessionMinutes,experience:userProfile.experience,allowed:allowedIds,benchmarks,
         }) : null;
+      const standalone=featured || (dayConfig.wod?.standalone && focusedWod({
+        allowed:allowedIds,week:week+offset,index:dayConfig.wod.index,minutes:sessionMinutes,ability,
+        beginner:isBeginnerProfile || !!returnCut,reduced:deload || displayPhase==='race_prep',
+      }));
       const sessionTitle=standalone ? standalone.title : dayConfig.wod?.mixed
-        ? (isBeginnerProfile ? 'STRENGTH + CIRCUIT' : 'STRENGTH + WOD')
+        ? (isBeginnerProfile && !dayConfig.wod.exact ? 'STRENGTH + CIRCUIT' : 'STRENGTH + WOD')
         : baseTitle;
       const title = deload
         ? `${sessionTitle} — DELOAD`
         : sessionTitle;
-      const focusLabel = deload
+      const focusLabel = returnCut && !deload ? 'RETURN · Week '+(offset+week) : deload
         ? deloadFocus(displayPhase, offset + week)
         : displayPhase === 'race_prep'
         ? `TAPER \u2022 RACE PREP \u2022 Week ${offset + week}`
@@ -406,6 +441,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
 
       // Calculate time-scaled block parameters
       const bt = calculateBlockTimes(sessionMinutes, dayConfig, archetype?.archetype);
+      if (returnCut) bt.sets=Math.min(bt.sets,2);
       if (dayConfig.run && !shouldHaveRuns) bt.run=0;
 
       if (standalone) {
@@ -431,7 +467,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
           'wall_angels', 'arm_circles', 'shoulder_ext_rotation', 'shoulder_int_rotation',
           'chest_doorway_stretch', 'thoracic_rotation',
           ...(hasBands ? ['band_pull_apart'] : []),
-          'pvc_pass_throughs', 'push_up_to_t', 'bear_crawl', 'inchworm',
+          'push_up_to_t', 'bear_crawl', 'inchworm',
         ],
         // Full body / WOD: balanced mix
         full: [
@@ -455,6 +491,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
       let dayWarmupPool = WARMUP_BY_FOCUS[standalone?'full':warmupFocus].filter(id =>
         exerciseById[id] && (hasBands || !exerciseById[id].equipment_required?.includes('band'))
       );
+      if (ability.avoidFloor) dayWarmupPool=['ankle_circles','arm_circles','knee_circles','wrist_circles'].filter(id=>exerciseById[id]);
       if (!shouldHaveRuns) dayWarmupPool = dayWarmupPool.filter(id => id !== 'easy_jog' && id !== 'strides');
 
       const warmupBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'WARM-UP', type: 'MOVEMENT PREP', timeCap: `${bt.warmup} min`, isAmrap: false, hasGps: false });
@@ -474,7 +511,9 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
         }
         const cool=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:'COOLDOWN',
           type:'MOBILITY',timeCap:'5 min',isAmrap:false,hasGps:false});
-        for (const [i,id] of ['hip_flexor_stretch','thoracic_rotation','shoulder_stretch'].entries()) {
+        const stretches=ability.avoidFloor ? ['calf_stretch_wall','wrist_flexor_stretch','shoulder_stretch']
+          : ['hip_flexor_stretch','thoracic_rotation','shoulder_stretch'];
+        for (const [i,id] of stretches.entries()) {
           if (exerciseById[id]) await savePlanExercise({planBlockId:cool,exerciseId:id,sortOrder:i,
             sets:'1x30s',reps:'30s',weight:'BW',rest:null,notes:null});
         }
@@ -485,7 +524,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
       const NEVER_MAIN_LIFT = /plank|dead.?bug|bird.?dog|v.?up|sit.?up|mountain.?climb|russian.?twist|cable.?wood|pallof|wall.?ball|ball.?slam|battle.?rope|lunge.?matrix|cossack|dead.?hang|farmer.?walk|cat.?cow|child.?pose|cobra|superman|stretch|circles|clam|hydrant|wall.?angel|pull.?apart|face.?pull|lateral.?raise|reverse.?fly|cable.?fly|chest.?fly|curl|tricep|pushdown|kickback|extension/i;
       // BW exercises shouldn't be main lifts when the user has real equipment (machines/barbell/DB)
       const hasRealEquip = (userProfile.equipment || []).some(e => /machine|barbell|dumbbell|squat.?rack|cable/i.test(e));
-      const BW_NOT_MAIN = hasRealEquip ? /air.?squat|pike.?push|push.?up|burpee|high.?knee|jump.?jack|jumping.?jack/i : null;
+      const BW_NOT_MAIN = hasRealEquip ? /air.?squat|pike.?push|^push.?up|burpee|high.?knee|jump.?jack|jumping.?jack/i : null;
       const rawCompoundPool = expandPool(daySelection.compounds || [], exerciseMenu, dayConfig, archetype, week);
       const allowedDayPatterns = new Set([...(dayConfig.primary_patterns || []), ...(dayConfig.secondary_patterns || [])]);
       // Sprint/run-only days with no patterns = no compound block (run IS the workout)
@@ -502,7 +541,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
         // On pull days (has horizontal_pull or pull_up), only allow pulling hinge exercises
         // Deadlift/RDL are pulls; hip thrust, glute bridge, leg curl are NOT
         const isPullDay = allowedDayPatterns.has('horizontal_pull') || allowedDayPatterns.has('pull_up');
-        if (isPullDay && pattern === 'hinge') {
+        if (isPullDay && pattern === 'hinge' && !(id==='glute_bridge' && (ability.restricted || !hasRealEquip))) {
           const PULL_HINGES = new Set(['deadlift', 'romanian_deadlift', 'db_romanian_deadlift', 'db_single_leg_deadlift', 'back_extension']);
           if (!PULL_HINGES.has(id)) return false;
         }
@@ -588,7 +627,8 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
         for (let i = 0; i < compoundIds.length; i++) {
           const ex = exerciseById[compoundIds[i]];
           if (!ex) continue;
-          const { sets, reps } = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
+          const dose = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
+          const {sets,reps}=startingDose(ex.id,ability,week,returnCut?Math.min(2,dose.sets):dose.sets,dose.reps);
           const weight=prescribed(ex,week,displayPhase,bodyCompGoal);
           const rest = getRestForPhase(displayPhase, true);
           // Near-cap strategy: if weight is close to equipment max, add tempo/AMRAP notes
@@ -620,11 +660,11 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
       // ── WOD — skip entirely on run days (the run IS the conditioning) ──
       const hasRunBlock = !!dayConfig.run;
       const mixed = dayConfig.wod?.mixed;
-      const reduced = deload || displayPhase==='race_prep';
+      const reduced = !!returnCut || deload || displayPhase==='race_prep';
       let savedWod=false;
       // Other eligible catalog workouts can still fill a short conditioning slot.
       const benchmarkWeek = !reduced && dayConfig.wod?.index===0 && (week+offset)%3===2;
-      if (!isBeginnerProfile && dayConfig.wod && wodPool.length && bt.wod>0 && !hasRunBlock &&
+      if (!returnCut && !isBeginnerProfile && dayConfig.wod && wodPool.length && bt.wod>0 && !hasRunBlock &&
           (!mixed || benchmarkWeek)) {
         // Phase-tier filtering: hero WODs only in Peak, standard in Foundation/Deload
         // Foundation allows standard + intermediate (Helen, The Chief are fine for base building)
@@ -807,8 +847,8 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
 
       if (mixed && !savedWod && !hasRunBlock) {
         const circuit=mixedCircuit({allowed:allowedIds,used:usedToday,week:week+offset,index:dayConfig.wod.index,
-          minutes:bt.wod,reduced,beginner:isBeginnerProfile});
-        const block=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:isBeginnerProfile ? 'FINISHER' : 'WOD · '+circuit.type,
+          minutes:bt.wod,reduced,beginner:isBeginnerProfile,ability,exact:dayConfig.wod.exact});
+        const block=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:circuit.type==='CIRCUIT' ? 'FINISHER' : 'WOD · '+circuit.type,
           type:circuit.type,timeCap:circuit.cap+' min',isAmrap:true,hasGps:false});
         for(const [i,move] of circuit.chosen.entries()) {
           await savePlanExercise({planBlockId:block,exerciseId:move.id,sortOrder:i,sets:move.reps,reps:move.reps,
@@ -859,7 +899,8 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
         for (let i = 0; i < accIds.length; i++) {
           const ex = exerciseById[accIds[i]];
           if (!ex) continue;
-          const { sets, reps } = calculateSetsReps(ex, week, displayPhase, bodyCompGoal, sessionMinutes, bt.sets, totalWeeks);
+          const dose=calculateSetsReps(ex,week,displayPhase,bodyCompGoal,sessionMinutes,bt.sets,totalWeeks);
+          const {sets,reps}=startingDose(ex.id,ability,week,returnCut?Math.min(2,dose.sets):dose.sets,dose.reps);
           const weight=prescribed(ex,week,displayPhase,bodyCompGoal);
           await savePlanExercise({ planBlockId: accBlockId, exerciseId: ex.id, sortOrder: i, sets: `${sets}x${reps}`, reps: `${reps}`, weight, rest: '45-60s', notes: null });
           usedToday.add(ex.id); recentlyUsed.add(ex.id);
@@ -952,6 +993,7 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
           }
         }
       }
+      if (!coreIds.length && exerciseById.standing_march) coreIds.push('standing_march');
       if (bt.core>0 && coreIds.length > 0) {
         // Scale core sets by session length: 2 sets for ≤60 min, 3 sets for 75+ min
         const coreSets = (sessionMinutes <= 60 || userProfile.experience === 'beginner') ? 2 : 3;
@@ -966,55 +1008,49 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
 
       // ── BEGINNER FINISHER — metabolic conditioning for fat loss (no named WODs) ──
       // Added on alternating training days for overweight_beginner archetype
-      const isBeginnerFinisher = isBeginnerProfile && archetype?.periodization === 'fat_loss';
+      const isBeginnerFinisher = isBeginnerProfile && archetype?.periodization === 'fat_loss' && !ability.avoidFloor &&
+        ability.walk!=='short' && !['support','none'].includes(ability.squat);
       const isFinisherDay = tdi % 2 === 0; // days 0 and 2 get finishers
       const isDeload = isDeloadWeek(week, totalWeeks);
       if (!dayConfigs.some(d=>d.wod?.mixed) && isBeginnerFinisher && isFinisherDay && !isDeload && bt.wod===0 && !hasRunBlock &&
           bt.warmup+bt.mainLifts+bt.accessories+bt.armBlaster+bt.core+bt.cooldown+8<=sessionMinutes) {
-        const hasKB = (userProfile.equipment || []).some(e => /kettlebell/i.test(e));
-        const hasBike = (userProfile.equipment || []).some(e => /cardio/i.test(e));
-        // Rotate through simple circuits each week
-        const FINISHER_CIRCUITS = [
-          // Circuit A: lower body metabolic
-          [
-            { id: 'air_squats', sets: '3x15', reps: '15', weight: 'BW' },
-            { id: 'mountain_climbers', sets: '3x10 ea', reps: '10 ea', weight: 'BW' },
-            ...(hasKB ? [{ id: 'kb_swings', sets: '3x12', reps: '12', weight: '15 lb' }] : [{ id: 'high_knees', sets: '3x20', reps: '20', weight: 'BW' }]),
-          ],
-          // Circuit B: lower body + core metabolic (no push exercises to avoid skewing push/pull ratio)
-          [
-            { id: 'air_squats', sets: '3x20', reps: '20', weight: 'BW' },
-            { id: 'plank', sets: '3x20s', reps: '20s', weight: 'BW' },
-            ...(hasKB ? [{ id: 'kb_swings', sets: '3x10', reps: '10', weight: '15 lb' }] : [{ id: 'mountain_climbers', sets: '3x10 ea', reps: '10 ea', weight: 'BW' }]),
-          ],
-          // Circuit C: KB or bodyweight
-          [
-            ...(hasKB ? [{ id: 'kb_swings', sets: '3x15', reps: '15', weight: '15 lb' }] : [{ id: 'high_knees', sets: '3x20', reps: '20', weight: 'BW' }]),
-            { id: 'mountain_climbers', sets: '3x10 ea', reps: '10 ea', weight: 'BW' },
-            { id: 'air_squats', sets: '3x20', reps: '20', weight: 'BW' },
-          ],
+        const listed=userProfile.equipmentDetails?.kettlebell?.weights;
+        // Never round a beginner's finisher up to a heavier bell. Use eligible
+        // bodyweight stations when the specified loads do not include a light one.
+        const bells=String(listed || '').split(',').map(Number).filter(n=>n>0 && n<=15);
+        const bell=listed ? Math.max(0,...bells) : 15;
+        const stations=[
+          {id:'air_squats',sets:'2x8',reps:'8',weight:'BW'},
+          {id:'standing_march',sets:'2x6 ea',reps:'6 ea',weight:'BW'},
+          {id:'dead_bug',sets:'2x5 ea',reps:'5 ea',weight:'BW'},
+          {id:'glute_bridge',sets:'2x8',reps:'8',weight:'BW'},
         ];
-        const circuit = FINISHER_CIRCUITS[(week - 1) % FINISHER_CIRCUITS.length].filter(e=>allowedIds.has(e.id));
-        const finBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'FINISHER', type: 'CIRCUIT', timeCap: '8 min', isAmrap: true, hasGps: false });
-        for (let i = 0; i < circuit.length; i++) {
-          const exData = circuit[i];
-          const ex = exerciseById[exData.id];
-          if (ex) {
-            await savePlanExercise({ planBlockId: finBlockId, exerciseId: exData.id, sortOrder: i, sets: exData.sets, reps: exData.reps, weight: exData.weight, rest: '0s', notes: exData.notes || 'Minimal rest between exercises' });
+        if (bell) stations.push({id:'kb_swings',sets:'2x8',reps:'8',weight:bell+' lb'});
+        const eligible=stations.filter(e=>allowedIds.has(e.id));
+        const fresh=eligible.filter(e=>!usedToday.has(e.id));
+        const circuit=rotate(fresh.length>=2?fresh:eligible,week-1).slice(0,3);
+        if (circuit.length>=2) {
+          const finBlockId=await savePlanBlock({planDayId:dayId,sortOrder:blockOrder++,name:'FINISHER',
+            type:'CIRCUIT',timeCap:'8 min',isAmrap:true,hasGps:false});
+          for (const [i,move] of circuit.entries()) {
+            await savePlanExercise({planBlockId:finBlockId,exerciseId:move.id,sortOrder:i,sets:move.sets,
+              reps:move.reps,weight:move.weight,rest:null,notes:'Move at a comfortable pace. Rest between stations.'});
           }
         }
       }
-
       // ── COOLDOWN ──
       if (bt.cooldown>0) {
         const focus = (dayConfig.primary_patterns || []).some(p => ['squat', 'hinge'].includes(p)) ? 'lower' : 'upper';
-        const cooldownExs = focus === 'lower'
+        const cooldownExs = ability.avoidFloor ? ['calf_stretch_wall','shoulder_stretch','neck_stretch'] : focus === 'lower'
           ? ['hip_flexor_stretch', 'pigeon_pose', 'hamstring_stretch']
-          : ['shoulder_stretch', 'thoracic_rotation', 'pvc_pass_throughs'];
+          : ['shoulder_stretch', 'thoracic_rotation', 'chest_doorway_stretch'];
         const cdBlockId = await savePlanBlock({ planDayId: dayId, sortOrder: blockOrder++, name: 'COOLDOWN', type: 'MOBILITY', timeCap: bt.cooldown+' min', isAmrap: false, hasGps: false });
         for (let i = 0; i < cooldownExs.length; i++) {
           const ex = exerciseById[cooldownExs[i]];
-          if (ex) await savePlanExercise({ planBlockId: cdBlockId, exerciseId: ex.id, sortOrder: i, sets: `1x${ex.default_reps || '30s'}`, reps: ex.default_reps || '30s', weight: 'BW', rest: null, notes: null });
+          if (!ex) continue;
+          const seconds=Math.max(5,5*Math.floor((bt.cooldown*60-30)/(cooldownExs.length*2*5)));
+          const reps=/^\d+s/.test(ex.default_reps) ? Math.min(parseInt(ex.default_reps),seconds)+'s each' : ex.default_reps || '15s each';
+          await savePlanExercise({ planBlockId: cdBlockId, exerciseId: ex.id, sortOrder: i, sets: '1x'+reps, reps, weight: 'BW', rest: null, notes: null });
         }
       }
     }
@@ -1052,12 +1088,12 @@ async function buildProgram(selections, dayConfigs, userProfile, exerciseMenu, w
     }
     const { validatePlan, applyAutoFixes } = require('./planValidator');
     const expected=dayConfigs.filter(d=>d.wod?.mixed).length;
-    if (expected && !isBeginnerProfile) {
+    if (expected && (!isBeginnerProfile || dayConfigs.some(d=>d.wod?.exact))) {
       for (let w=1;w<=totalWeeks;w++) {
         const workouts=savedDays.filter(day=>day.week_number===offset+w && day.blocks.some(block=>
           block.is_amrap && /AMRAP|EMOM|FOR.?TIME/i.test(block.type) &&
           (new Set(block.exercises.map(e=>e.exercise_id)).size>=2 || (/^(BENCHMARK|RETEST) · KAREN/.test(block.name) && block.exercises[0]?.exercise_id==='wall_balls' && block.exercises[0].reps==='150'))));
-        if(workouts.length<expected) throw new Error('Missing mixed conditioning in week '+w);
+        if(workouts.length!==expected) throw new Error('Incorrect WOD count in week '+w);
       }
     }
     const validation = validatePlan(savedDays, userProfile);
