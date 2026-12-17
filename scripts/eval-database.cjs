@@ -54,7 +54,33 @@ async function run() {
     await denied('select * from public.ai_usage');
     await denied(`select reserve_ai_request('${b}','elite','coach')`);
     await denied(`insert into injuries(user_id,body_part) values('${a}','fixture')`);
+    await db.exec('reset role');
+    await db.exec(readFileSync('supabase/migrations/20261217000100_coach_report_privacy.sql','utf8'));
+    const issueInsert=(id,include=false)=>`insert into coach_messages(user_id,session_id,role,content,actions)
+      values ('${id}','coach-issue-v1','assistant',E'GritOS · Coach issue\\n\\nfixture',
+        '{"kind":"issue","version":1,"includeText":${include}}') returning id as v`;
+    await db.exec('set role authenticated');
+    const receipt=await value(issueInsert(b));
+    assert.ok(receipt);
+    assert.deepEqual((await db.query('select id from coach_messages')).rows,[{id:receipt}]);
+    await denied('select content from coach_messages');
+    await denied('select actions from coach_messages');
+    await denied("update coach_messages set content='changed'");
+    await denied('delete from coach_messages');
+    await denied(issueInsert(a));
+    await denied(issueInsert(b).replace('coach-issue-v1','chat'));
+    await denied(issueInsert(b).replace('assistant','user'));
+    await denied(issueInsert(b).replace('fixture','x'.repeat(12001)));
+    await denied(issueInsert(b).replace('GritOS · Coach issue','Raw message'));
+    await denied(issueInsert(b).replace('false','false,"extra":"unexpected"'));
+    await denied(issueInsert(b).replace('actions)','actions,tokens_in)').replace("}') returning","}',3) returning"));
+    await db.exec(`set test.uid='${a}'`);
+    assert.equal(await value('select count(id)::int as v from coach_messages'),0);
+    assert.ok(await value(issueInsert(a,true)));
+    console.log('PASS owner-only report receipts, private chat history, restricted fields and bounded reports');
     await db.exec('set role anon');
+    await denied('select id from coach_messages');
+    await denied(issueInsert(a));
     await denied(`select public.delete_gritos_account('${b}')`);
     await db.exec('set role service_role');
     const reserve=(id,tier,task='coach')=>value('select reserve_ai_request($1,$2,$3) as v',[id,tier,task]);
@@ -69,7 +95,7 @@ async function run() {
     assert.equal(await reserve(a,'pro'),null);
     for (let i=0;i<60;i++) assert.ok(await reserve(a,'elite'));
     assert.equal(await reserve(a,'elite'),null);
-    await db.exec('set role authenticated');
+    await db.exec(`set role authenticated; set test.uid='${b}'`);
     await denied('select public.membership_report()');
     await denied('select * from public.membership_billing');
     await denied('select * from public.membership_funnel');
