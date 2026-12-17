@@ -2,7 +2,16 @@
 
 **Manual release only.** Apple received iOS 1.0 (95) on December 17, 2026 at 10:27 a.m. Eastern. The submission is Waiting for Review. Public release still requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
 
-## TestFlight candidate · build 96
+## TestFlight candidate · build 97
+
+- [TestFlight 1.0.0 (97)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/89e65941-f347-4ae7-98fd-4e79a8e446c6) passed Apple processing with zero errors and zero warnings. Apple confirmed `VALID`, `APP_STORE_ELIGIBLE` and internal testing in Team (Expo) and Beta Internal. The iOS 1.0 listing still uses manual release. The 14 screenshots and store description matched the approved files.
+- [Expo build 97](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/6a13bd74-61bd-4240-a190-8d2b83458f17) uses `944639424ac10d28eb12f063151d3bf3e461156e`. Signed IPA SHA-256 `6e0da85e34db66028aa895200b32d73f9794e7be65baa1971e656f981fe25b65`. Verified the new chat controls in the bundle, Xcode and iOS SDK 27.2, login and billing configuration, credentials, media and privacy manifests.
+- [Charlie’s date and chat behavior](TRAINING_ENGINE.md) changed on the phone. The service and database schema are unchanged. The training suite reported 116 passes, including the Settings-to-Workout conversation, recovery preview, save and undo. The three upgrade cases and four database groups passed. An additional local test checked the selected plan, thread and date from eight entry points around midnight and daylight saving changes.
+- **Phone check before swapping review builds.** Update in place. From Settings ask for today's workout, request recovery and tap **Open**. Check the selected date and reopen Charlie to confirm the same messages and preview. An already started session should keep its logs. Use an unstarted day to test replacement.
+
+## Previous TestFlight candidate · build 96
+
+The tester confirmed the in-place update, saved history, restore and chat worked, then reported inconsistent workout context and separate conversations when opening Charlie from Settings and Workout. A check after the test found four completed Pro coach requests since the upload. These aggregate counts do not identify a particular user, conversation or build.
 
 - [TestFlight 1.0.0 (96)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/01654715-c570-4272-81e7-0bcd7cb0c90b) is valid, eligible for the App Store and in internal testing for Team (Expo) and Beta Internal. Apple completed processing with zero errors and zero warnings. The iOS 1.0 review still points to build 95. The description, support URL and all 14 ordered iPhone and iPad screenshots matched the approved files.
 - [Expo build 96](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/fc905244-94b0-4647-a8e2-a4b2be7e118e) uses `71f8e14cdab87edd8927af555bbfca2516aed4ad`. Signed IPA SHA-256 `41bf6271b30dab613c3a991275ac609092ca6a24753740e362fef76bcbaf8f0c`. Verified SDK 27.2, Xcode 27.2, 16 privacy manifests, 206 exercise frames, five new video and poster pairs, the Apple SDK key, Supabase public configuration, V2 endpoint and credential scan. The training changes use local SQLite and require no production server migration.
