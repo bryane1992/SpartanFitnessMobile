@@ -42,6 +42,28 @@ export function scheduleConditioning(days,mode,beginner,profile={}) {
     if (!day.primary_patterns?.length) day.primary_patterns=['horizontal_push','horizontal_pull'];
   }
 }
+// WodTimer inserts a full recovery minute after each cycle of stations.
+export const bellyBurner='WOD · BELLY BURNER';
+export function coreFinisher(allowed,minutes,easy,untimed=false,upper=[]) {
+  if (minutes<6) return null;
+  const stations=[['dead_bug',easy?'4 total':'8 total'],['plank',easy?'10s':'20s'],['sit_ups',easy?'4':'6']]
+    .filter(([id])=>allowed.has(id)).slice(0,2);
+  if (stations.length!==2) return null;
+  if (untimed) return {name:'CORE',type:'STRENGTH',minutes:6,moves:stations.map(([id,reps])=>({
+    id,reps,sets:'2x'+reps,weight:'BW',rest:'45s',notes:null
+  }))};
+  const moves=upper.map(({id,reps,weight})=>{
+    const target=String(Math.min(easy?3:4,Number(reps)));
+    return {id,reps:target,sets:target,weight,rest:null,notes:null};
+  });
+  for (const [id,reps] of stations) moves.push({id,reps,sets:reps,weight:'BW',rest:null,notes:null});
+  const cycle=moves.length+1;
+  const rounds=Math.min(upper.length && easy?4:5,Math.floor(minutes/cycle));
+  if (rounds<2) return null;
+  moves[0].notes='Repeat '+rounds+' times. Start one exercise each minute in the order shown. Rest after the target. Minute '+cycle+', rest.';
+  return {name:bellyBurner,type:'EMOM',timed:true,minutes:rounds*cycle,moves};
+}
+
 // Group the stations by movement. Gear must have survived the profile's menu filter.
 const stations=[
   [['wall_balls',6,'Available ball'],['ball_slams',5,'Available ball'],['battle_ropes','15s'],

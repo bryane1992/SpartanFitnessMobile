@@ -6,7 +6,7 @@ const actions=['restToday','moveAndRest','swapDay','replaceSession','swap','swap
   'adjustReps','adjustWeight','nextLoad','capLoads','addNote','removeExercise','flagInjury',
   'removeWodOnDate','clearStrengthOnDate','clearWarmupOnDate','resetExerciseWeights'];
 const routines=['restore-upper','restore-lower','restore-full','strength','upper','lower','circuit',
-  'easy-run','hybrid','obstacle','short'];
+  'easy-run','hybrid','obstacle','short','upper-core','push-core','pull-core','mobility-core','core-only'];
 const oneOf=(value,list)=>list.includes(value)?value:undefined;
 const choice=a=>oneOf(a?.candidateId,routines) || oneOf(a?.type,actions) || 'other';
 

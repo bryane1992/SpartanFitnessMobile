@@ -8,16 +8,17 @@ import {started} from './coachFollowup';
 export async function getTrainingHistory(day) {
   const db=await getDatabase();
   const rows=await db.getAllAsync(
-    'SELECT d.date,d.is_rest_day,d.focus,b.id AS block_id,b.name,b.has_gps,b.type,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed '+
+    'SELECT d.date,d.is_rest_day,d.focus,d.is_completed AS day_completed,b.id AS block_id,b.name,b.has_gps,b.type,'+
+    'b.amrap_rounds,b.wod_elapsed,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed,e.logged_sets '+
     'FROM plan_days d LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id '+
     'WHERE d.plan_id=? AND d.date BETWEEN ? AND ? AND d.date<>? ORDER BY d.date DESC,b.sort_order,e.sort_order',
     [day.plan_id,addDays(day.date,-7),addDays(day.date,1),day.date]);
   const days=new Map(),blocks=new Map();
   for (const r of rows) {
-    if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,focus:r.focus,blocks:[]});
+    if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,is_completed:r.day_completed,focus:r.focus,blocks:[]});
     if (!r.block_id || r.is_rest_day) continue;
     if (!blocks.has(r.block_id)) {
-      const b={name:r.name,type:r.type,has_gps:r.has_gps,exercises:[]};
+      const b={name:r.name,type:r.type,has_gps:r.has_gps,amrap_rounds:r.amrap_rounds,wod_elapsed:r.wod_elapsed,exercises:[]};
       blocks.set(r.block_id,b);
       days.get(r.date).blocks.push(b);
     }

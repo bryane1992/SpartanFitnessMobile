@@ -11,7 +11,7 @@ Math.random = () => (seed=seed*16807%2147483647)/2147483647;
 let planRequests=0;
 global.fetch=async()=>{planRequests++;throw new Error('Unexpected network request during local generation');};
 // Run the real timer callbacks with a simulated clock and lightweight hook state.
-function testTimer() {
+function testTimer(finisher) {
   const source=babel.transformFileSync(path.resolve(__dirname,'../src/components/WodTimer.js'),{
     configFile:false,babelrc:false,plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']
   }).code;
@@ -26,12 +26,17 @@ function testTimer() {
   const mod={};
   new Function('require','exports','Date','setInterval','clearInterval',source)(
     id=>id==='react'?react:native,mod,{now:()=>clock},f=>{tick=f;return 1;},()=>{tick=null;});
-  for(const [type,timeCap,targetRounds,seconds,rounds] of [['AMRAP','20 min',0,1200,8],['FOR TIME','3 rounds · 20 min cap',3,1200,2],['EMOM','45 min',0,2700,0]]) {
+  const cases=finisher ? [[finisher.type,finisher.timeCap,0,900,0]] :
+    [['AMRAP','20 min',0,1200,8],['FOR TIME','3 rounds · 20 min cap',3,1200,2],['EMOM','45 min',0,2700,0]];
+  for(const [type,timeCap,targetRounds,seconds,rounds] of cases) {
     slots=[];clock=0;
     const scores=[];
-    const press=label=>{
+    const render=()=>{
       index=0;
-      const root=mod.default({type,timeCap,targetRounds,onComplete:r=>scores.push(r)});
+      return mod.default({type,timeCap,targetRounds,stations:finisher?.stations,onComplete:r=>scores.push(r)});
+    };
+    const press=label=>{
+      const root=render();
       function visit(node) {
         if (node?.type==='button' && JSON.stringify(node.children).includes(label)) {
           node.props.onPress();return true;
@@ -41,12 +46,21 @@ function testTimer() {
       assert(visit(root),label);
     };
     press('START');
+    if (finisher) {
+      const order=['Dead Bug · 4 total','Plank · 10s','RECOVERY MINUTE'];
+      for(let i=0;i<15;i++) {
+        clock=i*60000;
+        tick();
+        assert(render().children.some(child=>child?.children?.includes(order[i%3])),order[i%3]);
+      }
+    }
     for(let i=0;i<rounds;i++){clock+=10000;tick();press(type==='AMRAP'?'ROUND':'COMPLETE ROUND');}
     clock=seconds*1000+6000;tick();
     assert.deepEqual(scores,[{elapsed:seconds,rounds}]);
     assert.equal(tick,null);
   }
-  log('PASS timer captures live rounds, clamps delayed ticks and stops at AMRAP, EMOM and for-time limits');
+  log(finisher?'PASS saved Belly Burner on Today, 15 station prompts with 5 recovery minutes and a 900-second cap':
+    'PASS timer captures live rounds, clamps delayed ticks and stops at AMRAP, EMOM and for-time limits');
 }
 // Render the workout screen and its exercise rows with simulated hooks. A plan
 // row's numeric ID is distinct from the exercise ID used by the media player.
@@ -78,6 +92,7 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
     react,'react-native':{StyleSheet:{create:x=>x},PanResponder:{create:()=>({})},TouchableOpacity:'button',Text:'text'},
     '@react-navigation/native':{useFocusEffect(){}},
     '../core/planAccess':load('../src/core/planAccess'),
+    '../core/conditioning':load('../src/core/conditioning'),
     '../core/loadFeedback':load('../src/core/loadFeedback'),
     '../store/useSubscriptionStore':selector=>selector({isPro:paid,canUse:()=>paid}),
     '../store/useWorkoutStore':()=>({todayWorkout:displayed,previewStart:'2026-12-07',selectedDate:'2026-12-14',
@@ -116,7 +131,13 @@ function testWorkoutDemos(library, animatedGuides, recoveryDay=null) {
     return;
   }
   const rows=screen().filter(node=>node.props?.exercise);
-  if (recoveryDay) {
+  if (workout.focus==='hybrid') {
+    const timer=screen().find(n=>n.props?.stations);
+    assert.equal(timer?.props.type,'EMOM');
+    assert.equal(rows.length,6);
+    assert(screen().some(n=>n.type==='text' && n.children.join('').includes('Minute 3, rest')));
+    testTimer(timer.props);
+  } else if (recoveryDay) {
     assert.equal(rows.length,5);
     const text=screen().filter(n=>n.type==='text').map(n=>n.children.join('')).join(' ');
     assert.match(text,/Active recovery · 10 min/);
@@ -572,6 +593,7 @@ async function run() {
   log('PASS unavailable gear excluded');
   const profile={...base,equipment:[...base.equipment,'wall_ball','medicine_ball'],planWeeks:0};
   await require('./eval-training.cjs')({load,sql,storage,profiles:TEST_PROFILES,profile,log});
+  await require('./eval-short-session.cjs')({load,sql,storage,log,render:day=>testWorkoutDemos(library,animatedGuides,day)});
   for(let i=0;i<30;i++) await data.saveCoachMessage('test','user',String(i));
   assert.deepEqual((await data.getCoachMessages('test')).map(m=>m.content),Array.from({length:20},(_,i)=>String(i+10)));
   assert.deepEqual(await data.getCoachMessages('different-date'),[]);

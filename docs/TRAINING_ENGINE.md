@@ -33,6 +33,25 @@ A network failure, provider outage or malformed interpretation uses the supporte
 
 ## From request to workout
 
+### A short day after a break
+
+“I took two weeks off. I only have 30 minutes for upper body and a belly burner today” requests a replacement. “I only have 30 minutes” first tries to shorten the original workout. If there are no suitable lifts to trim, Charlie can preview a different session. The saved time preference stays unchanged.
+
+| Example block | Minutes | What the phone checks |
+|---|---:|---|
+| Warm-up | 3 | An available upper-body preparation movement |
+| Upper-body strength | 9 | Two sets each of a press and row with a reduced return dose |
+| Belly Burner | 15 | Five cycles of two core movements and a recovery minute, with a prompt each minute |
+| Cooldown | 3 | An available upper-body stretch |
+
+The full workout and the core timer have separate limits. A single push or pull can replace the pair when equipment, time or an adjacent session rules out the other. When neither fits, Charlie tries upper-body mobility before offering a clearly labeled core-only option. WOD exclusions select untimed core sets. A reported return skips an unlogged prior day in the adjacency check. Completed days, partial logs and upcoming work still count. The phone rechecks the candidate before saving.
+
+“The whole day” can resolve a pending exercise or session question. “Change my main workout to a WOD” moves the eligible upper-body movements into the timed circuit. The timer cycles through each exercise followed by one recovery minute. Charlie checks up to four recent, consecutive exchanges in the same thread. A save, cancellation, conflicting date or stale preview breaks that chain. These replies can propose another workout. They cannot confirm a change.
+
+The offline regression in `scripts/eval-short-session.cjs` replays the local and simulated model routes, saves and undoes the selection, and passes the saved blocks into the workout screen and timer tests.
+
+### Decision steps
+
 | Step | Owner | Inputs and result |
 |---|---|---|
 | 1. Identify intent | `coachApi.js`, `coachIntent.js` and `semanticCoach.js` | The selected day, current request and recent conversation distinguish a day swap, recovery, a shorter workout and a new session. A new concern supersedes an earlier choice. |

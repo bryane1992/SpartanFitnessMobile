@@ -1,7 +1,7 @@
 import {validIntent} from './coachIntent';
 import {injuryLanguage, soreness} from './coachFollowup';
 import {dayRequest} from './daySwaps';
-import {avoidLegWork,avoidUpperWork,offlineSeverity,workoutRequest} from './sessionEngine';
+import {avoidLegWork,avoidUpperWork,normalizeSession,offlineSeverity,sessionDetails,workoutRequest} from './sessionEngine';
 import {prescribeEdits} from './coachPrescriptions';
 import {prepareCoachReply} from './coachTurn';
 import {decisionRecord,failureCode} from './coachDiagnostics';
@@ -19,6 +19,44 @@ const clear={type:'clear'};
 const pain={type:'injury'};
 const uncertain={type:'uncertain'};
 const injuryReply=()=>info('I’d pause this workout. I won’t schedule more training around possible pain or injury. Your plan is unchanged.',pain);
+
+// Only stitch together consecutive, unresolved session turns from this thread.
+// Never interpret the assistant's prose as a workout, a date or consent.
+function sessionFollowup(ctx,text,history) {
+  const last=history.at(-1);
+  if (last?.role!=='assistant' || injuryLanguage(text) || soreness(text) || dayRequest(text,ctx)) return text;
+  const scope=/^(?:change |replace |redo )?(?:(?:the|my|today['’]?s) )?(?:whole|entire|full) (?:day|session|workout)(?: please)?[.!]*$/i.test(text.trim());
+  const details=sessionDetails(text);
+  const duration=/^(?:actually[,]? )?(?:i )?(?:only |just )?(?:(?:have|got) )?\d{1,3}\s*(?:minutes?|mins?|m)(?: (?:today|total|left|please))?[.!]*$/i.test(text.trim());
+  if (!scope && !duration && !details.mainWod && !details.upperCore) return text;
+  const parts=[];
+  for (let i=history.length-1;i>0 && i>=history.length-7;i-=2) {
+    const assistant=history[i],user=history[i-1];
+    if (assistant.role!=='assistant' || user.role!=='user') break;
+    const prompted=[questions.exercise,questions.request].includes(assistant.content) ||
+      assistant.diagnostic?.block==='no_candidate';
+    const preview=assistant.context?.program && assistant.context.today===ctx.today &&
+      JSON.stringify(assistant.context.workout)===JSON.stringify(ctx.workout);
+    if (!prompted && !(preview && (scope || duration || details.mainWod))) break;
+    const prev=normalizeSession(user.content);
+    if (injuryLanguage(prev) || soreness(prev) || dayRequest(prev,ctx) ||
+        /\b(?:tomorrow|yesterday|cancel|never mind|benchmark|retest)\b/i.test(prev)) break;
+    const previous=workoutRequest(prev);
+    if (previous?.upperCore) {
+      parts.unshift(prev);
+      // A repeated full request can still clarify an earlier time limit.
+      if (previous.minutes!=null) break;
+    } else if (/\b(?:whole|entire|full) (?:day|session|workout)\b/i.test(prev)) continue;
+    else if (!parts.length && (scope || duration) && previous && previous.kind!=='modified') {
+      parts.push(prev);
+      break;
+    }
+    else break;
+  }
+  if (parts.length) return [...parts,text].join('. ');
+  if (scope && [questions.exercise,questions.request].includes(last.content)) return 'Give me a different workout for the whole day';
+  return text;
+}
 
 // Persist only the restriction, never an inferred consent or a proposed action.
 function previousSignal(history,restDay) {
@@ -50,14 +88,25 @@ function fatigue(v,prior,text) {
 // Translate typed constraints directly into the training engine's input.
 // Explicit local bounds also apply if the model misses a number or exclusion.
 function session(v,signal,text) {
-  const limit=text.match(/\b(\d{1,3})\s*[- ]?(?:minutes?|mins?|m)\b/i);
-  const budget=limit ? Math.min(Number(limit[1]),v.minutes??Infinity) : v.minutes;
+  const details=sessionDetails(text);
+  const target=!signal && workoutRequest(text);
+  const targeted=target?.upperCore;
+  // A model may report the WOD duration as the entire session.
+  const modelLimit=targeted && details.finisherMinutes===v.minutes && details.minutes!=null ? null : v.minutes;
+  const budget=details.minutes==null ? modelLimit : Math.min(details.minutes,modelLimit??Infinity);
   const bodyweight=v.gear?.length===0 || /\b(?:body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights))\b/i.test(text);
-  return {kind:signal ? 'mobility' : v.kind==='any'?null:v.kind,focus:signal && v.kind!=='mobility' && v.preference!=='mobility' ? null : v.focus || null,
+  const upperOnly=!signal && details.upper && v.kind==='modified';
+  let kind=v.kind==='any'?null:v.kind;
+  if (targeted || details.mainWod && target?.kind==='wod') kind=target.kind;
+  else if (upperOnly) kind='strength';
+  return {kind:signal ? 'mobility' : kind,
+    focus:targeted || upperOnly?'upper':signal && v.kind!=='mobility' && v.preference!=='mobility' ? null : v.focus || null,
+    ...(targeted?{upperCore:true,finisherMinutes:details.finisherMinutes,untimed:details.untimed}:{}),
+    ...(!signal && details.returning?{returning:true}:{}),
     severity:signal?.severity,
     legs:!!signal?.legs,upper:!!signal?.upper,minutes:budget??null,bodyweight,
     ...(v.gear && !bodyweight ? {gear:v.gear} : {}),
-    easy:!!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text),
+    easy:details.returning || !!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text),
     noUpper:!!signal?.noUpper || !!v.noUpper || avoidUpperWork(text)};
 }
 
@@ -110,6 +159,8 @@ function offlineIntent(text,ctx,prior) {
 // turn can only return a preview, an explanation or a question, never commit.
 export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const prior=previousSignal(history,ctx.workout?.is_rest_day);
+  const input=text;
+  if (!shortcut && !prior) text=sessionFollowup(ctx,normalizeSession(text),history);
   let v=shortcut;
   let reason;
   if (!shortcut) {
@@ -121,9 +172,26 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   }
   const fallback=!validIntent(v);
   if (fallback) v=offlineIntent(text,ctx,prior);
+  else if (!shortcut && !prior && (v.intent==='answer' || v.intent==='exercise' ||
+           v.intent==='clarify' && ['request','exercise'].includes(v.reason)) &&
+           (workoutRequest(text)?.upperCore || sessionDetails(text).mainWod || text!==normalizeSession(input))) {
+    const local=offlineIntent(text,ctx,prior);
+    if (local?.intent==='session') v=local;
+  }
+  // A follow-up on a current preview may narrow its equipment and movement
+  // restrictions. Never silently discard limits supplied on the previous turn.
+  const pending=history.at(-1)?.context?.program?.request;
+  if (v?.intent==='session' && pending && text!==normalizeSession(input)) {
+    const gear=pending.bodyweight ? [] : pending.gear;
+    v={...v,easy:!!(pending.easy || v.easy),noUpper:!!(pending.noUpper || v.noUpper),noLegs:!!(pending.noLegs || v.noLegs)};
+    if (gear) v.gear=v.gear?gear.filter(g=>v.gear.includes(g)):gear;
+    if (pending.minutes>0) v.minutes=Math.min(pending.minutes,v.minutes??Infinity);
+  }
   const valid=validIntent(v);
   const reply=valid ? await routeIntent(ctx,text,history,prior,v) :
     info('I couldn’t interpret that message. Try “Recovery workout”, “Swap days” or “New workout”. Nothing changed.',prior);
+  if (v?.intent==='clarify' && ['request','exercise'].includes(v.reason) && reply.content===history.at(-1)?.content)
+    reply.content='I’m still missing the target. Tap “New workout” to replace the session, “Swap days” to move it, or name the exercise you’d like to change.';
   const diagnostic=decisionRecord(fallback?'fallback':shortcut?'shortcut':'model',
     !valid?'unrecognized':reply.options.length?'preview':reply.blockCode?'blocked':'reply',
     {reply,intent:v?.intent,workout:ctx.workout,reason:fallback?(reason || 'no_valid_intent'):undefined});

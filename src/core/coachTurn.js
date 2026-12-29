@@ -6,6 +6,28 @@ import {coachChoices} from './coachHarness';
 import {affirmative, injuryLanguage, loadChoices, singleVerifiedSwap, soreness, started} from './coachFollowup';
 import {dayLabel, dayOptions, dayRequest, inspectSwap, recoveryOptions} from './daySwaps';
 
+function upperCoreMessage(session,request,date) {
+  const core=session.blocks.at(-2);
+  const strength=session.blocks.find(b=>b.name==='STRENGTH');
+  const intro=request.returning?'I’d ease back in after your break. ':'';
+  if (session.kind==='wod' && core.moves.length>2) {
+    const cycle=core.moves.length+1;
+    return intro+'I’d replace the whole session on '+dayLabel(date)+' with one upper-body and core WOD. '+
+      'Start a movement each minute, then rest for a minute after all '+core.moves.length+'.\n\n'+
+      core.minutes/cycle+' rounds · '+core.minutes+' min of work and rest · '+session.minutes+' min including warm-up and cooldown. Only this workout would change.';
+  }
+  const mobility=session.id==='mobility-core';
+  const scope=mobility?'I’d use mobility in place of upper-body lifts today. ':
+    !strength?'I could fit the core block, but not the upper-body lifts. ':
+    session.id==='push-core'?'I’d keep just the pushing work. ':
+    session.id==='pull-core'?'I’d keep just the pulling work. ':'';
+  const finish=core.timed?core.minutes+' min of Belly Burner with every third minute off':
+    'an untimed core block to respect your preferences';
+  const start=mobility?'9 min of upper-body mobility and ':strength?strength.minutes+' min of upper-body strength and ':'';
+  return intro+scope+'For '+dayLabel(date)+', I’d do '+start+
+    finish+'.\n\n'+session.minutes+' min total including warm-up and cooldown. Only this workout would change.';
+}
+
 // Prose can prompt a fresh check, but can never provide permission or edit targets.
 function mentionsExchange(text='') {
   if (/\b(?:exercise|sets?|reps?|weight|lift)\b/i.test(text) && !/\b(?:workouts?|days?|sessions?)\b/i.test(text)) return false;
@@ -193,14 +215,17 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     if (!candidates.length) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
-        'I can’t fit that session into the time, equipment and adjacent workouts available.';
+        (intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
+          'I can’t fit that session into the time, equipment and adjacent workouts available.');
       return {content:why+' Nothing changed.',blockCode:ctx.blockCode || sessionGate({...ctx,day:workout,request:intent})?.code || 'no_candidate',options:[]};
     }
     sessionReply=true;
     const best=candidates[0];
     const why=best.kind==='mobility' && !intent.kind ? 'I’d keep training light given your schedule. ' :
-      best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' : '';
-    response={options:sessionOptions(ctx),message:best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) : why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
+      best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
+      intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
+    response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
+      best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) : why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
   } else {
     if (route) return {content:'I need more detail before changing this workout. Nothing changed.',options:[]};
     const canSuggest=ctx.profile && !/\b(?:benchmark|retest)\b/i.test(text) && !injuryLanguage(text) && !prior.length && !exerciseEdit &&
