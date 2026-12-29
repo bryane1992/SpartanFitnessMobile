@@ -203,6 +203,9 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     }},
     '../data/coachApi':{requestCoachIntent(history){
       calls++;
+      const text=history.at(-1).content;
+      if (text.includes('uppser')) return {intent:'clarify',reason:'exercise'};
+      if (/The whole day|Chain my/.test(text)) return {intent:'clarify',reason:'request'};
       if (history.at(-1).content==='Those stairs won this round.')
         return {intent:'fatigue',region:'lower',severity:'moderate'};
       throw Error('Network unavailable');
@@ -300,6 +303,30 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     assert.notEqual(coachThread(followPlan,wednesday),thread);
     assert.notEqual(coachThread('new-plan',tuesday),thread);
     log('PASS Charlie across all tabs, uncached and off-date workouts, saved thread, today read, recovery, change, undo and explicit date routing');
+    // Reopening hides older actionable contexts. The latest checked preview
+    // must still carry the time limit, return dose, and upper-body focus.
+    await open('Settings');
+    await send("I took some time off it's been like 2 weeks can you schedule me in a upper body and belly burner workout for today I also only have 30 minutes");
+    assert.match(screen(),/15 min of Belly Burner/);
+    await open('Workout');
+    await send("Change today's session for an uppser body and belly burner wod");
+    await open('Settings');
+    await send('The whole day');
+    assert.match(screen(),/would replace all of QUAD DESTROYER/);
+    await remount();
+    await send('Chain my main workout to a wod');
+    const end=screen().split('Chain my main workout to a wod').at(-1);
+    assert.match(end,/ease back in after your break.*one upper-body and core WOD/);
+    assert.doesNotMatch(screen(),/Which exercise should I adjust|Would you like to adjust one exercise/);
+    await press('Let Charlie decide');
+    const current=await day(tuesday);
+    assert.equal(current.focus,'wod');
+    assert.equal(current.blocks[1].type,'EMOM');
+    assert(current.blocks.reduce((n,b)=>n+parseInt(b.time_cap),0)<=30);
+    assert.deepEqual(await day(wednesday),tomorrow);
+    await press('UNDO');
+    assert.deepEqual(await day(tuesday),original);
+    log('PASS Charlie Settings to Workout through reopen, local fallback, three clarifications, WOD confirmation and Undo');
     sessionId='chat-swap-screen';
     state.selectedDate=tuesday;
     state.todayWorkout=workout=original;

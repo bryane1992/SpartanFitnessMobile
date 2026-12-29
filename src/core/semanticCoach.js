@@ -24,20 +24,28 @@ const injuryReply=()=>info('I’d pause this workout. I won’t schedule more tr
 // Never interpret the assistant's prose as a workout, a date or consent.
 function sessionFollowup(ctx,text,history) {
   const last=history.at(-1);
-  if (last?.role!=='assistant' || injuryLanguage(text) || soreness(text) || dayRequest(text,ctx)) return text;
+  if (last?.role!=='assistant' || injuryLanguage(text) || soreness(text) || dayRequest(text,ctx) ||
+      /\b(?:tomorrow|yesterday|next week|cancel|never mind|benchmark|retest)\b/i.test(text)) return null;
   const scope=/^(?:change |replace |redo )?(?:(?:the|my|today['’]?s) )?(?:whole|entire|full) (?:day|session|workout)(?: please)?[.!]*$/i.test(text.trim());
   const details=sessionDetails(text);
   const duration=/^(?:actually[,]? )?(?:i )?(?:only |just )?(?:(?:have|got) )?\d{1,3}\s*(?:minutes?|mins?|m)(?: (?:today|total|left|please))?[.!]*$/i.test(text.trim());
-  if (!scope && !duration && !details.mainWod && !details.upperCore) return text;
+  if (!scope && !duration && !details.mainWod && !details.upperCore) return null;
+  // Only the most recent preview retains its checked context after reopening
+  // chat. Continue from that request, not the existence of older buttons.
+  const active=last.context;
+  if (active?.program && active.today===ctx.today &&
+      JSON.stringify(active.workout)===JSON.stringify(ctx.workout)) {
+    const pending=active.program.request;
+    if (pending?.upperCore && (scope || duration || details.mainWod || workoutRequest(text)?.upperCore))
+      return {text,scope,pending};
+  }
   const parts=[];
   for (let i=history.length-1;i>0 && i>=history.length-7;i-=2) {
     const assistant=history[i],user=history[i-1];
     if (assistant.role!=='assistant' || user.role!=='user') break;
     const prompted=[questions.exercise,questions.request].includes(assistant.content) ||
       assistant.diagnostic?.block==='no_candidate';
-    const preview=assistant.context?.program && assistant.context.today===ctx.today &&
-      JSON.stringify(assistant.context.workout)===JSON.stringify(ctx.workout);
-    if (!prompted && !(preview && (scope || duration || details.mainWod))) break;
+    if (!prompted) break;
     const prev=normalizeSession(user.content);
     if (injuryLanguage(prev) || soreness(prev) || dayRequest(prev,ctx) ||
         /\b(?:tomorrow|yesterday|cancel|never mind|benchmark|retest)\b/i.test(prev)) break;
@@ -53,9 +61,10 @@ function sessionFollowup(ctx,text,history) {
     }
     else break;
   }
-  if (parts.length) return [...parts,text].join('. ');
-  if (scope && [questions.exercise,questions.request].includes(last.content)) return 'Give me a different workout for the whole day';
-  return text;
+  if (parts.length) return {text:[...parts,text].join('. '),scope};
+  if (scope && [questions.exercise,questions.request].includes(last.content))
+    return {text:'Give me a different workout for the whole day',scope};
+  return null;
 }
 
 // Persist only the restriction, never an inferred consent or a proposed action.
@@ -159,8 +168,9 @@ function offlineIntent(text,ctx,prior) {
 // turn can only return a preview, an explanation or a question, never commit.
 export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const prior=previousSignal(history,ctx.workout?.is_rest_day);
-  const input=text;
-  if (!shortcut && !prior) text=sessionFollowup(ctx,normalizeSession(text),history);
+  const continuation=!shortcut && !prior && sessionFollowup(ctx,normalizeSession(text),history);
+  if (continuation) text=continuation.text;
+  const pending=continuation?.pending;
   let v=shortcut;
   let reason;
   if (!shortcut) {
@@ -171,25 +181,28 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
     }
   }
   const fallback=!validIntent(v);
-  if (fallback) v=offlineIntent(text,ctx,prior);
-  else if (!shortcut && !prior && (v.intent==='answer' || v.intent==='exercise' ||
-           v.intent==='clarify' && ['request','exercise'].includes(v.reason)) &&
-           (workoutRequest(text)?.upperCore || sessionDetails(text).mainWod || text!==normalizeSession(input))) {
-    const local=offlineIntent(text,ctx,prior);
-    if (local?.intent==='session') v=local;
+  if (fallback || !shortcut && !prior && (v.intent==='answer' || v.intent==='exercise' ||
+      v.intent==='clarify' && ['request','exercise'].includes(v.reason)) &&
+      (continuation || workoutRequest(text)?.upperCore || sessionDetails(text).mainWod)) {
+    const local=pending ? {intent:'session',kind:pending.kind,focus:'upper'} : offlineIntent(text,ctx,prior);
+    if (fallback || local?.intent==='session') v=local;
   }
   // A follow-up on a current preview may narrow its equipment and movement
   // restrictions. Never silently discard limits supplied on the previous turn.
-  const pending=history.at(-1)?.context?.program?.request;
-  if (v?.intent==='session' && pending && text!==normalizeSession(input)) {
+  if (v?.intent==='session' && pending) {
     const gear=pending.bodyweight ? [] : pending.gear;
     v={...v,easy:!!(pending.easy || v.easy),noUpper:!!(pending.noUpper || v.noUpper),noLegs:!!(pending.noLegs || v.noLegs)};
     if (gear) v.gear=v.gear?gear.filter(g=>v.gear.includes(g)):gear;
     if (pending.minutes>0) v.minutes=Math.min(pending.minutes,v.minutes??Infinity);
   }
   const valid=validIntent(v);
-  const reply=valid ? await routeIntent(ctx,text,history,prior,v) :
+  const reply=valid ? await routeIntent(ctx,text,history,prior,v,pending) :
     info('I couldn’t interpret that message. Try “Recovery workout”, “Swap days” or “New workout”. Nothing changed.',prior);
+  if (continuation?.scope && reply.options.length && reply.context?.program?.candidates?.length) {
+    const pick=reply.context.program.candidates[0];
+    reply.content='The whole day. '+pick.title+' would replace all of '+ctx.workout.title+
+      ', including the warm-up and cooldown. '+pick.minutes+' min total. Other days stay the same.\n\nTap a choice to confirm.';
+  }
   if (v?.intent==='clarify' && ['request','exercise'].includes(v.reason) && reply.content===history.at(-1)?.content)
     reply.content='I’m still missing the target. Tap “New workout” to replace the session, “Swap days” to move it, or name the exercise you’d like to change.';
   const diagnostic=decisionRecord(fallback?'fallback':shortcut?'shortcut':'model',
@@ -198,7 +211,7 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   return {...reply,fallback,diagnostic};
 }
 
-async function routeIntent(ctx,text,history,prior,v) {
+async function routeIntent(ctx,text,history,prior,v,pending) {
   const recording=v.intent==='edit' && v.action.type==='flagInjury';
   if (v.intent==='injury' || (injuryLanguage(text) && !recording && v.intent!=='resolved' && v.intent!=='clarify')) return injuryReply();
   if (v.intent==='clarify') return info(questions[v.reason],prior?.type==='injury' ? pain : v.reason==='symptoms'?uncertain:prior);
@@ -245,6 +258,12 @@ async function routeIntent(ctx,text,history,prior,v) {
     route.advice=v.intent==='followup';
   } else if (v.intent==='session') {
     route.session=session(v,null,text);
+    if (pending) {
+      const details=sessionDetails(text);
+      Object.assign(route.session,{kind:details.mainWod?'wod':pending.kind,focus:'upper',upperCore:true,
+        returning:pending.returning || details.returning,untimed:pending.untimed || details.untimed,
+        finisherMinutes:details.finisherMinutes??(details.mainWod?null:pending.finisherMinutes)});
+    }
   }
   const result=await prepareCoachReply(ctx,text,history,null,route);
   return {...result,signal:recording?pain:signal || clear};
