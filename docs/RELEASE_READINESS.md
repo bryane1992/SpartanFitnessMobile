@@ -1,6 +1,14 @@
-# GritOS release readiness · December 18, 2026
+# GritOS release readiness · December 29, 2026
 
 **Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 97 on December 18, 2026 at 7:38 a.m. Eastern. The app and submission returned `WAITING_FOR_REVIEW` with release type `MANUAL`. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+
+## Internal TestFlight · build 99
+
+[TestFlight 1.0.0 (99)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/6149471e-dee4-4f36-81f1-1aa1ea14660e) is valid and in internal testing for Team (Expo) and Beta Internal. Apple completed the upload with zero errors and zero warnings. Build 97 remains attached to iOS 1.0 in `WAITING_FOR_REVIEW` with manual release. All 14 screenshots matched. The earlier local upload for 98 was stopped when the chat reopen test exposed a lost time limit.
+
+- [Expo build 99](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/3e5221f3-e3d7-46bf-b2a6-bace0c93cc12) uses `7d7a34fed7d51206b11bdf646b8256e4814c7f20`. Signed IPA SHA-256 `409fca1f7543ac88f60d35f4958cfefbe36da778a89d6fb253903569ce2d87f8`. Verified Xcode and iOS SDK 27.2, 16 privacy manifests, media, Apple and Supabase configuration, credentials and the Charlie changes in the signed bundle.
+- The training suite reported 120 passes, including the saved 15-minute timer and a simulated Settings-to-Workout conversation through reopen, confirmation and Undo. The database and upgrade checks passed. An additional replay on 20 synthetic profiles with 60-minute plans offered 60 strength and core sessions and 8 upper mobility and core sessions within 30 minutes. Three benchmarks stayed protected. These checks used local rules and simulated model replies.
+- **Phone check.** Update in place and pick an unstarted workout. Ask Charlie from Settings for upper body and a belly burner in 30 minutes after two weeks off. Reopen chat from Workout, say “the whole day” and ask for the main workout as a WOD. Check the preview before confirming, the timed block on Workout, Undo and the unchanged plan duration. No server migration is needed.
 
 ## App Review submission · build 97
 
