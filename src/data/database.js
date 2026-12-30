@@ -557,51 +557,9 @@ export async function getExercisesByFilter({ muscleGroups, style, exclusions, eq
   return results;
 }
 
-export async function getAlternatives(exerciseId, userProfile) {
-  const database = await getDatabase();
-  const alts = await database.getAllAsync(
-    `SELECT e.* FROM exercise_alternatives ea
-     JOIN exercises e ON e.id = ea.alternative_id
-     WHERE ea.exercise_id = ?`,
-    [exerciseId]
-  );
-
-  // Filter by user exclusions and equipment
-  const exclusions = userProfile?.exclusions || [];
-  const equipment = userProfile?.equipment || [];
-
-  let filtered = alts.filter(ex => {
-    const tags = JSON.parse(ex.exclusion_tags || '[]');
-    if (tags.some(t => exclusions.includes(t))) return false;
-
-    const required = JSON.parse(ex.equipment_required || '[]');
-    if (required.length === 0) return true;
-    const equipmentMap = {
-      full_gym: ['barbell', 'dumbbell', 'cable', 'machine', 'bench', 'rack', 'kettlebell'],
-      home_gym: ['barbell', 'dumbbell', 'bench', 'kettlebell'],
-      minimal: ['band', 'kettlebell'],
-      bodyweight: [],
-      outdoor: ['outdoor'],
-    };
-    const userEquip = equipment.flatMap(e => equipmentMap[e] || []);
-    return required.every(r => userEquip.includes(r));
-  });
-
-  // If too few alternatives, supplement with dynamic query by muscle group
-  if (filtered.length < 3) {
-    const exercise = await database.getFirstAsync('SELECT muscle_group FROM exercises WHERE id = ?', [exerciseId]);
-    if (exercise) {
-      const existingIds = filtered.map(e => e.id).concat([exerciseId]);
-      const placeholders = existingIds.map(() => '?').join(',');
-      const dynamic = await database.getAllAsync(
-        `SELECT * FROM exercises WHERE muscle_group = ? AND id NOT IN (${placeholders}) ORDER BY RANDOM() LIMIT 15`,
-        [exercise.muscle_group, ...existingIds]
-      );
-      filtered = filtered.concat(dynamic);
-    }
-  }
-
-  return filtered;
+export async function getAlternatives(exerciseId, userProfile, used=[]) {
+  const {replacementPool,replacements}=require('../core/exerciseOptions');
+  return replacements(exerciseId,replacementPool(userProfile),used);
 }
 
 // ─── Plan CRUD ───────────────────────────────────────────────
@@ -673,7 +631,8 @@ export async function getWorkoutForDate(date, planId, {reviewRestBlocks=false}={
 
   for (const block of blocks) {
     const exercises = await database.getAllAsync(
-      `SELECT pe.*, COALESCE(e.name, REPLACE(REPLACE(REPLACE(pe.exercise_id, '_', ' '), 'db ', 'DB '), 'kb ', 'KB ')) as name, e.emoji, e.muscle_group, e.secondary_muscles, e.category, e.gif_url, e.api_id
+      `SELECT pe.*, EXISTS(SELECT 1 FROM session_rpe r WHERE r.plan_exercise_id=pe.id) AS has_effort,
+       COALESCE(e.name, REPLACE(REPLACE(REPLACE(pe.exercise_id, '_', ' '), 'db ', 'DB '), 'kb ', 'KB ')) as name, e.emoji, e.muscle_group, e.secondary_muscles, e.category, e.gif_url, e.api_id
        FROM plan_exercises pe
        LEFT JOIN exercises e ON e.id = pe.exercise_id
        WHERE pe.plan_block_id = ? ORDER BY pe.sort_order`,
@@ -1240,14 +1199,33 @@ export async function completeDay(planDayId) {
   );
 }
 
-export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId) {
-  const database = await getDatabase();
-  const exercise = await database.getFirstAsync('SELECT * FROM exercises WHERE id = ?', [newExerciseId]);
-  await database.runAsync(
-    'UPDATE plan_exercises SET exercise_id = ?, swapped_from = ? WHERE id = ?',
-    [newExerciseId, oldExerciseId, planExerciseId]
-  );
-  return exercise;
+export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId, day, restrictions={}) {
+  const database=await getDatabase();
+  if (!day?.plan_id || !day.id || !day.date || !oldExerciseId) return null;
+  const profile=JSON.parse(await require('./accountStorage').default.getItem('userProfile') || '{}');
+  const {replacementPool,replacements}=require('../core/exerciseOptions');
+  const exercise=replacements(oldExerciseId,replacementPool(profile,restrictions)).find(e=>e.id===newExerciseId);
+  if (!exercise || database!==await getDatabase()) return null;
+  // Recheck in the UPDATE itself. A menu may have been open while a set,
+  // note, session score or day completion finished saving.
+  const result=await database.runAsync(
+    `UPDATE plan_exercises SET exercise_id=?,swapped_from=?,weight=?,notes=NULL,
+       planned_weight=NULL,adaptive_weight=NULL,planned_reps=NULL,adaptive_reps=NULL
+     WHERE id=? AND exercise_id=? AND is_completed=0 AND actual_weight IS NULL
+       AND actual_reps IS NULL AND logged_sets IS NULL AND COALESCE(has_user_note,0)=0
+       AND NOT EXISTS (SELECT 1 FROM session_rpe r WHERE r.plan_exercise_id=plan_exercises.id)
+       AND plan_block_id IN (
+         SELECT b.id FROM plan_blocks b JOIN plan_days d ON d.id=b.plan_day_id
+         WHERE d.id=? AND d.plan_id=? AND d.date=? AND d.is_rest_day=0 AND d.is_completed=0
+           AND COALESCE(d.focus,'')<>'mobility' AND b.is_amrap=0 AND b.has_gps=0
+           AND b.amrap_rounds IS NULL AND b.wod_elapsed IS NULL
+           AND NOT EXISTS (SELECT 1 FROM plan_blocks p WHERE p.plan_day_id=d.id
+             AND (p.name LIKE 'BENCHMARK%' OR p.name LIKE 'RETEST%'))
+           AND NOT EXISTS (SELECT 1 FROM plan_exercises e JOIN plan_blocks x ON x.id=e.plan_block_id
+             WHERE x.plan_day_id=d.id AND e.exercise_id=?))`,
+    [newExerciseId,oldExerciseId,exercise.progressionModel==='load'?'Choose load':'BW',
+      planExerciseId,oldExerciseId,day.id,day.plan_id,day.date,newExerciseId]);
+  return result.changes===1 ? exercise : null;
 }
 
 // ═══════════════════════════════════════════════════════════════

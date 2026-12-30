@@ -13,7 +13,7 @@ import {
   getDatabase,
 } from '../data/database';
 import { generateAIPlan } from '../core/aiPlanGenerator';
-import { saveTrainingLog,finishLoggedSets } from '../data/adaptiveTraining';
+import { saveTrainingLog,finishLoggedSets,waitForTrainingLog } from '../data/adaptiveTraining';
 
 const paid=()=>useSubscriptionStore.getState().canUse('planGeneration');
 async function rememberPreview(start,existing=false) {
@@ -153,7 +153,8 @@ const useWorkoutStore = create((set, get) => ({
   persistExercise: async (id,change) => {
     const planId=get().todayWorkout?.plan_id || get().currentPlanId;
     try {
-      const saved=await saveTrainingLog(id,{...change,planId},paid());
+      const expected=get().todayWorkout?.blocks.flatMap(b=>b.exercises).find(e=>e.id===id)?.exercise_id;
+      const saved=await saveTrainingLog(id,{...change,expected:change.expected ?? expected,planId},paid());
       if (!saved) return;
       const {row,feedback}=saved;
       set(state=>{
@@ -162,7 +163,7 @@ const useWorkoutStore = create((set, get) => ({
         const fields={actual_weight:row.actual_weight,actual_reps:row.actual_reps,logged_sets:row.logged_sets,
           notes:row.notes,has_user_note:row.has_user_note,is_completed:row.is_completed};
         return {todayWorkout:{...workout,blocks:workout.blocks.map(b=>({...b,
-          exercises:b.exercises.map(e=>e.id===id?{...e,...fields}:e)}))},
+          exercises:b.exercises.map(e=>e.id===id && e.exercise_id===row.exercise_id?{...e,...fields}:e)}))},
           lastAdjustment:feedback ? {...feedback,day:row.date} : null};
       });
       return saved;
@@ -171,9 +172,9 @@ const useWorkoutStore = create((set, get) => ({
       return null;
     }
   },
-  toggleExercise: (id,wasDone)=>get().persistExercise(id,{done:!wasDone}),
-  saveSets: (id,sets)=>get().persistExercise(id,{sets}),
-  saveNotes: (id,notes)=>get().persistExercise(id,{notes}),
+  toggleExercise: (id,wasDone,expected)=>get().persistExercise(id,{done:!wasDone,expected}),
+  saveSets: (id,sets,expected)=>get().persistExercise(id,{sets,expected}),
+  saveNotes: (id,notes,expected)=>get().persistExercise(id,{notes,expected}),
   updateExerciseLog: (id,reps,weight,notes)=>get().persistExercise(id,{reps,weight,notes}),
   clearAdjustment: ()=>set({lastAdjustment:null}),
   requestActiveRecovery: () => {
@@ -209,10 +210,14 @@ const useWorkoutStore = create((set, get) => ({
 
   swapExercise: async (planExerciseId, newExerciseId, oldExerciseId) => {
     try {
-      await dbSwapExercise(planExerciseId, newExerciseId, oldExerciseId);
-      await get().loadTodayWorkout(); // refresh
-    } catch (e) {
-      console.error('Error swapping exercise:', e);
+      const day=get().todayWorkout;
+      await waitForTrainingLog();
+      if (!day || day.id!==get().todayWorkout?.id || day.plan_id!==get().currentPlanId) return false;
+      const swapped=await dbSwapExercise(planExerciseId,newExerciseId,oldExerciseId,day);
+      await get().loadTodayWorkout();
+      return !!swapped;
+    } catch {
+      return false;
     }
   },
 

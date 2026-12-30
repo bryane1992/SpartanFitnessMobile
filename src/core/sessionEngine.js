@@ -42,6 +42,13 @@ const upperCoreTemplates=[
 ].map(t=>({...t,area:'upper',kind:t.slots.length || t.extendedPrep?'hybrid':'wod',coreFinisher:true}));
 
 // Explicit ordered slots keep even an unusual catalog row out of unrelated sessions.
+const biceps=slot('arm_pull',['bicep_curl','hammer_curl','cable_curl']);
+const triceps=slot('arm_push',['overhead_tricep_ext','cable_tricep_pushdown']);
+const pairedTemplates=[
+  {id:'legs-back',area:'full',title:'Legs and back',slots:[squatSlot,hingeSlot,quickRow]},
+  {id:'chest-arms',area:'upper',title:'Chest and arms',slots:[quickPress,biceps,triceps]},
+];
+
 const templates=[
   {id:'restore-full',title:'Gentle full-body stretch',kind:'mobility',area:'full',
     warm:'arm_circles',cool:'hamstring_stretch',slots:[
@@ -138,7 +145,9 @@ export function getAthleteProfile(profile,request) {
     {...profile,equipment:(profile.equipment || []).filter(id=>request.gear.includes(id))} : profile;
   const archetype=adjustArchetypeForEquipment(detectArchetype(user),user.equipment || []);
   const menu=buildExerciseMenu(user,archetype,true);
-  const allowed=new Set(menu.filter(e=>!request.bodyweight || !catalog[e.id].equipment_required?.length &&
+  const allowed=new Set(menu.filter(e=>!(request.omit || []).some(id=>
+    id===e.id || id===catalog[e.id]?.pattern || (id==='lunge' && /lunge|split_squat/.test(e.id)))
+  ).filter(e=>!request.bodyweight || !catalog[e.id].equipment_required?.length &&
     !/barbell|dumbbell|kettlebell|machine|cable|band/.test(catalog[e.id].category)).map(e=>e.id));
   return {profile:user,allowed,beginner:user.experience==='beginner'||archetype.exerciseComplexity==='simple'||capacity(user).restricted};
 }
@@ -200,10 +209,15 @@ function build(template,ctx) {
   };
   const main=[];
   for (const slot of template.slots) {
-    const id=pick(slot.ids,slot.pattern==='core' ? day.week_number-1 : 0);
+    const edit=ctx.request.edit;
+    const index=main.length;
+    // Pin the untouched preview slots, still checking membership and availability.
+    const choices=edit ? slot.ids.filter(id=>index===edit.index ? id!==edit.ids[index] : id===edit.ids[index]) : slot.ids;
+    const id=pick(choices,slot.pattern==='core' ? day.week_number-1 : 0);
     if (!id) return null;
     const e=catalog[id];
-    if (!mobility && !running && slot.pattern!=='core' && !e.eligibleBlocks.includes('strength')) return null;
+    if (!mobility && !running && slot.pattern!=='core' &&
+        !e.eligibleBlocks.includes([biceps,triceps].includes(slot)?'accessory':'strength')) return null;
     if (mobility) main.push(station(id,2,'30s','BW','30s','Move comfortably. Stop if it hurts.'));
     else if (running) main.push(station(id,1,Math.min(25,budget-6)+' min','BW',null,'Easy pace. Stop at the time cap.'));
     else {
@@ -402,7 +416,11 @@ export function generateWorkoutCandidates(input) {
   const athlete=getAthleteProfile(profile,request);
   const mode=conditioningMode(profile);
   const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
-  let choices=templates.filter(t=>t.id==='restore-full' ? fullRecovery(request) :
+  const paired=pairedTemplates.find(t=>t.id===request.pair);
+  const pool=request.pair ? !paired ? [] : [{...paired,kind:'strength',
+    slots:budget>=6+3*(reduced || athlete.beginner?4:5) ? paired.slots :
+      paired.id==='legs-back' ? [squatSlot,quickRow] : [quickPress,biceps]}] : templates;
+  let choices=pool.filter(t=>t.id==='restore-full' ? fullRecovery(request) :
     (request.kind?t.kind===request.kind:t.kind!=='mobility') &&
     !(mode==='off' && ['wod','hybrid'].includes(t.kind)) &&
     !(mode==='only' && !request.kind && t.kind!=='wod') &&
@@ -429,6 +447,7 @@ export function generateWorkoutCandidates(input) {
     if (slots.length) choices=[{id:'short',kind:'modified',title:'Shortened '+day.title,
       area:slots.every(s=>['squat','hinge'].includes(s.pattern))?'lower':'upper',slots}];
   }
+  if (request.edit) choices=choices.filter(t=>t.id===request.edit.template && t.slots.length===request.edit.ids?.length);
   const ctx={...athlete,day,request,budget,reduced:reduced||request.kind==='modified',history:context,templates:choices};
   let valid=choices.map(t=>build(t,ctx)).filter(s=>s && validateWorkout(s,ctx));
   if (request.upperCore && valid.length) {
@@ -445,9 +464,19 @@ export function generateWorkoutCandidates(input) {
   // candidate would repeat a neighboring session. Never silently change a named goal.
   if (!valid.length && !request.kind && !request.focus)
     return generateWorkoutCandidates({profile,day,request:{...request,kind:'mobility'},history,injuries,today});
+  if (request.kind!=='modified' && request.kind!=='mobility' && !request.upperCore) {
+    // Compare work, ignoring ordering and changes to the warm-up or title.
+    const signature=ids=>ids.sort().join('|');
+    const current=signature(day.blocks.filter(b=>!/warm|cool|movement prep/i.test(b.name))
+      .flatMap(b=>b.exercises.map(e=>e.exercise_id)));
+    const fresh=valid.filter(s=>signature(s.blocks.slice(1,-1).flatMap(b=>b.moves.map(m=>m.id)))!==current);
+    if (fresh.length || !request.kind) valid=fresh;
+  }
   const preferred=request.legs && request.kind==='mobility' ?
     (request.severity==='mild' ? 'restore-lower' : 'restore-upper') : null;
+  const repeated=s=>Number(!request.kind && !!request.recentPicks?.includes(s.id));
   return valid.map(s=>rank(s,ctx)).sort((a,b)=>Number(b.id===preferred)-Number(a.id===preferred) ||
+    repeated(a)-repeated(b) ||
     b.score-a.score || (a.id<b.id?-1:1)).slice(0,3);
 }
 

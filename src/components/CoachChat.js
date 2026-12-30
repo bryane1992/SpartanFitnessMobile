@@ -16,14 +16,15 @@ import {
 } from 'react-native';
 import AsyncStorage from '../data/accountStorage';
 import { requestCoachIntent } from '../data/coachApi';
-import { saveCoachMessage, getCoachMessages, getActiveInjuries, getAlternatives, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
+import { saveCoachMessage, getCoachMessages, getActiveInjuries, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
 import { commitChoice, recoverReviewedFlag, undoChoice } from '../core/coachHarness';
 import { resolveChoice, historyText } from '../core/coachFollowup';
 import { clarifyChoice } from '../core/coachTurn';
 import { prepareChatTurn } from '../core/semanticCoach';
 import { coachReport, decisionRecord, failureCode } from '../core/coachDiagnostics';
 import { sendCoachReport } from '../data/coachReports';
-import { trainingCatalog } from '../core/trainingCatalog';
+import {replacementPool,replacements} from '../core/exerciseOptions';
+import {recordedExercise} from '../core/planAccess';
 import { catalogSlot } from '../core/benchmarkPlan';
 import { localDay, addDays } from '../core/planDates';
 import { asksForWorkout, directSessionRequest, missingCoachDay, readCoachDay, workoutBrief } from '../core/coachDay';
@@ -81,7 +82,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
           try {
             const saved=JSON.parse(actions);
             if(saved.version===1 && (i!==rows.length-1 || !saved.options?.length))
-              return {role,content,options:saved.options,signal:saved.signal,fallback:saved.fallback,diagnostic:saved.diagnostic};
+              return {role,content,options:saved.options,limits:saved.limits,signal:saved.signal,fallback:saved.fallback,diagnostic:saved.diagnostic};
             if(saved.version===1 && current && saved.context?.today===localDay() &&
                 JSON.stringify(saved.context.workout)===JSON.stringify(current)) return {role,content,...saved};
             if(saved.version===1) return {role,content:'Workout changed. Ask for fresh options.',diagnostic:saved.diagnostic};
@@ -185,33 +186,16 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
         allowedSwapIds = new Set(menu.map(e => e.id));
       } catch {}
 
-      // Gather alternatives — filtered by constrained menu + today's workout
       const alternatives = {};
-      const todayExerciseIds = new Set();
-      if (workout?.blocks) {
+      if (workout && !workout.is_completed && workout.focus!=='mobility') {
+        const pool=replacementPool(parsedProfile);
+        const used=workout.blocks.flatMap(b=>b.exercises.map(e=>e.exercise_id));
         for (const block of workout.blocks) {
-          for (const ex of (block.exercises || [])) {
-            todayExerciseIds.add(ex.exercise_id || ex.id);
-          }
-        }
-        for (const block of workout.blocks) {
-          for (const ex of (block.exercises || [])) {
-            if (ex.is_completed) continue;
-            try {
-              const alts = await getAlternatives(ex.exercise_id || ex.id, parsedProfile);
-              if (alts && alts.length > 0) {
-                // Filter: not in today's workout AND in the constrained menu
-                const original=trainingCatalog[ex.exercise_id];
-                const filtered = alts.filter(a =>
-                  original && original.pattern===trainingCatalog[a.id]?.pattern &&
-                  !todayExerciseIds.has(a.id) &&
-                  (!allowedSwapIds || allowedSwapIds.has(a.id))
-                );
-                if (filtered.length > 0) {
-                  alternatives[ex.id] = filtered.slice(0, 3).map(a => ({ id: a.id, name: a.name }));
-                }
-              }
-            } catch {}
+          if (block.is_amrap || block.has_gps) continue;
+          for (const ex of block.exercises) {
+            if (recordedExercise(ex)) continue;
+            const matches=replacements(ex.exercise_id,pool,used);
+            if (matches.length) alternatives[ex.id]=matches.map(({id,name})=>({id,name}));
           }
         }
       }
@@ -302,9 +286,9 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
         newMessages.slice(-8).map(m=>({role:m.role,content:historyText(m)})),context,tier,onFallback
       ),local);
       if (!mountedRef.current) return;
-      const {content,options,context:compact,signal,fallback,diagnostic}=reply;
-      await saveCoachMessage(sessionId,'assistant',content,{version:1,options,context:compact,signal,fallback,diagnostic});
-      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact,signal,fallback,diagnostic}]);
+      const {content,options,context:compact,signal,fallback,diagnostic,limits}=reply;
+      await saveCoachMessage(sessionId,'assistant',content,{version:1,options,context:compact,signal,fallback,diagnostic,limits});
+      setMessages(prev=>[...prev,{role:'assistant',content,options,context:compact,signal,fallback,diagnostic,limits}]);
     } catch (e) {
       if (!mountedRef.current) return;
       const msg = e.message || '';

@@ -138,6 +138,8 @@ function buildContextInner(context) {
           let line = isRunEx
             ? `  ${ex.name} ${ex.reps || ex.sets || ''} (id:${ex.id})`
             : `  ${ex.name} ${ex.sets} @ ${ex.weight || 'BW'} (id:${ex.id})`;
+          if (ex.logged_sets || ex.actual_reps!=null || ex.actual_weight!=null || ex.has_user_note || ex.has_effort)
+            line+=' [started, preserve logged work]';
           parts.push(line);
         }
       }

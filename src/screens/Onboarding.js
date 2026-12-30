@@ -266,6 +266,7 @@ export default function Onboarding({ navigation,route }) {
         totalWeeks: result.totalWeeks,
         notes: result.programNotes || null,
         daysPerWeek: profile.trainingDaysPerWeek,
+        phases: result.phases, ongoing: result.ongoing,
         goals: profile.goals || [profile.goal],
         weekPreview,
       });
@@ -398,6 +399,7 @@ export default function Onboarding({ navigation,route }) {
         totalWeeks: result.totalWeeks,
         notes: result.programNotes || null,
         daysPerWeek: profile.trainingDaysPerWeek,
+        phases: result.phases, ongoing: result.ongoing,
         goals: selectedGoals,
         weekPreview,
       });
@@ -1038,11 +1040,11 @@ export default function Onboarding({ navigation,route }) {
   const renderStep8 = () => (
     <View style={styles.stepContainer}>
       <Text style={styles.stepTitle}>Anything else?</Text>
-      <Text style={styles.stepSubtitle}>Tell Charlie what matters to you</Text>
+      <Text style={styles.stepSubtitle}>Add your training notes</Text>
 
       <ScrollView showsVerticalScrollIndicator={false} style={styles.optionsScroll}>
         <Text style={styles.sectionDesc}>
-          These notes give Charlie context. Set equipment, exclusions and training days in your profile to control what the workout planner can use.
+          These notes stay out of Charlie’s chat. Set equipment, exclusions and training days in your profile to control your plan.
         </Text>
         <TextInput
           style={styles.notesInput}
@@ -1282,10 +1284,11 @@ export default function Onboarding({ navigation,route }) {
           <View style={styles.summaryProgression}>
             <Text style={styles.summaryNotesTitle}>PROGRESSION</Text>
             <Text style={styles.summaryNotesText}>
-              Weeks 1-4: Accumulation — building work capacity{'\n\n'}
-              Weeks 5-8: Intensification — heavier loads, lower volume{'\n\n'}
-              Weeks 9-12: Realization — peak performance{'\n\n'}
-              Plans of six weeks or longer include a recovery week every fourth week.
+              {planSummary.ongoing ? 'Ongoing training · current block\n\n' : ''}
+              {(planSummary.phases || []).map(p=>
+                (p.startWeek===p.endWeek?'Week '+p.startWeek:'Weeks '+p.startWeek+'–'+p.endWeek)+' · '+p.name
+              ).join('\n\n')}
+              {planSummary.totalWeeks>=6 ? '\n\nEvery fourth week is a recovery week.' : ''}
             </Text>
           </View>
 

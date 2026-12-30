@@ -1,4 +1,5 @@
 import {prescribeEdits} from './coachPrescriptions';
+import {trainingCatalog} from './trainingCatalog';
 import {sessionBlocker,sessionGate,workoutRequest} from './sessionEngine';
 import {proposeWorkouts,sessionOptions} from './coachTools';
 import {addDays} from './planDates';
@@ -215,13 +216,18 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
     if (!candidates.length) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
-        (intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
+        (intent?.edit ? 'I couldn’t replace just that lift and keep the other exercises. Tell me which equipment is available or tap “New workout”.' :
+          intent?.pair ? 'I couldn’t fit both muscle groups with today’s time, equipment and neighboring workouts. Try a single area or a different time limit.' :
+          intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
           'I can’t fit that session into the time, equipment and adjacent workouts available.');
       return {content:why+' Nothing changed.',blockCode:ctx.blockCode || sessionGate({...ctx,day:workout,request:intent})?.code || 'no_candidate',options:[]};
     }
     sessionReply=true;
     const best=candidates[0];
-    const why=best.kind==='mobility' && !intent.kind ? 'I’d keep training light given your schedule. ' :
+    const changed=intent.edit && best.blocks.find(b=>b.name==='STRENGTH')?.moves[intent.edit.index];
+    const why=changed ? 'In the preview I’d replace '+trainingCatalog[intent.edit.ids[intent.edit.index]].name+
+      ' with '+trainingCatalog[changed.id].name+' and keep the other lifts.\n\n' :
+      best.kind==='mobility' && !intent.kind ? 'I’d keep training light given your schedule. ' :
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
       intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
     response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
@@ -288,10 +294,12 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
 
   // An alternative to a blocked date pair must be explicitly selected.
   const requireSelection=!!request?.target && options[0].actions[0].date2!==request.target;
-  const context={workout,program:ctx.program,requireSelection,offerRest:ctx.offerRest,moveTarget:ctx.moveTarget,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
+  const context={workout,program:ctx.program,swapRestrictions:ctx.swapRestrictions,requireSelection,offerRest:ctx.offerRest,moveTarget:ctx.moveTarget,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
     availableWods:availableWods.map(({id,name})=>({id,name})),injuries:injuries.map(({id})=>({id})),
     fullPlanContext:fullPlanContext.filter(d=>d.date>=today).map(({date,is_completed,title})=>({date,is_completed,title}))};
   const reason=request || recovery || sessionReply ? response.message
+    : options[0].actions.every(a=>a.type==='swap') ?
+      (started(workout)?'I’ll keep your logged work. ':'')+'Only the exercises shown would change. Choose a fresh load for any new weighted lift.'
     : loads.length ? 'I’d try the lower weight for one session first.'
     : days.size ? 'Each swap shows both days after the change.'
     : (response.local && !route ? 'Offline options for ' : 'Choose a change for ')+(workout?.date || today)+'.';

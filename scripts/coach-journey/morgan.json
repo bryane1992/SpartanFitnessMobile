@@ -1,0 +1,12 @@
+{
+  "goals":["get_stronger"],"goal":"get_stronger","sex":"female","height":"5'7\"","heightInches":67,"weight":148,"bmi":23.2,
+  "equipment":["dumbbells","barbell","squat_rack","bench","pull_up_bar","kettlebell","cables","machines","cardio_machines","jump_rope"],"equipmentDetails":{},
+  "experience":"intermediate","assessment":{"push":"many","squat":"free","floor":"ok","pull":"few","walk":"long","recent":"active"},
+  "workingWeights":{"bench":"85","squat":"135","deadlift":"165"},
+  "planStartDate":"2026-12-29","eventDate":null,"planWeeks":8,"hasRaceDate":false,"raceType":null,
+  "trainingDaysPerWeek":3,"trainingDays":[1,3,5],"sessionDuration":45,
+  "workoutStyles":["traditional"],"preferenceVersion":1,"workoutStyle":"traditional","exclusions":[],
+  "bodyCompGoals":["maintain"],"bodyCompGoal":"maintain","runningLevel":"none",
+  "additionalNotes":"I like to mix up my exercises each week. I usually do full-body workouts at the gym. I have a pair of dumbbells at home.",
+  "createdAt":"2026-12-29T18:00:00.000Z","onboardingVersion":7
+}

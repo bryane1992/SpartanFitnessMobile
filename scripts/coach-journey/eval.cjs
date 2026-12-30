@@ -1,0 +1,170 @@
+// Synthetic profile, real callbacks, memory-only SQLite. All fetches intercepted.
+const {start,chat,workout,stats,lift,alternatives,db,sql,state,day,work,rows,settle,text,tick,setTime,assert,payloads,fixtures,load}=require('./drive.cjs');
+const pass=label=>process.stdout.write('PASS '+label+'\n');
+const recommended=r=>r.context?.program?.candidates[0];
+const moves=r=>recommended(r).blocks[1].moves;
+const fromDB=()=>db.getWorkoutForDate(day().date,day().plan_id);
+const reload=async()=>{state().resetStore();assert(await state().loadPlanMeta());await state().loadTodayWorkout()};
+const first="Hey Charlie! I only have 25 minutes today. Can we do legs and back instead? Keep it fun, I'm bored of my usual stuff.";
+const gear="Actually the squat racks are packed. Can we just use dumbbells and a bench? No lunges today either please.";
+const edit="Can you make that first one something else? Keep the rest, I like those.";
+const change="Someone took my bench. Can you change whatever's left that needs it? I want to keep the set I just logged.";
+const next="What did I do last time? Can we do something different today, maybe some chest and arms? I've got the full gym again.";
+const choose=async c=>assert.match((await c.tap(/^Let Charlie decide/)).content,/^Saved ·/);
+(async()=>{
+  await start();
+  const original=await fromDB();
+  const bench=rows().find(e=>e.exercise_id==='bench_press');
+  const initialView=await workout();
+  sql.prepare("UPDATE plan_exercises SET planned_weight='85 lb', adaptive_weight='80 lb', planned_reps='10', adaptive_reps='9' WHERE id=?").run(bench.id);
+  const oldRow=initialView.items('ExerciseRow').find(n=>n.props.exercise.id===bench.id);
+  const menu=await alternatives(initialView,bench.id);
+  await menu.choose('Push-Ups');
+  const push=rows().find(e=>e.id===bench.id);
+  assert.equal(push.exercise_id,'push_ups');
+  assert.equal(push.weight,'BW');
+  for (const field of ['planned_weight','adaptive_weight','planned_reps','adaptive_reps','notes']) assert.equal(push[field],null);
+  await oldRow.props.onSets([{reps:'10',weight:'85'}]);await settle();
+  assert.equal((await fromDB()).blocks.flatMap(b=>b.exercises).find(e=>e.id===bench.id).logged_sets,null);
+  sql.prepare('UPDATE plan_exercises SET exercise_id=?,weight=?,notes=?,swapped_from=NULL WHERE id=?')
+    .run(bench.exercise_id,bench.weight,bench.notes,bench.id);
+  for (const field of ['has_user_note=1',"actual_reps='SKIP'",'is_completed=1',"logged_sets='[]'","actual_weight='80'"]) {
+    sql.exec('SAVEPOINT original');
+    sql.prepare('UPDATE plan_exercises SET '+field+' WHERE id=?').run(bench.id);
+    assert.equal(await db.swapExercise(bench.id,'push_ups','bench_press',day()),null,field);
+    sql.exec('ROLLBACK TO original; RELEASE original');
+  }
+  sql.exec('SAVEPOINT original');
+  sql.prepare('INSERT INTO session_rpe(plan_exercise_id,set_number,rpe) VALUES (?,1,8)').run(bench.id);
+  assert.equal(await db.swapExercise(bench.id,'push_ups','bench_press',day()),null);
+  sql.exec('ROLLBACK TO original; RELEASE original');
+  assert.equal(await db.swapExercise(bench.id,'push_ups','bench_press',{...day(),plan_id:'different'}),null);
+  assert.equal(await db.swapExercise(bench.id,'incline_bench','bench_press',day()),null);
+  initialView.close();await state().loadTodayWorkout();
+  assert.deepEqual(day(),original);
+  pass('Weighted bench to bodyweight reset, stale callbacks, notes, effort, partial sets, duplicate exercise and wrong plan');
+  const thursday=await db.getWorkoutForDate('2026-12-31',day().plan_id);
+  let c=await chat();
+  const a=await c.send(first);
+  assert.equal(recommended(a)?.id,'legs-back',a.content);
+  assert(recommended(a).minutes<=25);
+  const b=await c.send(gear);
+  const request=b.context?.program.request;
+  assert.equal(request?.minutes,25,b.content);
+  assert.deepEqual(request.gear,['dumbbells','bench']);
+  assert.deepEqual(request.omit,['lunge']);
+  assert.deepEqual(moves(b).map(m=>m.id),['db_goblet_squat','db_romanian_deadlift','chest_supported_row']);
+  c.screen.close();c=await chat();
+  const amended=await c.send(edit);
+  assert.equal(recommended(amended)?.id,'legs-back',amended.content);
+  assert.notEqual(moves(amended)[0].id,moves(b)[0].id);
+  assert.deepEqual(moves(amended).slice(1),moves(b).slice(1));
+  assert.equal(amended.context.program.request.minutes,25);
+  assert.deepEqual(await fromDB(),original);
+  assert(JSON.stringify(payloads.at(-1)).includes('chest supported row'));
+  await choose(c);
+  assert.deepEqual(work().map(e=>e.exercise_id),moves(amended).map(m=>m.id));
+  await c.tap('UNDO');assert.deepEqual(await fromDB(),original);
+  pass('25 minutes, paired focus, gear, preview-only substitution, remount, save and Undo');
+  // A model may miss the pair or forget the first turn's limit.
+  fixtures.push({intent:'session',kind:'modified',minutes:25},{intent:'session',kind:'strength',gear:['dumbbells','bench']});
+  await c.send(first);
+  const proposed=await c.send(gear);
+  assert.equal(proposed.context.program.request.minutes,25);
+  assert.equal(recommended(proposed).id,'legs-back');
+  await choose(c);
+  let v=await workout();
+  const squat=work()[0],row=work()[2];
+  const stale=await alternatives(v,squat.id);
+  assert(stale.names.length);
+  v.items('ExerciseSwapModal')[0].props.onClose();
+  const s=await lift(v,squat.id);
+  s.end(0,'8');s.end(1,'35');await settle();
+  const logged=work()[0];
+  assert.equal(logged.actual_weight,'35');
+  await stale.choose(stale.names[0]);
+  assert.deepEqual({...work()[0]},logged);
+  assert.deepEqual((await alternatives(v,squat.id)).names,[]);
+  const list=await alternatives(v,row.id);
+  assert(list.names.includes('DB Row'));
+  assert(!list.names.some(n=>/rope|sled|stretch|pose/i.test(n)));
+  const catalog=load('../src/core/trainingCatalog').trainingCatalog;
+  const profile=require('./morgan.json');
+  const eligible=await db.getAlternatives(row.exercise_id,profile);
+  for(let n=0;n<50;n++) {
+    const current=await db.getAlternatives(row.exercise_id,profile);
+    assert.deepEqual(current,eligible);
+    assert(current.every(e=>catalog[e.id].pattern==='horizontal_pull'));
+  }
+  await list.choose('DB Row');
+  assert.equal(work()[2].weight,'Choose load');
+  assert.deepEqual({...work()[0]},logged);
+  const reverse=await alternatives(v,row.id);
+  await reverse.choose('Chest-Supported Row');
+  pass('Started rows survive stale manual menu, compatible alternatives stable over 50 runs and fresh loads');
+  c.screen.close();c=await chat();
+  const automatic=await c.send(change);
+  assert.equal(automatic.options?.[0]?.actions[0]?.newExerciseId,'db_row',automatic.content);
+  const explicit='Please swap Chest-Supported Row for DB Row. No bench, just dumbbells today.';
+  const beforeSwap=await fromDB();
+  for (let i=0;i<50;i++) {
+    if(i%2) fixtures.push({intent:'exercise',change:'swap',row:row.id});
+    const r=await c.send(explicit);
+    assert.deepEqual(r.options?.[0]?.actions,[{type:'swap',planExerciseId:row.id,newExerciseId:'db_row'}],r.content);
+    assert.equal(r.options.length,3);
+  }
+  assert.deepEqual(beforeSwap,await fromDB());
+  assert(JSON.stringify(payloads.at(-1)).includes('preserve logged work'));
+  await choose(c);
+  assert.equal(work()[2].exercise_id,'db_row');
+  assert.deepEqual({...work()[0]},logged);
+  assert.equal(work()[2].weight,'Choose load');
+  pass('Lost bench mid-session, 50 named swap previews across offline and fixed-intent paths, saved set intact');
+  c.screen.close();v.close();await reload();v=await workout();
+  assert.deepEqual({...work()[0]},logged);
+  for(let j=0;j<3;j++){
+    const liftView=await lift(v,work()[j].id);
+    for(let i=j===0?1:0;i<3;i++){
+      liftView.end(2*i,j===0&&i===2?'7':'8');
+      liftView.end(2*i+1,['35','20','25'][j]);await settle();tick(95);
+    }
+  }
+  await v.items('ExerciseRow').at(-1).props.onToggle();tick(180);
+  await v.tap('COMPLETE WORKOUT');
+  assert(day().is_completed);
+  assert.deepEqual(work().map(e=>e.actual_reps),['8,8,7','8,8,8','8,8,8']);
+  const done=await fromDB(),records=await db.getUnifiedPersonalRecords();
+  assert.deepEqual((await alternatives(v,row.id)).names,[]);
+  assert.equal(await db.swapExercise(row.id,'chest_supported_row','db_row',day()),null);
+  assert.deepEqual(await db.getUnifiedPersonalRecords(),records);
+  const dashboard=await stats();await dashboard.tap('PRs');
+  assert(!/lb\s*lb/.test(text(dashboard.tree)));assert(text(dashboard.tree).includes('35 lb'));
+  dashboard.close();v.close();setTime('2026-12-31T13:00:00-05:00');await reload();
+  assert.deepEqual(day(),thursday);
+  c=await chat();
+  const count=payloads.length;
+  const history=await c.send('What did I do last time?');
+  assert.match(history.content,/Goblet Squat.*7 reps at 35 lb/);
+  assert.equal((await c.tap('How am I doing?')).content,history.content);
+  assert.equal(payloads.length,count);
+  const combined=await c.send(next);
+  assert.match(combined.content,/DB Row.*25 lb/);
+  assert(!JSON.stringify(payloads.at(-1)).includes('7 reps at 35 lb'));
+  assert.equal(recommended(combined)?.id,'chest-arms',combined.content);
+  assert.equal(combined.context.program.request.gear,undefined);
+  assert.equal(combined.context.program.request.minutes,null);
+  await choose(c);await c.tap('UNDO');assert.deepEqual(await fromDB(),thursday);
+  pass('Complete and reopen, correct PR units, local actuals, new day clears limits, chest and arms, Undo');
+  const choices=new Set();
+  for(let i=0;i<6;i++) {
+    const before=work().map(e=>e.exercise_id).sort();
+    const r=await c.tap('New workout');
+    assert(recommended(r),r.content);
+    choices.add(recommended(r).id);
+    await choose(c);
+    assert.notDeepEqual(work().map(e=>e.exercise_id).sort(),before);
+  }
+  assert(choices.size>=3);
+  assert.deepEqual(await db.getWorkoutForDate(done.date,done.plan_id),done);
+  pass('Six successive New workout saves change the lineup without touching the previous day');
+})().catch(e=>{console.error(e);process.exitCode=1});

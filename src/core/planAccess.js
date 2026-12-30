@@ -12,7 +12,7 @@ export function inPreview(day,start) {
 }
 
 export function recordedExercise(ex) {
-  return !!(ex.is_completed || ex.actual_weight || ex.actual_reps || ex.logged_sets || ex.has_user_note);
+  return !!(ex.is_completed || ex.actual_weight!=null || ex.actual_reps!=null || ex.logged_sets!=null || ex.has_user_note || ex.has_effort);
 }
 
 export function recordedBlock(block) {

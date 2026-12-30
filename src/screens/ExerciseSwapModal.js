@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   Modal,
   FlatList,
-  ActivityIndicator,
+  ActivityIndicator, Alert,
 } from 'react-native';
 import AsyncStorage from '../data/accountStorage';
 import { getAlternatives, getExerciseById } from '../data/database';
@@ -32,31 +32,36 @@ export default function ExerciseSwapModal({ visible, exerciseId, planExerciseId,
   const [detailId, setDetailId] = useState(null);
   const swapExercise = useWorkoutStore(s => s.swapExercise);
 
+  const workout = useWorkoutStore(s=>s.todayWorkout);
   useEffect(() => {
-    if (visible && exerciseId) {
-      loadAlternatives();
-    }
-  }, [visible, exerciseId]);
-
-  const loadAlternatives = async () => {
+    if (!visible || !exerciseId) return;
+    let active=true;
     setLoading(true);
-    try {
-      const exercise = await getExerciseById(exerciseId);
-      setCurrentExercise(exercise);
-
-      const profileStr = await AsyncStorage.getItem('userProfile');
-      const profile = profileStr ? JSON.parse(profileStr) : {};
-      const alts = await getAlternatives(exerciseId, profile);
-      setAlternatives(alts);
-    } catch (e) {
-      console.error('Error loading alternatives:', e);
-    }
-    setLoading(false);
-  };
+    setAlternatives([]);
+    setCurrentExercise(null);
+    (async()=>{
+      try {
+        const exercise=await getExerciseById(exerciseId);
+        const profile=JSON.parse(await AsyncStorage.getItem('userProfile') || '{}');
+        const used=workout?.blocks.flatMap(b=>b.exercises.map(e=>e.exercise_id));
+        const alts=await getAlternatives(exerciseId,profile,used);
+        if (active) {
+          setCurrentExercise(exercise);
+          setAlternatives(alts);
+        }
+      } catch {
+        if (active) Alert.alert('Couldn’t load alternatives','Please reopen the workout and try again.');
+      } finally { if (active) setLoading(false); }
+    })();
+    return ()=>{active=false;};
+  }, [visible,exerciseId,planExerciseId,workout]);
 
   const handleSwap = async (newExerciseId) => {
-    await swapExercise(planExerciseId, newExerciseId, exerciseId);
+    if (loading) return;
+    setLoading(true);
+    const saved=await swapExercise(planExerciseId,newExerciseId,exerciseId);
     onClose();
+    if (!saved) Alert.alert('Swap unavailable','Reopen your workout and choose an unstarted exercise that fits your equipment.');
   };
 
   const renderAlternative = ({ item }) => (

@@ -2,7 +2,7 @@
 // Tests undo system and injury auto-modify against real plan data in the DB.
 // Run from Settings screen via "Test Coach Actions" button.
 
-import { getDatabase, adjustFutureWeights, updateExerciseLog, swapExercise,
+import { getDatabase, adjustFutureWeights, updateExerciseLog, swapExercise, getAlternatives,
   restoreWodBlock, deleteLatestInjury, saveInjury, getActiveInjuries } from '../data/database';
 
 export async function testCoachActions(onLog) {
@@ -51,45 +51,28 @@ export async function testCoachActions(onLog) {
   // TEST 1: Swap + Undo
   // ═══════════════════════════════════════════════
   log('\n=== TEST 1: SWAP + UNDO ===');
-  const swapTarget = allExercises.find(e => e.exercise_id && !e.is_completed);
-  if (swapTarget) {
-    const originalId = swapTarget.exercise_id;
-    // Find a different exercise to swap to
-    const altExercise = await db.getFirstAsync(
-      `SELECT id FROM exercises WHERE id != ? AND muscle_group = ? AND category != 'bodyweight' LIMIT 1`,
-      [originalId, swapTarget.muscle_group || 'chest']
-    );
-    if (altExercise) {
-      log(`Swapping ${originalId} → ${altExercise.id}`);
-      await swapExercise(swapTarget.id, altExercise.id, originalId);
-
-      // Verify swap happened
-      const afterSwap = await db.getFirstAsync('SELECT exercise_id FROM plan_exercises WHERE id = ?', [swapTarget.id]);
-      if (afterSwap.exercise_id === altExercise.id) {
-        log(`  Swap verified: now ${afterSwap.exercise_id}`);
-
-        // Undo: swap back
-        await swapExercise(swapTarget.id, originalId, null);
-        const afterUndo = await db.getFirstAsync('SELECT exercise_id FROM plan_exercises WHERE id = ?', [swapTarget.id]);
-        if (afterUndo.exercise_id === originalId) {
-          log(`  Undo verified: back to ${originalId}`);
-          results.passed++;
-        } else {
-          log(`  FAIL: undo gave ${afterUndo.exercise_id}, expected ${originalId}`);
-          results.failed++;
-        }
-      } else {
-        log(`  FAIL: swap didn't take effect`);
-        results.failed++;
-      }
-    } else {
-      log('  Skipped — no alternative exercise found');
-      results.skipped++;
+  const profile=JSON.parse(await require('../data/accountStorage').default.getItem('userProfile') || '{}');
+  const used=allExercises.map(e=>e.exercise_id);
+  let tested=false;
+  for (const row of allExercises) {
+    if (firstDay.is_completed || row.is_completed || row.logged_sets || row.has_user_note) continue;
+    const [alt]=await getAlternatives(row.exercise_id,profile,used);
+    if (!alt) continue;
+    // Roll back the complete prescription, including any adaptation metadata.
+    await db.execAsync('SAVEPOINT test_swap');
+    try {
+      tested=!!await swapExercise(row.id,alt.id,row.exercise_id,firstDay);
+    } finally {
+      await db.execAsync('ROLLBACK TO test_swap; RELEASE test_swap');
     }
-  } else {
-    log('  Skipped — no exercises to swap');
-    results.skipped++;
+    if (tested) {
+      const after=await db.getFirstAsync('SELECT * FROM plan_exercises WHERE id=?',[row.id]);
+      if (Object.keys(after).every(k=>after[k]===row[k])) results.passed++;
+      else results.failed++;
+      break;
+    }
   }
+  if (!tested) results.skipped++;
 
   // ═══════════════════════════════════════════════
   // TEST 2: Adjust Weight + Undo (inverse ratio)

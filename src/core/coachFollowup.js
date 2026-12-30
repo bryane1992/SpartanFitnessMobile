@@ -2,7 +2,7 @@ import {getDatabase} from '../data/database';
 
 export function started(day) {
   return !day || day.is_completed || day.blocks.some(b=>b.amrap_rounds != null || b.wod_elapsed != null ||
-    b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null || e.logged_sets != null || e.has_user_note));
+    b.exercises.some(e=>e.is_completed || e.actual_reps != null || e.actual_weight != null || e.logged_sets != null || e.has_user_note || e.has_effort));
 }
 
 // Affirmation is only consent to one complete, displayed schedule exchange.
@@ -48,7 +48,12 @@ export function resolveChoice(message, input) {
 
 export function historyText(message) {
   const labels=message.options?.slice(0,-2).map((o,i)=>(i+1)+'. '+o.label+(o.recommended?' (recommended)':''));
-  return [message.content,...(labels || [])].join('\n');
+  // Local history answers can contain logged sets. Send only the preview and
+  // labels on the next cloud turn, never the locally reconstructed log.
+  const content=message.content.startsWith('Last workout · ') ? message.content.split('\n\n').slice(1).join('\n\n') || 'Reviewed workout locally.' : message.content;
+  const preview=message.context?.program?.candidates?.[0];
+  const moves=preview?.blocks.slice(1,-1).flatMap(b=>b.moves.map(m=>m.id.replace(/_/g,' '))).slice(0,8);
+  return [content,...(labels || []),...(moves?.length?['Preview only: '+moves.join(', ')]:[])].join('\n');
 }
 
 export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|swelling|sharp|severe|tweak\w*|numb(?:ness)?|pins and needles|(?:can['’]?t|cannot|can barely) (?:walk|bear weight|put weight))\b/i.test(input);

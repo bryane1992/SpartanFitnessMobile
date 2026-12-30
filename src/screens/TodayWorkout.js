@@ -355,14 +355,22 @@ export default function TodayWorkout({ navigation }) {
                   ) : null}
                   {exercises.map((exercise, exIndex) => (
                     <ExerciseRow
-                      key={exercise.id || exIndex}
+                      key={(exercise.id || exIndex)+":"+exercise.exercise_id}
                       exercise={exercise}
                       recovery={isRecovery}
                       blockColor={blockColor}
-                      onToggle={() => toggleExercise(exercise.id, !!exercise.is_completed)}
-                      onSets={sets=>saveSets(exercise.id,sets)}
-                      onNotes={notes=>saveNotes(exercise.id,notes)}
+                      onToggle={() => toggleExercise(exercise.id, !!exercise.is_completed, exercise.exercise_id)}
+                      onSets={sets=>saveSets(exercise.id,sets,exercise.exercise_id)}
+                      onNotes={notes=>saveNotes(exercise.id,notes,exercise.exercise_id)}
                       onLongPress={() => {
+                        if (isCompleted || recordedExercise(exercise)) {
+                          Alert.alert('Saved work is protected','You can swap another exercise that you haven’t started yet.');
+                          return;
+                        }
+                        if (isAmrap || block.has_gps || workout.blocks.some(b=>/^(BENCHMARK|RETEST)\b/i.test(b.name))) {
+                          Alert.alert('This workout uses a fixed format','Individual swaps are unavailable for timed blocks, runs and benchmarks.');
+                          return;
+                        }
                         setSwapModal({
                           planExerciseId: exercise.id,
                           exerciseId: exercise.exercise_id,
@@ -463,7 +471,7 @@ export default function TodayWorkout({ navigation }) {
         ) : null}
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Long press exercise to swap</Text>
+          {!isRecovery && !isCompleted && <Text style={styles.footerText}>Long press an unstarted exercise to swap</Text>}
           {!isRecovery && !isCompleted && <Text style={styles.footerText}>Completing the workout saves sets with logged reps.</Text>}
         </View>
       </ScrollView>
@@ -598,10 +606,10 @@ function ExerciseRow({exercise,recovery,blockColor,onToggle,onSets,onNotes,onLon
                   placeholder={displayInput(exercise.weight || '')}
                   placeholderTextColor="rgba(255,255,255,0.15)"
                   keyboardType="decimal-pad"
-                  defaultValue={displayInput(s.weight)}
+                  defaultValue={s.weight==='Choose load'?'':displayInput(s.weight)}
                   onEndEditing={e=>{
                     const value=e.nativeEvent.text.trim().replace(',','.');
-                    if (value!==displayInput(s.weight)) updateSet(i,'weight',
+                    if (value!==(s.weight==='Choose load'?'':displayInput(s.weight))) updateSet(i,'weight',
                       /^\d+(\.\d+)?$/.test(value) ? String(parseInputWeight(value)) : '');
                   }}
                 />

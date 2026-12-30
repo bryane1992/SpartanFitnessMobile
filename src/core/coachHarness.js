@@ -38,7 +38,7 @@ export function validAction(a, ctx) {
     }
     case 'swap': {
       const from=trainingCatalog[row.exercise_id],to=trainingCatalog[a.newExerciseId];
-      return !!from && !!to && from.pattern===to.pattern && row.exercise_id!==a.newExerciseId &&
+      return !row.logged_sets && !row.has_user_note && !row.has_effort && !!from && !!to && from.pattern===to.pattern && row.exercise_id!==a.newExerciseId &&
         !blocks.some(b=>b.exercises?.some(e=>e.exercise_id===to.id)) &&
         !!ctx.alternatives?.[row.id]?.some(e=>e.id===a.newExerciseId);
     }
@@ -172,14 +172,7 @@ async function apply(a,ctx,db,profile) {
       }
       return true;
     }
-    case 'swap': {
-      const replacement=await data.swapExercise(id,a.newExerciseId,row.exercise_id);
-      if (!replacement) return false;
-      // A load for a barbell exercise cannot safely transfer to dumbbells or bodyweight.
-      const weight=['bodyweight','plyometric','cardio'].includes(replacement.category) ? 'BW' : 'Choose load';
-      await db.runAsync('UPDATE plan_exercises SET weight=?, notes=NULL WHERE id=?',[weight,id]);
-      return true;
-    }
+    case 'swap': return data.swapExercise(id,a.newExerciseId,row.exercise_id,ctx.workout,ctx.swapRestrictions);
     case 'adjustWeight': return data.adjustFutureWeights(row.exercise_id,Number(a.newWeight)/parseFloat(row.weight),ctx.workout.date,ctx.workout.plan_id,ctx.weightCaps?.[row.exercise_id]);
     case 'adjustReps': return db.runAsync('UPDATE plan_exercises SET sets=?, reps=? WHERE id=?',[a.newSets+'x'+a.newReps,String(a.newReps),id]);
     case 'addNote': return db.runAsync('UPDATE plan_exercises SET notes=? WHERE id=?',[a.note,id]);
@@ -332,6 +325,9 @@ export async function undoChoice(receipt,sessionId) {
     for(const {table,id,current} of receipt.diff) {
       const row=await db.getFirstAsync('SELECT * FROM '+table+' WHERE id=?',[id]);
       if(JSON.stringify(row||null)!==JSON.stringify(current||null)) throw new Error('Subsequent edit');
+      if (table==='plan_exercises' && current &&
+          await db.getFirstAsync('SELECT 1 FROM session_rpe WHERE plan_exercise_id=? LIMIT 1',[id]))
+        throw new Error('Workout started');
     }
     for(const {table,id,old} of [...receipt.diff].reverse()) {
       if(!old) await db.runAsync('DELETE FROM '+table+' WHERE id=?',[id]);

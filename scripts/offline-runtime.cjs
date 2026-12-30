@@ -19,6 +19,8 @@ module.exports = function createOfflineRuntime() {
   const cache = new Map();
   const storage = new Map();
   const mocks = {
+    react: {},
+    'react-native': {Dimensions:{get:()=>({width:375,height:800})}},
     '@supabase/supabase-js': {createClient: (_url,_key,config)=>({
       request:config.global.fetch,
       auth:{getSession:async()=>({data:{session:{access_token:'fixture'}}})}

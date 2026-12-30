@@ -644,7 +644,6 @@ export default function PerformanceTracker() {
                     </View>
                     <View style={styles.prWeightBox}>
                       <Text style={styles.prWeight}>{displayWeight(pr.best_weight)}</Text>
-                      <Text style={styles.prWeightUnit}>lb</Text>
                     </View>
                   </TouchableOpacity>
                 ))

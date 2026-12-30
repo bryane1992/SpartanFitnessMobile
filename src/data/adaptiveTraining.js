@@ -13,6 +13,12 @@ const eligible=r=>blocks.includes(r.block) && !r.is_amrap && !r.has_gps && !r.is
   (byReps(r) || ['barbell','dumbbell','machine','cable'].includes(r.category) && pounds(r.weight)>0) && /^\d+$/.test(r.reps);
 const queue=new WeakMap();
 
+export async function waitForTrainingLog() {
+  const account=activeAccount();
+  await queue.get(account);
+  if (account!==activeAccount()) throw Error('Account changed');
+}
+
 export async function finishLoggedSets(dayId,planId,adaptive) {
   const account=activeAccount();
   // An input can blur in the same event cycle as Complete Workout.
@@ -104,7 +110,7 @@ export function saveTrainingLog(id,change,adaptive) {
     let result;
     await db.withTransactionAsync(async()=>{
       const row=await db.getFirstAsync(query+'WHERE e.id=?',[id]);
-      if (!row || (change.planId && change.planId!==row.plan_id)) throw Error('Exercise changed');
+      if (!row || (change.expected && row.exercise_id!==change.expected) || (change.planId && change.planId!==row.plan_id)) throw Error('Exercise changed');
       const wasDone=!!row.is_completed;
       if (change.sets) {
         const summary=setSummary(change.sets);
