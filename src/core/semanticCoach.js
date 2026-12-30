@@ -1,4 +1,6 @@
 import {validIntent} from './coachIntent';
+import {compareOptions,localComparison} from './coachComparison';
+import {variations} from './exerciseOptions';
 import {sessionLimits,trainingFocus,strengthTargets,previewEdit} from './sessionLimits';
 import {requestedSwap} from './coachChanges';
 import {asksAboutHistory,recentWorkout} from './coachHistory';
@@ -137,6 +139,8 @@ function explainPick(context,action) {
   if (adaptation && action.planExerciseId===adaptation.row) {
     if (action.type==='adjustReps') return 'You can keep the same lift and number of sets while doing fewer reps.';
     if (action.type==='removeExercise') return 'I ran out of suitable replacements. Skipping just this movement keeps the rest of today intact.';
+    const variation=variations[action.newExerciseId];
+    if (variation && ['skill','easier'].includes(adaptation.goal)) return variation.effect+' I kept the rest of the workout intact.';
     if (adaptation.goal==='gear') return 'It trains a similar movement with the equipment available today.';
     if (['skill','easier'].includes(adaptation.goal)) return 'It keeps the training focus with a scaled movement and a target based on your starting level.';
     return 'It changes the exercise while keeping a similar movement and the rest of today intact.';
@@ -222,15 +226,21 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
     const local=pending ? {intent:'session',kind:pending.kind || 'any'} : offlineIntent(text,ctx,prior);
     if (fallback || local?.intent==='session') v=local;
   }
-  if ((v?.targets || v?.change==='adapt') && !injuryLanguage(text)) {
+  if ((v?.targets || v?.change==='adapt' || v?.intent==='compare') && !injuryLanguage(text)) {
     if (soreness(text)) v=offlineIntent(text,ctx,prior) || {intent:'clarify',reason:'symptoms'};
     else if (/\b(?:cancel|never mind|nevermind|(?:don['’]?t|do not) (?:change|swap|replace)|leave (?:it|that) alone)\b/i.test(text))
       return info('Your workout is unchanged.',prior || clear);
   }
-  if (localTurn && history.at(-1)?.options?.length && !['injury','fatigue'].includes(v?.intent) &&
-      /^(?:why(?: (?:this|that)(?: one| choice)?)?|how did you (?:pick|decide|choose)(?: that)?)[?!.\s]*$/i.test(text.trim()))
-    v={intent:'followup',choice:'explain'};
-  const canEdit=localTurn && !['injury','fatigue','resolved','swap_days'].includes(v?.intent) &&
+  const preview=history.at(-1)?.options;
+  if (localTurn && preview?.length && !availability.changed &&
+      !['injury','fatigue','swap_days','edit','resolved'].includes(v?.intent) && v?.reason!=='symptoms') {
+    const compare=localComparison(text);
+    if (v?.intent==='compare' && compare) v={...compare,...v};
+    else if (compare && (!v || ['answer','followup','clarify'].includes(v.intent))) v=compare;
+    else if (/^(?:why(?: (?:this|that)(?: one| choice)?)?|how did you (?:pick|decide|choose)(?: that)?)[?!.\s]*$/i.test(text.trim()))
+      v={intent:'followup',choice:'explain'};
+  }
+  const canEdit=localTurn && !['compare','injury','fatigue','resolved','swap_days'].includes(v?.intent) &&
     !(v?.intent==='clarify' && v.reason==='symptoms') && !(v?.intent==='edit' && v.action?.type==='flagInjury');
   const targets=canEdit && !pair && !pending && (explicit || v?.targets);
   if (targets && !sessionDetails(text).mainWod && !workoutRequest(text)?.upperCore) {
@@ -305,6 +315,10 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
   }
   if (prior?.type==='uncertain' && v.intent!=='fatigue' && !recording) return info(questions.symptoms,uncertain);
   if (prior?.type==='injury' && !recording) return injuryReply();
+  if (v.intent==='compare') {
+    if (availability.changed || dayRequest(text,ctx)) return info('The workout limits changed. Ask for fresh options so I can compare them.',prior);
+    return compareOptions(ctx,history.at(-1),v);
+  }
   // A qualifier must trigger a new preview even if the interpreter returned an old choice.
   if (v.intent==='followup' && soreness(text)) v=offlineIntent(text,ctx,prior) || v;
   if (v.intent==='followup') {

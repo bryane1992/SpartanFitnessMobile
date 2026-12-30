@@ -2,18 +2,40 @@
 const path=require('node:path'), fs=require('node:fs');
 const transport=globalThis.fetch;
 
+// The Windows setup dialog saves a user-scoped DPAPI blob outside the repo.
+// Decrypt only for opt-in API tests. Never pass a key as a process argument.
+function windowsKey() {
+  if (process.platform!=='win32' || !process.env.LOCALAPPDATA) return;
+  const file=path.join(process.env.LOCALAPPDATA,'GritOS','coach-test-key.dpapi');
+  if (!fs.existsSync(file)) return;
+  const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const command=[
+    "$ErrorActionPreference='Stop'",
+    'Add-Type -AssemblyName System.Security',
+    "$file=Join-Path $env:LOCALAPPDATA 'GritOS\\coach-test-key.dpapi'",
+    '$data=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)',
+    'try { [Console]::OpenStandardOutput().Write($data,0,$data.Length) } finally { [Array]::Clear($data,0,$data.Length) }'
+  ].join(';');
+  const result=require('node:child_process').spawnSync(ps,['-NoProfile','-NonInteractive','-Command',command],
+    {windowsHide:true,timeout:15000,stdio:['ignore','pipe','ignore']});
+  const value=result.stdout?.toString('utf8');
+  result.stdout?.fill(0);
+  if (result.status!==0 || !/^sk-ant-(?!admin|oat|sid)[\x21-\x7e]{17,}$/.test(value))
+    throw Error('Cannot open the local Charlie test key. Run npm run setup:charlie again.');
+  return value;
+}
+
 function provider(mode) {
   if (mode==='--cli') return viaCli;
   if (mode!=='--api') throw Error('Choose --cli or --api for live evaluations.');
   const local=path.join(__dirname,'..','.env.coach.local');
   const read=file=>fs.existsSync(file)?require('dotenv').parse(fs.readFileSync(file)):{};
-  const tests=read(local);
-  let key=process.env.ANTHROPIC_API_KEY || tests.ANTHROPIC_API_KEY || process.env.CLAUDE_TOKEN;
+  let key=process.env.ANTHROPIC_API_KEY || windowsKey() || read(local).ANTHROPIC_API_KEY || process.env.CLAUDE_TOKEN;
   if (!key) {
     const app=read(path.join(__dirname,'..','.env'));
     key=app.ANTHROPIC_API_KEY || app.CLAUDE_TOKEN;
   }
-  if (!key) throw Error('Set ANTHROPIC_API_KEY in .env.coach.local or use --cli with a signed-in Claude Code session.');
+  if (!key) throw Error('Run npm run setup:charlie on Windows, set ANTHROPIC_API_KEY, or use --cli with Claude Code.');
   return payload=>viaApi(payload,key);
 }
 // Optional independent model check via the signed-in Claude CLI. No tools,
@@ -54,12 +76,17 @@ async function viaApi(payload,key) {
   for (let attempt=0;attempt<3;attempt++) {
     response=await transport('https://api.anthropic.com/v1/messages',{
       method:'POST',headers:{'Content-Type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},
-      body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)
+      body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(30000)
     });
     if (![429,529,503].includes(response.status)) break;
     await new Promise(resolve=>setTimeout(resolve,Number(response.headers.get('retry-after')||4)*1000));
   }
-  if (response.status===401) throw Error('Claude API key rejected. Check ANTHROPIC_API_KEY or use --cli.');
+  if (response.status===401) throw Error('Claude API key rejected. Check ANTHROPIC_API_KEY or rerun npm run setup:charlie.');
+  if (response.status===400) {
+    const data=await response.json().catch(()=>null);
+    if (/credit balance|purchase credits/i.test(data?.error?.message || ''))
+      throw Error('Anthropic reports insufficient API credits for the developer key.');
+  }
   if (!response.ok) throw Error('Provider returned '+response.status);
   return response.json();
 }

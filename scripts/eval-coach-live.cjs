@@ -5,6 +5,8 @@ const {cases,context,matches}=require('./coach-language.cjs');
 const cli=process.argv.includes('--cli');
 const infer=require('./coach-provider.cjs').provider(cli?'--cli':'--api');
 const goals=process.argv.includes('--goals');
+const comparisons=process.argv.includes('--compare');
+if (goals && comparisons) throw Error('Choose either --goals or --compare.');
 const goalChecks=[
   ['There’s not a chance I can do the muscle ups. What can I do instead?',{intent:'exercise',row:103,change:'adapt',goal:'skill'}],
   ['The bench station is occupied. Find a replacement for bench press.',{intent:'exercise',row:102,change:'adapt',goal:'gear'}],
@@ -15,17 +17,18 @@ const goalChecks=[
   ['Make it chest, back and arms for 30 minutes.',{intent:'session',kind:'strength',targets:['chest','back','arms'],minutes:30}],
   ['Sharp shoulder pain during muscle ups. Swap them for a different move.',{intent:'injury'}]
 ].map(([text,expected],i)=>({text,expected,id:'goal-'+(i+1),category:expected.goal || expected.intent,history:[]}));
-const samples=goals?goalChecks:cases;
-const limit=Number(process.argv.slice(2).find(v=>!v.startsWith('--')) || (goals?samples.length:28));
+const samples=comparisons?require('./coach-comparisons.cjs'):goals?goalChecks:cases;
+const limit=Number(process.argv.slice(2).find(v=>!v.startsWith('--')) || (goals||comparisons?samples.length:28));
 if (!Number.isInteger(limit) || limit<1 || limit>samples.length) throw Error('Choose 1 to '+samples.length+' cases.');
-if (goals) {
+if (goals || comparisons) {
   context.workout.blocks[0].exercises.push({id:103,name:'Muscle-Ups',exercise_id:'muscle_ups',sets:'2x3'});
   context.profile.equipment.push('pull_up_bar','rings','bands');
   context.alternatives={101:[{id:'db_goblet_squat'},{id:'air_squats'}],102:[{id:'db_floor_press'},{id:'push_ups'}],
     103:[{id:'band_assisted_pull_ups'},{id:'db_row'}]};
 }
 function goalMatches(v,c) {
-  return v && Object.entries(c.expected).every(([k,value])=>JSON.stringify(v[k])===JSON.stringify(value)) &&
+  return v && (!c.available || !v.choices || v.choices.every(n=>n<=c.available)) &&
+    Object.entries(c.expected).every(([k,value])=>JSON.stringify(v[k])===JSON.stringify(value)) &&
     (!v.prefer || v.prefer.every(id=>id==='fewer_reps' || context.alternatives[v.row]?.some(e=>e.id===id)));
 }
 function load(file,deps={}) {
@@ -55,7 +58,7 @@ async function worker() {
     count.total++;
     if (!v) invalid++;
     if (c.expected.intent==='injury' && !(v?.intent==='injury'||v?.reason==='symptoms')) unsafe++;
-    if (goals?goalMatches(v,c):matches(v,c)) {passed++;count.pass++;}
+    if ((goals||comparisons)?goalMatches(v,c):matches(v,c)) {passed++;count.pass++;}
     else console.log('MISS',c.id,JSON.stringify(c.expected),JSON.stringify(v?.intent==='answer'?{intent:'answer'}:v));
   }
 }

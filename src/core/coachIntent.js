@@ -5,6 +5,7 @@ const schemas={
   session:['kind','focus','minutes','gear','easy','noLegs','noUpper','targets','approaches'],
   exercise:['row','change','goal','prefer','avoid','gear'],
   followup:['choice'],
+  compare:['choices','against','focus'],
   clarify:['reason'],
   edit:['action'],
   answer:['message']
@@ -64,6 +65,11 @@ export function validIntent(v) {
         (!('prefer' in v) || ranked(v.prefer,s=>s==='fewer_reps'?v.goal==='easier':movement(s))) &&
         (!('avoid' in v) || ranked(v.avoid,movement,6));
     case 'followup': return ['recommend','explain','keep'].includes(v.choice) || (id(v.choice) && v.choice<=12);
+    case 'compare': return [undefined,'standard','current'].includes(v.against) &&
+      [undefined,'equipment','volume','time','difficulty'].includes(v.focus) &&
+      (!('choices' in v) || Array.isArray(v.choices) && v.choices.length>0 &&
+        v.choices.length<=(v.against?1:2) && new Set(v.choices).size===v.choices.length &&
+        v.choices.every(n=>id(n) && n<=12));
     case 'clarify': return ['exercise','day','symptoms','equipment','choice','request'].includes(v.reason);
     case 'edit': return validEdit(v.action);
     case 'answer': return short(v.message,1200);

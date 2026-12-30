@@ -26,6 +26,17 @@ const account={
 };
 const read=()=>db.getWorkoutForDate(day().date,day().plan_id);
 const pick=r=>r.options?.find(o=>o.recommended)?.actions[0];
+// Keep failures inspectable without recording provider text or request headers.
+function invalidFormat(text) {
+  if (typeof text!=='string' || !text.trim()) return 'no text';
+  try {
+    const data=JSON.parse(text);
+    if (!data || typeof data!=='object' || Array.isArray(data)) return 'wrong JSON type';
+    return 'fields '+Object.keys(data).filter(k=>/^[a-z_]{1,20}$/i.test(k)).join(', ');
+  } catch {
+    return text.includes('{')?'malformed JSON or extra prose':'plain prose';
+  }
+}
 let pending,requests=0,turns=0,failure;
 async function send(url,options) {
   try {
@@ -36,13 +47,14 @@ async function send(url,options) {
     assert.equal(payload.system,GOAL_PROMPT);
     assert.equal(payload.max_tokens,450);
     assert(!options.body.includes(profile.additionalNotes));
+    assert(!options.body.includes('You reported 1–4 unassisted'));
     assert(pending && !pending.called,'Unexpected inference');
     pending.called=true;
     const result=infer?await infer(payload):{content:[{text:JSON.stringify(pending.fixture)}]};
     const text=result.content?.[0]?.text;
     assert.notEqual(result.stop_reason,'max_tokens','Truncated reply');
     pending.intent=parseIntent(text);
-    assert(pending.intent,'Invalid model response');
+    if (!pending.intent) throw Error('Invalid model response ('+invalidFormat(text)+')');
     return Response.json({content:[{text}],stop_reason:result.stop_reason});
   } catch(e) {
     // Surface the actual error even if the app can recover with local rules.
@@ -104,7 +116,17 @@ async function run() {
   c.screen.close();c=await chat();
   const why=await turn('Why that one?',{intent:'followup',choice:'explain'});
   assert.deepEqual(why.r.options,first.r.options);
-  assert.match(why.r.content,/training focus/);
+  assert.equal(choice.newExerciseId,'band_assisted_pull_ups');
+  for (const question of ['whi assisted pullups and not regulat ones?', 'Why assisted pull-ups and not regular ones?']) {
+    const answer=await turn(question,{intent:'compare',against:'standard'});
+    assert.deepEqual(answer.r.options,first.r.options);
+    assert.equal(answer.r.diagnostic?.intent,'compare');
+    assert.match(answer.r.content,/1–4 unassisted/);
+    assert.match(answer.r.content,/2 × 1\b/);
+    assert(answer.r.options.some(o=>o.actions.some(a=>a.newExerciseId==='pull_ups' && a.dose?.sets==='2x1')));
+    assert.match(answer.r.content,/pull-up bar/);
+    assert.doesNotMatch(answer.r.content,/no equipment/);
+  }
   await confirmAndUndo(()=>{
     assert.equal(work().find(e=>e.id===row).exercise_id,choice.newExerciseId);
     assert.equal(work().find(e=>e.id===row).sets,choice.dose.sets);

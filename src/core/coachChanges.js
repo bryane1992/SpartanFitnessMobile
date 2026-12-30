@@ -1,5 +1,5 @@
 import {trainingCatalog as catalog} from './trainingCatalog';
-import {replacementPool,easierOptions,scaledDose} from './exerciseOptions';
+import {replacementPool,easierOptions,scaledDose,variations} from './exerciseOptions';
 import {recordedExercise} from './planAccess';
 
 const normalize=s=>s.toLowerCase().replace(/[-_‑–]/g,' ').replace(/\bdumbbells?\b/g,'db')
@@ -48,7 +48,14 @@ function planChange(ctx,row,options,decision) {
   if (best) {
     const intro=goal==='skill'?'Let’s scale '+row.name+'. ':goal==='gear'?'We can work around the equipment. ':
       goal==='easier'?'Let’s make '+row.name+' easier. ':'Let’s change just '+row.name+'. ';
-    return {options:choices.slice(0,3).map(({action})=>({action})),local:true,adaptation,
+    const preview=choices.slice(0,3);
+    // Keep the standard version in reach only if it passed the same filters.
+    const base=variations[best.id]?.base;
+    if (base && scaling) {
+      const regular=choices.find(c=>c.id===base);
+      if (regular && !preview.includes(regular)) preview[2]=regular;
+    }
+    return {options:preview.map(({action})=>({action})),local:true,adaptation,
       message:intro+'I’d use '+best.label+'. The rest of your workout stays the same.'};
   }
   const otherWork=ctx.workout.blocks.some(b=>!/warm|cool|movement prep/i.test(b.name) &&

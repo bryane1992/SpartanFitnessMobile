@@ -63,6 +63,49 @@ const check=(r,id)=>{
   assert.deepEqual(work().slice(1),original.blocks.filter(b=>!/warm|cool/i.test(b.name)).flatMap(b=>b.exercises).slice(1));
   await c.tap('UNDO');assert.deepEqual(await get(),original);
   pass('ROW HARD, wrong ID and lighter interpretation, exact repeated question after reopen, delegation, save and Undo');
+  for (const [pull,count,expected] of [['none',/can’t do an unassisted/,null],
+      [undefined,/don’t have a starting assessment/,null],['few',/1–4 unassisted/,'2x1'],['many',/5\+ unassisted/,'2x4']]) {
+    saveProfile({...profile,assessment:{...profile.assessment,pull}});
+    const offer=await c.send(prompt);
+    check(offer,'band_assisted_pull_ups');
+    const comparison=await c.send('whi assisted pullups and not regulat ones?');
+    assert.match(comparison.content,count);
+    assert.deepEqual(comparison.options,offer.options);
+    const regular=comparison.options.find(o=>o.actions[0]?.newExerciseId==='pull_ups');
+    assert.equal(regular?.actions[0].dose?.sets ?? null,expected);
+    assert.deepEqual(await get(),original);
+    if (expected) {
+      assert(comparison.content.includes(expected.replace('x',' × ')));
+      await c.tap(/^\d+\. Replace Muscle-Ups with Pull-Ups ·/);
+      assert.equal(work()[0].exercise_id,'pull_ups');
+      assert.equal(work()[0].sets,expected);
+      await c.tap('UNDO');
+      assert.deepEqual(await get(),original);
+    } else assert.doesNotMatch(comparison.content,/choose Pull-Ups/);
+  }
+  saveProfile(profile);
+  pass('Assisted vs regular pull-ups, unreported, zero, 1–4 and 5+ capacity, exact dose, save and Undo');
+  const pending=await c.send(prompt);
+  for (const [text,fixture,pattern] of [
+    ['Compare 1 and 3',null,/1–4 unassisted/],
+    ['What’s the tradeoff?',null,/takes some weight/],
+    ['Which gives me more total reps, 1 or 3?',{intent:'compare',choices:[1,3]},/12 vs 2 total reps/],
+    ['What equipment do I need for each?',{intent:'answer',message:'Ask me again.'},/pull-up bar/],
+    ['Why not the regular ones?',{intent:'followup',choice:'explain'},/1–4 unassisted/],
+    ['How do the second and third options differ?',{intent:'compare',choices:[2,3]},/2\. Lat Pulldown/],
+    ['I mean, if I did those strict, how would that be different?',{intent:'compare',against:'standard'},/2 × 1/]
+  ]) {
+    fixtures.push(fixture);
+    const result=await c.send(text);
+    assert.equal(result.diagnostic.intent,'compare',text);
+    assert.match(result.content,pattern);
+    assert.deepEqual(result.options,pending.options);
+    assert.deepEqual(await get(),original);
+  }
+  await c.send('Go with option three.');
+  assert.equal(work()[0].exercise_id,'pull_ups');
+  await c.tap('UNDO');assert.deepEqual(await get(),original);
+  pass('Seven ways to compare, including wrong and missing interpretations, preserve buttons until an explicit selection');
   for (const variant of ['I can’t do a muscle-up','Muscleups are too advanced','No way I can do muscle ups','Muscle ups']) {
     check(await c.send(variant),'band_assisted_pull_ups');
   }

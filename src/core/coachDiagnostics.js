@@ -31,7 +31,7 @@ export function decisionRecord(source,result,{reply,intent,reason,selected,worko
   return {
     at:new Date().toISOString(),build:build?String(build):undefined,
     day:workout ? workout.is_rest_day?'rest':workout.focus==='mobility'?'recovery':workout.is_completed?'completed':'workout':undefined,
-    source,result,intent:oneOf(intent,['fatigue','injury','session','followup','edit','swap_days','exercise','answer','clarify','resolved']),
+    source,result,intent:oneOf(intent,['fatigue','injury','session','followup','compare','edit','swap_days','exercise','answer','clarify','resolved']),
     region:signal?.type==='fatigue'?(signal.upper?(signal.legs?'both':'upper'):signal.legs?'lower':'general'):undefined,
     severity:oneOf(signal?.severity,['mild','moderate','high']),
     block:reply?.blockCode || (signal?.type==='injury'?'injury':signal?.type==='uncertain'?'uncertain':undefined),

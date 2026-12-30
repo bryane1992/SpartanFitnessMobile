@@ -9,6 +9,16 @@ import { getExercisesByFilter } from '../data/database';
 // Exercise Menu — filtered by equipment, ability, difficulty
 // ═══════════════════════════════════════════════════════════════
 
+// Some legacy seed rows omit gear or describe several possible implements.
+export const gearOptions = {
+  pull_ups:['pull_up_bar','rings'], chin_ups:['pull_up_bar','rings'],
+  hanging_knee_raise:['pull_up_bar','rings'], toes_to_bar:['pull_up_bar'],
+  dips:['dip_bars','rings'], bench_dips:['bench'], box_jumps:['box'], box_step_ups:['box'],
+  burpee_box_jumps:['box'], step_ups:['box','bench'], farmer_walk:['kettlebell','dumbbell'],
+  sandbag_carry:['sandbag'], bucket_carry:['bucket'], plate_pinch:['barbell'], plate_carry:['barbell'],
+  monkey_bars:['monkey_bars'], rowing_machine:['cardio_machines'], assault_bike:['cardio_machines'],
+};
+
 export function buildExerciseMenu(userProfile, archetype, includePrep=false) {
   // Use seed only — no ExerciseDB. Wrap in try to handle any property access issues.
   let exercises;
@@ -47,15 +57,6 @@ export function buildExerciseMenu(userProfile, archetype, includePrep=false) {
 
   console.log(`[MenuBuilder] Exercise source check: count=${exercises.length}, first has difficulty=${typeof exercises[0]?.difficulty}`);
 
-  // Some legacy seed rows omit gear or describe several possible implements.
-  const gearOptions = {
-    pull_ups:['pull_up_bar','rings'], chin_ups:['pull_up_bar','rings'],
-    hanging_knee_raise:['pull_up_bar','rings'], toes_to_bar:['pull_up_bar'],
-    dips:['dip_bars','rings'], bench_dips:['bench'], box_jumps:['box'], box_step_ups:['box'],
-    burpee_box_jumps:['box'], step_ups:['box','bench'], farmer_walk:['kettlebell','dumbbell'],
-    sandbag_carry:['sandbag'], bucket_carry:['bucket'], plate_pinch:['barbell'], plate_carry:['barbell'],
-    monkey_bars:['monkey_bars'], rowing_machine:['cardio_machines'], assault_bike:['cardio_machines'],
-  };
   const filtered = exercises.filter(ex => {
     try {
     if (!compatible(ex,assessment,excludes,userProfile.experience)) return false;

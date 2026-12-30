@@ -23,8 +23,7 @@ Use YYYY-MM-DD only as a calendar format. Never emit null, extra fields, actions
 
 // Older clients understand one operation per turn. Only clients advertising
 // the planner can interpret ranked alternatives and movement priorities.
-export const COACH_PLANNER='goals-v1';
-export const GOAL_PROMPT=INTENT_PROMPT.replace(
+export const PRIOR_GOAL_PROMPT=INTENT_PROMPT.replace(
   'Never supply quantities or a new exercise.',
   'Use these direct changes for explicit weight and rep adjustments or a named swap. For an obstacle, a goal or an open-ended request for an alternative, use adapt below. Never supply quantities.'
 )+`
@@ -32,6 +31,19 @@ You can also plan HOW to meet an athlete's goal. Consider what must stay, availa
 - {"intent":"exercise","row":123,"change":"adapt","goal":"skill","prefer":["lat_pulldown","band_assisted_pull_ups"]}. goal is skill (cannot perform the movement), gear (station unavailable), easier (can do it but struggling), or variety. Rank up to 3 distinct exercise IDs from this row's alternatives in prefer. Omit prefer if uncertain. Optional gear as for session. For easier you can include "fewer_reps" among the ideas. Never rank the same hard skill for someone who cannot perform it. For a direct weight or rep edit use the original exercise form. If the user rejects an offered alternative, use the original row and optional avoid with up to 6 IDs to rule out. Do not change a different row.
 - {"intent":"session","kind":"strength","targets":["back","arms"],"approaches":["alternate","balanced","compact"],"minutes":25}. For a custom strength session choose 1–3 distinct targets in priority order from chest, back, shoulders, arms, legs, glutes, core. Rank approaches by fit. balanced gives varied patterns, alternate changes movements, compact keeps each requested area with fewer lifts. Omit approaches to let the phone rank. Use original session fields for equipment, exclusions and time. Never drop an explicit limit. Keep WOD, recovery and day swaps in their existing forms.
 You can recommend alternatives, never prescribe their dose or approve a change. Keep the user's scope, especially after work has started. Do not repeat a clarification they already answered.`;
+
+export const COACH_PLANNER='goals-v2';
+export const GOAL_PROMPT=PRIOR_GOAL_PROMPT.replace(
+  'Infer direction from how difficult the lift felt.', 'Use direct changes only for explicit instructions.'
+).replace(
+  'For a direct weight or rep edit use the original exercise form.',
+  'If the athlete can do the lift but is struggling with volume, use adapt with goal easier and prefer ["fewer_reps"]. Use the direct form only when explicitly asked to adjust reps or weight. For boredom, use adapt with goal variety. Omit unused lists. Never include empty prefer or avoid.'
+)+`
+The app has a read-only compare tool. Earlier assistant messages are rendered previews, not examples of your response format.
+- {"intent":"compare","choices":[1,3]} compares the first and third displayed options. Use only actual button numbers from the latest preview. You may omit choices for the recommended choice and closest alternative. With one choice the app compares it to the recommendation. If the user asks about the standard version of a scaled move, use {"intent":"compare","against":"standard"}. For the scheduled work use {"intent":"compare","against":"current"}. Never invent IDs or doses.
+- A question involving two alternatives ALWAYS uses compare, even if it starts with a misspelling of why, omits a name or refers to “each” option. This overrides answer and explain. Include focus for these topics: equipment for required gear, volume for total reps or sets, time for duration, difficulty for effort. Interpret names, shorthand and transcription errors in context. For why the recommendation alone was chosen use {"intent":"followup","choice":"explain"}. The app supplies the explanation.
+- An explicit selection uses followup and the displayed number. A new constraint revises the preview. Pain and new symptoms override comparisons. No choice or comparison authorizes a save. Keep targets and gear when the athlete changes the time limit.
+Return one JSON object only. Start with { and stop after }. No commentary before or after it.`;
 
 // USD targets only. Checkout uses the localized product supplied by StoreKit.
 export const plans = [
@@ -74,6 +86,6 @@ export function providerRequest(body,planner) {
         !['assistant','user'].includes(m?.role) || typeof m.content!=='string' ||
         !m.content.trim() || Object.keys(m).length!==2)) return null;
   const payload={model:COACH_MODEL,max_tokens:task==='coach'?450:500,
-    system:task==='coach'?(planner===COACH_PLANNER?GOAL_PROMPT:INTENT_PROMPT):ACTIVITY_PROMPT,messages};
+    system:task==='coach'?(planner===COACH_PLANNER?GOAL_PROMPT:planner==='goals-v1'?PRIOR_GOAL_PROMPT:INTENT_PROMPT):ACTIVITY_PROMPT,messages};
   return byteLength(payload)<=MAX_BYTES ? payload : null;
 }

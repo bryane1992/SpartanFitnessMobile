@@ -7,6 +7,16 @@ import {capacity,startingDose} from './fitnessAssessment';
 const supported=['band_assisted_pull_ups','lat_pulldown','close_grip_lat_pulldown'];
 const rows=['inverted_row','db_row','chest_supported_row','machine_row','cable_row'];
 const pull=[...supported,...rows];
+// Movement relationships describe what changes. Capacity and eligibility
+// still come from the assessment and the verified menu for this workout.
+export const variations={
+  band_assisted_pull_ups:{base:'pull_ups',test:'pull',effect:'The band takes some weight off each pull.'},
+  knee_push_ups:{base:'push_ups',test:'push',effect:'Starting on your knees shortens the lever.'},
+  incline_push_ups:{base:'push_ups',test:'push',effect:'Raising your hands reduces the load on each press.'},
+  wall_push_ups:{base:'push_ups',test:'push',effect:'The upright position reduces the load on each press.'},
+  supported_squat:{base:'air_squats',test:'squat',effect:'The support helps with balance during the squat.'},
+  db_floor_press:{base:'db_bench_press',effect:'The floor limits how far your elbows travel and removes the need for a bench.'}
+};
 const progressions={
   muscle_ups:[...pull,'pull_ups','chin_ups'],
   pull_ups:pull,chin_ups:pull,towel_pull_ups:pull,

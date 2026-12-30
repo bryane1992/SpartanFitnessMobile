@@ -50,7 +50,10 @@ export function historyText(message) {
   const labels=message.options?.slice(0,-2).map((o,i)=>(i+1)+'. '+o.label+(o.recommended?' (recommended)':''));
   // Local history answers can contain logged sets. Send only the preview and
   // labels on the next cloud turn, never the locally reconstructed log.
-  const content=message.content.startsWith('Last workout · ') ? message.content.split('\n\n').slice(1).join('\n\n') || 'Reviewed workout locally.' : message.content;
+  // The comparison can mention a private assessment. Keep it on the phone.
+  const content=message.role==='assistant' && message.diagnostic?.intent==='compare' ?
+    'Compared locally. No change selected.' :
+    message.content.startsWith('Last workout · ') ? message.content.split('\n\n').slice(1).join('\n\n') || 'Reviewed workout locally.' : message.content;
   const preview=message.context?.program?.candidates?.[0];
   const moves=preview?.blocks.slice(1,-1).flatMap(b=>b.moves.map(m=>m.id.replace(/_/g,' '))).slice(0,8);
   return [content,...(labels || []),...(moves?.length?['Preview only: '+moves.join(', ')]:[])].join('\n');
