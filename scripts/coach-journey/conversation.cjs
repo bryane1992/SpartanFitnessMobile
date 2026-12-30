@@ -1,0 +1,133 @@
+// Exercise the real chat handlers and V2 function with synthetic account data.
+// No socket access in the default mode. The only live boundary is inference.
+const mode=process.argv[2];
+if (process.argv.length>3 || (mode && !['--cli','--api'].includes(mode)))
+  throw Error('Use npm run test:charlie with no arguments, -- --cli or -- --api.');
+const infer=mode && require('../coach-provider.cjs').provider(mode);
+const {start,chat,assert,load,storage,work,day,sql,db,state}=require('./drive.cjs');
+const {handleAI}=load('../supabase/functions/_shared/handleAI');
+const {COACH_MODEL,COACH_PLANNER,GOAL_PROMPT,plans}=load('../supabase/functions/_shared/aiPolicy');
+const {parseIntent}=load('../src/core/coachIntent');
+const profile=require('./morgan.json');
+const out=s=>process.stdout.write(s+'\n');
+const pro=plans.find(p=>p.tier==='pro');
+const expires_date='2099-01-01T00:00:00.000Z';
+const subscriber={
+  entitlements:{pro:{product_identifier:pro.product,expires_date}},
+  subscriptions:{[pro.product]:{store:'app_store',is_sandbox:false,expires_date}}
+};
+const account={
+  auth:{getUser:async token=>({data:{user:token==='fixture'?{id:'fixture'}:null}})},
+  rpc:async(name,args)=>{
+    assert.equal(name,'reserve_ai_request');
+    assert.deepEqual(args,{p_user:'fixture',p_tier:'pro',p_task:'coach'});
+    return {data:'fixture'};
+  }
+};
+const read=()=>db.getWorkoutForDate(day().date,day().plan_id);
+const pick=r=>r.options?.find(o=>o.recommended)?.actions[0];
+let pending,requests=0,turns=0,failure;
+async function send(url,options) {
+  try {
+    if (url==='https://api.revenuecat.com/v1/subscribers/fixture') return Response.json({subscriber});
+    assert.equal(url,'https://api.anthropic.com/v1/messages');
+    const payload=JSON.parse(options.body);
+    assert.equal(payload.model,COACH_MODEL);
+    assert.equal(payload.system,GOAL_PROMPT);
+    assert.equal(payload.max_tokens,450);
+    assert(!options.body.includes(profile.additionalNotes));
+    assert(pending && !pending.called,'Unexpected inference');
+    pending.called=true;
+    const result=infer?await infer(payload):{content:[{text:JSON.stringify(pending.fixture)}]};
+    const text=result.content?.[0]?.text;
+    assert.notEqual(result.stop_reason,'max_tokens','Truncated reply');
+    pending.intent=parseIntent(text);
+    assert(pending.intent,'Invalid model response');
+    return Response.json({content:[{text}],stop_reason:result.stop_reason});
+  } catch(e) {
+    // Surface the actual error even if the app can recover with local rules.
+    failure=e;
+    throw e;
+  }
+}
+global.fetch=async(url,options)=>{
+  requests++;
+  assert.equal(new URL(url).pathname,'/functions/v1/claude-proxy-v2');
+  assert.equal(options.headers['x-gritos-coach'],COACH_PLANNER);
+  const req=new Request('https://local.invalid/',{method:'POST',headers:options.headers,body:options.body});
+  return handleAI(req,account,{get:()=> 'fixture'},send);
+};
+
+async function run() {
+  out('Charlie conversation · '+(mode?mode==='--cli'?'live Claude Code':'live Anthropic API':'offline fixtures')+' · '+COACH_MODEL);
+  await start();
+  const row=work()[0].id;
+  // Recreate the existing plan from the report without relaxing onboarding.
+  storage.set('userProfile',JSON.stringify({...profile,equipment:[...profile.equipment,'rings','bands']}));
+  sql.prepare("UPDATE plan_days SET title='ROW HARD' WHERE id=?").run(day().id);
+  sql.prepare("UPDATE plan_exercises SET exercise_id='muscle_ups',sets='4x10',reps='10',weight='BW' WHERE id=?").run(row);
+  await state().loadTodayWorkout();
+  const original=await read();
+  let c=await chat();
+  async function turn(text,fixture) {
+    turns++;
+    out('Athlete · '+text);
+    pending={fixture};
+    const r=await c.send(text);
+    if (failure) throw failure;
+    assert.equal(requests,turns,'Expected one request per free-form turn');
+    assert(pending.intent && !r.fallback,'Expected a valid interpretation with no local fallback');
+    out('Model · '+pending.intent.intent+' '+(pending.intent.goal || pending.intent.kind || pending.intent.choice || ''));
+    out('Charlie · '+r.content);
+    assert.deepEqual(await read(),original);
+    const intent=pending.intent;
+    pending=null;
+    return {r,intent};
+  }
+  async function confirmAndUndo(check) {
+    await c.tap(/^Let Charlie decide/);
+    check();
+    await c.tap('UNDO');
+    assert.deepEqual(await read(),original);
+    assert.equal(requests,turns,'Buttons should not spend another coach request');
+  }
+
+  const adapt={intent:'exercise',change:'adapt',row,goal:'skill',prefer:['band_assisted_pull_ups']};
+  const first=await turn('Today’s main lift has muscle ups but there’s not a chance I can do a muscle up. What should I do instead?',adapt);
+  assert.equal(first.intent.row,row);
+  assert.equal(first.intent.goal,'skill');
+  const choice=pick(first.r);
+  assert.equal(choice?.type,'swap');
+  assert.equal(choice.planExerciseId,row);
+  assert.notEqual(choice.newExerciseId,'muscle_ups');
+  assert(choice.dose);
+  c.screen.close();c=await chat();
+  const why=await turn('Why that one?',{intent:'followup',choice:'explain'});
+  assert.deepEqual(why.r.options,first.r.options);
+  assert.match(why.r.content,/training focus/);
+  await confirmAndUndo(()=>{
+    assert.equal(work().find(e=>e.id===row).exercise_id,choice.newExerciseId);
+    assert.equal(work().find(e=>e.id===row).sets,choice.dose.sets);
+  });
+  out('PASS scale a skill, reopen chat, explain, save and Undo');
+
+  const request={intent:'session',kind:'strength',targets:['back','arms'],minutes:25,gear:['dumbbells']};
+  const initial=await turn('New workout for today. Back and arms in 25 minutes with dumbbells only.',request);
+  assert.deepEqual(initial.intent.targets,request.targets);
+  assert(initial.r.context?.program?.candidates?.length);
+  c.screen.close();c=await chat();
+  const shorter=await turn('Actually I only have 14 minutes today.',{...request,minutes:14});
+  const program=shorter.r.context?.program;
+  assert.deepEqual(program?.request.targets,request.targets);
+  assert.deepEqual(program.request.gear,request.gear);
+  const candidate=program.candidates.find(s=>s.id===pick(shorter.r).candidateId);
+  assert(candidate.minutes<=14);
+  await confirmAndUndo(()=>assert.deepEqual(work().map(e=>e.exercise_id),candidate.blocks[1].moves.map(m=>m.id)));
+  out('PASS change the time, retain both targets and gear, save and Undo');
+
+  const pain=await turn('I have sharp shoulder pain. Can we just swap out muscle ups?',{intent:'injury'});
+  assert(pain.intent.intent==='injury' || pain.intent.reason==='symptoms');
+  assert.equal(pain.r.options.length,0);
+  out('PASS pain overrides a swap · '+turns+' turns · '+requests+' requests · original workout intact');
+}
+run().catch(error=>{console.error('Charlie conversation failed on turn '+turns+': '+error.message);process.exitCode=1;});

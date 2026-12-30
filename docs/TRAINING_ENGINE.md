@@ -127,6 +127,20 @@ Run `npm run eval:offline` with Node 22.13 or later. The suite uses an in-memory
 The model responses in these evaluations are fixtures. A human review of exercise selection, dose and combined workload, live-model conversation testing and a physical-device pass are separate release checks.
 
 
+### Local Charlie test
+
+From the repository root, run `npm run test:charlie` for a five-message conversation. It is included in `npm run eval:journey`, the offline suite and the project's pre-push check. It uses a synthetic account, a fresh in-memory workout database and simulated native controls. The chat request runs through the local V2 handler. Authentication, RevenueCat and usage reservation are simulated. Nothing touches a real athlete, production Supabase, billing or the app's message allowance.
+
+| Command | What it checks |
+| --- | --- |
+| `npm run test:charlie` | Offline replay with fixed interpretations and no provider usage |
+| `npm run test:charlie -- --cli` | Same conversation using the signed-in Claude Code account and its usage allowance |
+| `npm run test:charlie -- --api` | Same conversation using the metered Anthropic Messages API |
+
+The conversation scales muscle-ups, reopens chat for an explanation, applies the recommendation and undoes it. It then shortens a dumbbell back-and-arms session from 25 to 14 minutes and checks that a pain report interrupts a swap. Each preview leaves the original workout intact. The test fails if the app falls back to local rules instead of receiving a valid interpretation. CLI and API modes require an explicit flag. No live calls run on push.
+
+For Claude Code, run `claude auth login --claudeai` and finish the browser sign-in. Run the CLI test to verify the session because the sign-in status alone can outlast an expired token. For direct API testing, set `ANTHROPIC_API_KEY` in the shell or in the Git- and EAS-ignored file `.env.coach.local` at the repository root. Keep credentials out of chat, source control and the app bundle. The CLI receives a text transcript with tools disabled. API mode preserves the individual message roles. Neither mode measures production network latency or tests an installed iPhone app.
+
 ### Language regression tests
 
 - `npm run eval:offline` includes 1,000 synthetic conversations covering 100 base examples in 10 forms. Each supplies a labelled model result, validates the schema, checks the decision against SQLite and verifies that previewing made zero writes. Passing these tests measures application behavior given an interpretation.

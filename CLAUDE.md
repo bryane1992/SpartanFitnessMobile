@@ -290,6 +290,7 @@ Includes weekly split analysis, key lift progression chart, and 4 sample weeks.
 - **Entry point**: Floating "AI" button on all screens
 - The chat session is scoped to plan and selected day.
 - See [Charlie’s routing and evals](docs/TRAINING_ENGINE.md). Claude produces a typed interpretation. Local rules produce and validate workout options. Free-form input uses at most one model request.
+- For Charlie changes, run `npm run test:charlie` to replay the full local conversation and `npm run eval:offline` for regressions. For live testing, repeat with `npm run test:charlie -- --cli` using Claude Code or `npm run test:charlie -- --api` using a metered developer key. Report real model results separately from simulated ones.
 - **Undo system**: every action captures before-state snapshot, red UNDO button on last message
 - Pause exercise changes on possible injury. Review individual active flags separately.
 - **Day swapping**: can swap today's workout with any other day's workout
