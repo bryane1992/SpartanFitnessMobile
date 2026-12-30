@@ -1,6 +1,15 @@
-# GritOS release readiness · December 29, 2026
+# GritOS release readiness · December 30, 2026
 
 **Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 97 on December 18, 2026 at 7:38 a.m. Eastern. The app and submission returned `WAITING_FOR_REVIEW` with release type `MANUAL`. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+
+## Internal TestFlight · build 101
+
+[TestFlight 1.0.0 (101)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/b9931789-59b3-477a-8b35-1821d436980d) is valid and in internal testing for Team (Expo) and Beta Internal. Apple completed the upload with zero errors and warnings. The iOS listing still has build 97 attached in `WAITING_FOR_REVIEW` with manual release. Listing text and all 14 screenshot checksums and positions matched.
+
+- [Expo build 101](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/1b37bd6f-f24c-4fde-b5ac-068d8b5a6e52) uses `b3844b865e3fa1f7542c8ab5ea56386428cf6942`. Signed IPA SHA-256 `e0dc5da103a1b8eaf2a0ee63207c8ac87c86db722c034a32327cd1c89e636e70`. Verified Xcode and iOS SDK 27.2, 16 privacy manifests, credential scan, app identity, Apple, Supabase and RevenueCat configuration, media and the packaged Charlie planner.
+- The training suite reported 139 passes including 1,000 labelled conversations. The goal tests checked 796 eligible options across 504 time, equipment and muscle group combinations. Database checks and simulated upgrades from 95 passed. The app tests use synthetic profiles, local rules and simulated interpretations. The separate live provider check could not authenticate with either the local test key or the expired CLI session. A live paid conversation and physical device check remain open.
+- Deployed only `claude-proxy-v2` version 5. Downloaded files matched the commit. JWT verification remains on, the endpoint rejected missing authorization, and both client versions rejected malformed requests. Clients opt into the new prompt with `x-gritos-coach: goals-v1`. No database migration or change to subscription limits.
+- **Phone check.** Update in place. On a workout with unstarted muscle-ups, say “I can’t do the muscle ups”, ask “Why that one?” and request “Something else”. Check the options, tap Let Charlie decide and verify only the selected lift changes. Try Undo. On a suitable unstarted day, ask for back and arms in 25 minutes with dumbbells only, then shorten to 14 minutes, reject the first lineup and reopen chat. Check a 12-minute revision keeps both targets, the equipment restriction and a different lineup. Confirm the workout only changes after approval.
 
 ## Internal TestFlight · build 100
 
