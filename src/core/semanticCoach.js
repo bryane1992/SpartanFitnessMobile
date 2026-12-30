@@ -1,5 +1,5 @@
 import {validIntent} from './coachIntent';
-import {sessionLimits,trainingFocus,previewEdit} from './sessionLimits';
+import {sessionLimits,trainingFocus,strengthTargets,previewEdit} from './sessionLimits';
 import {requestedSwap} from './coachChanges';
 import {asksAboutHistory,recentWorkout} from './coachHistory';
 import {injuryLanguage, soreness} from './coachFollowup';
@@ -40,9 +40,10 @@ function sessionFollowup(ctx,text,history,availability) {
     const pending=active.program.request;
     const edit=previewEdit(text,active.program);
     const newFocus=/\b(?:upper|lower|full)[ -]body\b/i.test(text) && !pending?.upperCore;
-    if (pending && !newFocus && (edit || scope || duration || availability.changed ||
+    const revise=pending?.targets && /\b(?:something else|different (?:one|lifts|moves)|another (?:version|option)|mix it up)\b/i.test(text);
+    if (pending && !newFocus && (edit || scope || duration || availability.changed || revise ||
         pending.upperCore && (details.mainWod || workoutRequest(text)?.upperCore)))
-      return {text,scope,pending,edit};
+      return {text,scope,pending,edit,revise};
   }
   if (!scope && !duration && !details.mainWod && !details.upperCore) return null;
   const parts=[];
@@ -125,6 +126,23 @@ function session(v,signal,text) {
     noUpper:!!signal?.noUpper || !!v.noUpper || avoidUpperWork(text)};
 }
 
+function explainPick(context,action) {
+  const {program,adaptation}=context;
+  const session=program?.candidates?.find(c=>c.id===action.candidateId);
+  if (session && program.request?.targets) {
+    const focus=program.request.targets.join(' + ');
+    return 'It covers '+focus+' in '+session.minutes+' minutes, including warm-up and cooldown. '+
+      (['goal-compact','goal-express'].includes(session.id)?'I kept one movement per area to keep it short.':'I checked the exercises against your gear and nearby workouts.');
+  }
+  if (adaptation && action.planExerciseId===adaptation.row) {
+    if (action.type==='adjustReps') return 'You can keep the same lift and number of sets while doing fewer reps.';
+    if (action.type==='removeExercise') return 'I ran out of suitable replacements. Skipping just this movement keeps the rest of today intact.';
+    if (adaptation.goal==='gear') return 'It trains a similar movement with the equipment available today.';
+    if (['skill','easier'].includes(adaptation.goal)) return 'It keeps the training focus with a scaled movement and a target based on your starting level.';
+    return 'It changes the exercise while keeping a similar movement and the rest of today intact.';
+  }
+}
+
 function pendingReply(ctx,v,last) {
   const options=last?.options?.slice(0,-2);
   if (!options?.length || last.context?.today!==ctx.today ||
@@ -132,13 +150,14 @@ function pendingReply(ctx,v,last) {
   const option=typeof v.choice==='number' ? options[v.choice-1] : options.find(o=>o.recommended);
   if (!option) return null;
   const lead=typeof v.choice==='number' ? 'That option is' : 'My pick is';
-  return {...last,content:lead+' “'+option.label+'”.\n\nTap the choice to confirm. Nothing has changed.'};
+  const why=v.choice==='explain' && explainPick(last.context,option.actions[0]);
+  return {...last,content:lead+' “'+option.label+'”.'+(why?' '+why:'')+'\n\nTap the choice to confirm. Nothing has changed.'};
 }
 
 function exerciseOptions(ctx,v,text) {
   const row=ctx.workout?.blocks.flatMap(b=>b.exercises).find(e=>e.id===v.row);
   if (!row || row.is_completed || row.actual_weight!=null || row.actual_reps!=null) return null;
-  if (v.change==='swap') return null;
+  if (v.change==='swap' || v.change==='adapt') return null;
   const type=v.change.endsWith('_reps')?'adjustReps':'adjustWeight';
   const direction=['lighter','fewer_reps'].includes(v.change)?-1:1;
   const result=prescribeEdits({actions:[{type,planExerciseId:row.id}]},ctx,text,direction);
@@ -176,7 +195,8 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const availability=sessionLimits(text,ctx.profile,previous);
   const localTurn=!shortcut && !prior && !injuryLanguage(text) && !soreness(text) &&
     !/\b(?:tomorrow|yesterday|next week|cancel|never mind|benchmark|retest|don't|don’t|do not)\b/i.test(text) && !dayRequest(text,ctx);
-  const pair=localTurn && trainingFocus(text);
+  const explicit=localTurn && strengthTargets(text);
+  const pair=localTurn && explicit?.length!==3 && trainingFocus(text);
   const recall=localTurn && asksAboutHistory(text);
   const continuation=localTurn && sessionFollowup(ctx,normalizeSession(text),history,availability);
   if (continuation) text=continuation.text;
@@ -202,9 +222,26 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
     const local=pending ? {intent:'session',kind:pending.kind || 'any'} : offlineIntent(text,ctx,prior);
     if (fallback || local?.intent==='session') v=local;
   }
+  if ((v?.targets || v?.change==='adapt') && !injuryLanguage(text)) {
+    if (soreness(text)) v=offlineIntent(text,ctx,prior) || {intent:'clarify',reason:'symptoms'};
+    else if (/\b(?:cancel|never mind|nevermind|(?:don['’]?t|do not) (?:change|swap|replace)|leave (?:it|that) alone)\b/i.test(text))
+      return info('Your workout is unchanged.',prior || clear);
+  }
+  if (localTurn && history.at(-1)?.options?.length && !['injury','fatigue'].includes(v?.intent) &&
+      /^(?:why(?: (?:this|that)(?: one| choice)?)?|how did you (?:pick|decide|choose)(?: that)?)[?!.\s]*$/i.test(text.trim()))
+    v={intent:'followup',choice:'explain'};
   const canEdit=localTurn && !['injury','fatigue','resolved','swap_days'].includes(v?.intent) &&
     !(v?.intent==='clarify' && v.reason==='symptoms') && !(v?.intent==='edit' && v.action?.type==='flagInjury');
-  const swap=canEdit && !pair && !continuation?.edit && requestedSwap(ctx,text,availability,v);
+  const targets=canEdit && !pair && !pending && (explicit || v?.targets);
+  if (targets && !sessionDetails(text).mainWod && !workoutRequest(text)?.upperCore) {
+    v={...(v?.intent==='session'?v:{}),intent:'session',kind:'strength',targets};
+  }
+  if (canEdit && v?.intent==='exercise' && v.change==='adapt' && v.gear) {
+    const bounds=availability.limits;
+    const gear=(bounds.bodyweight?[]:bounds.gear || ctx.profile?.equipment || []).filter(id=>v.gear.includes(id));
+    availability.limits={...bounds,gear,bodyweight:gear.length===0};
+  }
+  const swap=canEdit && !pair && !targets && !continuation?.edit && requestedSwap(ctx,text,availability,v,history);
   if (canEdit && !swap && !pending && !pair && /\b(?:upper|lower)[ -]body\b/i.test(text) &&
       /\b(?:instead|workout|session|switch|change|only|today)\b/i.test(text) && !/\b(?:mobility|stretch|recovery|wod|run|hybrid)\b/i.test(text) &&
       (!v || v.intent==='clarify') && !avoidUpperWork(text) && !avoidLegWork(text))
@@ -225,10 +262,10 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   }
   if (swap) v={intent:'exercise',change:'swap',row:swap.options?.[0]?.action?.planExerciseId ||
     swap.options?.[0]?.actions?.[0]?.planExerciseId || v?.row};
-  const turn={pending:canEdit?pending:null,edit:canEdit && continuation?.edit,pair:canEdit && pair,
+  const turn={pending:canEdit?pending:null,edit:canEdit && continuation?.edit,pair:canEdit && pair,revise:continuation?.revise,
     swap,availability,previous};
   const valid=validIntent(v);
-  const reply=swap?.message ? info(swap.message,prior) :
+  const reply=swap?.message && !swap.options ? info(swap.message,prior) :
     turn.edit?.unavailable ? info('Which exercise in the preview would you like to replace? Nothing changed.',prior) :
     valid ? await routeIntent(ctx,text,history,prior,v,turn) :
     info('I couldn’t interpret that message. Try “New workout”, then tell me your time and equipment, like “25 minutes, dumbbells only”. Nothing changed.',prior);
@@ -292,7 +329,13 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
     if (signal && !recording) return info('You mentioned a recovery concern. Tap “Recovery workout” to check what fits.',signal);
     if (swap) ctx={...ctx,swapRestrictions:availability.limits};
     route.response=v.intent==='exercise' ? swap || exerciseOptions(ctx,v,text) : prescribeEdits({actions:[v.action],local:true},ctx,text);
-    if (!route.response) return info('I couldn’t match that to an available change. '+questions.exercise,prior);
+    if (!route.response) {
+      const row=ctx.workout.blocks.flatMap(b=>b.exercises).find(e=>e.id===v.row);
+      if (row) return info('I can’t apply that adjustment to '+row.name+'. Try “Swap '+row.name+'” to see alternatives. Nothing changed.',prior);
+      if (history.at(-1)?.content?.endsWith(questions.exercise))
+        return info('I couldn’t identify an unstarted lift. Long press its name in Workout to see compatible swaps.',prior);
+      return info('I couldn’t match that to an available change. '+questions.exercise,prior);
+    }
   } else if (signal) {
     if (route.request && route.request.source!==ctx.workout?.date) return info(questions.day,signal);
     route.signal=signal;
@@ -304,12 +347,27 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
     route.session=session(v,null,text);
     const r=route.session;
     const details=sessionDetails(text);
+    if (v.targets && r.kind==='strength' && !r.upperCore && !pair) {
+      r.targets=v.targets;
+      r.approaches=v.approaches;
+    }
     if (pending) {
       r.kind=pending.kind;
       r.focus=pending.focus;
       r.returning=!!(pending.returning || details.returning);
       if (pending.pair) r.pair=pending.pair;
-      if (pending.edit || edit) r.edit=edit || pending.edit;
+      if (pending.targets) {
+        r.targets=pending.targets;
+        r.approaches=pending.approaches;
+        r.rejectedWork=pending.rejectedWork;
+        if (turn.revise) {
+          const last=history.at(-1).context.program.candidates[0];
+          const lineup=last.blocks[1].moves.map(m=>m.id).sort().join('|');
+          r.rejectedWork=[...(pending.rejectedWork || []),lineup].slice(-6);
+          r.approaches=['balanced','alternate','compact'].filter(id=>'goal-'+id!==last.id);
+        }
+      }
+      if (!turn.revise && (pending.edit || edit)) r.edit=edit || pending.edit;
       if (pending.upperCore) Object.assign(r,{kind:details.mainWod?'wod':pending.kind,focus:'upper',upperCore:true,
         untimed:pending.untimed || details.untimed,
         finisherMinutes:details.finisherMinutes??(details.mainWod?null:pending.finisherMinutes)});
@@ -317,6 +375,8 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
     if (pair) {
       Object.assign(r,{kind:'strength',pair,focus:pair==='chest-arms'?'upper':null});
       delete r.edit;
+      delete r.targets;
+      delete r.approaches;
       delete r.upperCore;
     }
     if (r.kind!=='mobility' && r.kind!=='modified' && r.minutes==null && previous.minutes>0) r.minutes=previous.minutes;

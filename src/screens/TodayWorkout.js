@@ -225,7 +225,8 @@ export default function TodayWorkout({ navigation }) {
               {!!block.amrap_rounds && <Text style={{color:'#fff'}}>Rounds · {block.amrap_rounds}</Text>}
               {!!block.wod_elapsed && <Text style={{color:'#fff'}}>{block.wod_elapsed} seconds</Text>}
               {(block.exercises||[]).filter(recordedExercise).map(ex=><Text key={ex.id} style={{color:'#fff'}}>
-                {[ex.name,ex.actual_reps && ex.actual_reps+' reps',ex.actual_weight && displayWeight(ex.actual_weight),ex.notes].filter(Boolean).join(' · ')}
+                {ex.actual_reps==='SKIP' ? ex.name+' · Skipped' :
+                  [ex.name,ex.actual_reps && ex.actual_reps+' reps',ex.actual_weight && displayWeight(ex.actual_weight),ex.notes].filter(Boolean).join(' · ')}
               </Text>)}
             </View>)}
           </>}
@@ -297,8 +298,8 @@ export default function TodayWorkout({ navigation }) {
         {Array.isArray(workout.blocks) ? workout.blocks.map((block, blockIndex) => {
           const isOpen = !!expandedBlocks[blockIndex];
           const exercises = Array.isArray(block.exercises) ? block.exercises : [];
-          const doneCount = exercises.filter(e => !!e.is_completed).length;
-          const totalCount = exercises.length;
+          const doneCount = exercises.filter(e => !!e.is_completed && e.actual_reps!=='SKIP').length;
+          const totalCount = exercises.filter(e=>e.actual_reps!=='SKIP').length;
           const progress = totalCount > 0 ? (doneCount / totalCount) * 100 : 0;
           const blockColor = workout.color || '#FF4136';
           // Show TRACK RUN only on dedicated run blocks — not WODs/AMRAPs or warmups that incidentally include running
@@ -342,7 +343,7 @@ export default function TodayWorkout({ navigation }) {
                       <Text style={styles.trackRunText}>TRACK RUN</Text>
                     </TouchableOpacity>
                   ) : null}
-                  <Text style={styles.blockCount}>{`${doneCount}/${totalCount}`}</Text>
+                  <Text style={styles.blockCount}>{!totalCount && exercises.length ? 'Skipped' : `${doneCount}/${totalCount}`}</Text>
                   <Text style={styles.expandIcon}>{isOpen ? '\u25BC' : '\u25B6'}</Text>
                 </View>
               </TouchableOpacity>
@@ -353,7 +354,9 @@ export default function TodayWorkout({ navigation }) {
                   {isAmrap && exercises[0]?.notes && (block.name===bellyBurner || /^(WOD · ENDURANCE|BENCHMARK|RETEST)/.test(block.name)) ? (
                     <Text style={{color:'#E2E3EA',fontSize:14,lineHeight:20,marginVertical:8}}>{exercises[0].notes}</Text>
                   ) : null}
-                  {exercises.map((exercise, exIndex) => (
+                  {exercises.map((exercise, exIndex) => exercise.actual_reps==='SKIP' ? (
+                    <Text key={exercise.id} style={styles.footerText}>{exercise.name} · Skipped today</Text>
+                  ) : (
                     <ExerciseRow
                       key={(exercise.id || exIndex)+":"+exercise.exercise_id}
                       exercise={exercise}

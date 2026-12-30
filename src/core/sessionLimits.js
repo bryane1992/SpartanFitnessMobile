@@ -41,6 +41,17 @@ export function sessionLimits(text,profile,prior={}) {
     blocked,limits:{...(gear?.length?{gear}:gear?{bodyweight:true}:{}),...(denied.size?{omit:[...denied]}:{})}};
 }
 
+// A local path for plain-language focus requests when the interpreter is offline.
+// Avoid treating a story about a lift or "I'm back" as a new session.
+export function strengthTargets(text) {
+  if (/\b(?:without|avoid|exclude|skip|no|not|swap|replace|yesterday|injury|pain|sore|wod|mobility|recover\w*|stretch\w*|conditioning|run|hybrid|finisher|why|how)\b/i.test(text)) return;
+  const clean=text.toLowerCase().replace(/\babs?\b/g,'core');
+  const pair=/\b(chest|arms|back|shoulders|legs|glutes|core)(?:\s*(?:and|&|\+|,)\s*(?:my )?(?:chest|arms|back|shoulders|legs|glutes|core)\b){1,2}/.exec(clean);
+  if (!pair || !/\b(?:today|focus|workout|session|train|do|want|give|build|hit|minutes?|mins?|please|instead)\b/i.test(clean)) return;
+  const targets=[...new Set(pair[0].match(/\b(?:chest|arms|back|shoulders|legs|glutes|core)\b/g))];
+  if (targets.length>1) return targets;
+}
+
 export function trainingFocus(text) {
   if (/\b(?:no|without|skip|avoid|exclude|not|don['’]?t|do not) (?:my |the )?(?:chest|arms?|legs?|back)\b/i.test(text)) return;
   const words=text.toLowerCase().replace(/\s*(?:&|\+|,|\band\b)\s*/g,' and ');

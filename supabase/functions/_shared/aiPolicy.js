@@ -21,6 +21,18 @@ Choose the meaning, not a keyword match. The selected workout is the default. Re
 - {"intent":"answer","message":"..."} for general questions, form cues, explanations or conversation. Brief plain language using supplied facts, at most three sentences. No proposed workouts, swaps, prescriptions, markdown or internal IDs. Do not include message on other intents.
 Use YYYY-MM-DD only as a calendar format. Never emit null, extra fields, actions arrays or approval flags.`;
 
+// Older clients understand one operation per turn. Only clients advertising
+// the planner can interpret ranked alternatives and movement priorities.
+export const COACH_PLANNER='goals-v1';
+export const GOAL_PROMPT=INTENT_PROMPT.replace(
+  'Never supply quantities or a new exercise.',
+  'Use these direct changes for explicit weight and rep adjustments or a named swap. For an obstacle, a goal or an open-ended request for an alternative, use adapt below. Never supply quantities.'
+)+`
+You can also plan HOW to meet an athlete's goal. Consider what must stay, available gear, time, nearby workouts and what they rejected. Prefer the smallest useful change. Symptoms and uncertainty about pain always take priority over planning. Use the following additional forms:
+- {"intent":"exercise","row":123,"change":"adapt","goal":"skill","prefer":["lat_pulldown","band_assisted_pull_ups"]}. goal is skill (cannot perform the movement), gear (station unavailable), easier (can do it but struggling), or variety. Rank up to 3 distinct exercise IDs from this row's alternatives in prefer. Omit prefer if uncertain. Optional gear as for session. For easier you can include "fewer_reps" among the ideas. Never rank the same hard skill for someone who cannot perform it. For a direct weight or rep edit use the original exercise form. If the user rejects an offered alternative, use the original row and optional avoid with up to 6 IDs to rule out. Do not change a different row.
+- {"intent":"session","kind":"strength","targets":["back","arms"],"approaches":["alternate","balanced","compact"],"minutes":25}. For a custom strength session choose 1–3 distinct targets in priority order from chest, back, shoulders, arms, legs, glutes, core. Rank approaches by fit. balanced gives varied patterns, alternate changes movements, compact keeps each requested area with fewer lifts. Omit approaches to let the phone rank. Use original session fields for equipment, exclusions and time. Never drop an explicit limit. Keep WOD, recovery and day swaps in their existing forms.
+You can recommend alternatives, never prescribe their dose or approve a change. Keep the user's scope, especially after work has started. Do not repeat a clarification they already answered.`;
+
 // USD targets only. Checkout uses the localized product supplied by StoreKit.
 export const plans = [
   {tier:'pro', label:'GritOS Pro', product:'gritos_pro_monthly', term:'month', usd:19.99, weekly:20},
@@ -52,7 +64,7 @@ export function verifiedPlan(subscriber, allowSandbox=false, now=Date.now()) {
 }
 
 // Rebuild the entire provider request. Client-supplied settings never reach Claude.
-export function providerRequest(body) {
+export function providerRequest(body,planner) {
   const task=body?.task;
   if (!['coach','activity'].includes(task) || body.consentVersion!==CONSENT_VERSION ||
       Object.keys(body).some(k=>!['task','consentVersion','messages'].includes(k))) return null;
@@ -62,6 +74,6 @@ export function providerRequest(body) {
         !['assistant','user'].includes(m?.role) || typeof m.content!=='string' ||
         !m.content.trim() || Object.keys(m).length!==2)) return null;
   const payload={model:COACH_MODEL,max_tokens:task==='coach'?450:500,
-    system:task==='coach'?INTENT_PROMPT:ACTIVITY_PROMPT,messages};
+    system:task==='coach'?(planner===COACH_PLANNER?GOAL_PROMPT:INTENT_PROMPT):ACTIVITY_PROMPT,messages};
   return byteLength(payload)<=MAX_BYTES ? payload : null;
 }

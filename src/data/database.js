@@ -1199,17 +1199,22 @@ export async function completeDay(planDayId) {
   );
 }
 
-export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId, day, restrictions={}) {
+export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId, day, restrictions={}, previewDose) {
   const database=await getDatabase();
   if (!day?.plan_id || !day.id || !day.date || !oldExerciseId) return null;
   const profile=JSON.parse(await require('./accountStorage').default.getItem('userProfile') || '{}');
-  const {replacementPool,replacements}=require('../core/exerciseOptions');
+  const {replacementPool,replacements,scaledDose}=require('../core/exerciseOptions');
   const exercise=replacements(oldExerciseId,replacementPool(profile,restrictions)).find(e=>e.id===newExerciseId);
   if (!exercise || database!==await getDatabase()) return null;
+  const row=day.blocks?.flatMap(b=>b.exercises).find(e=>e.id===planExerciseId && e.exercise_id===oldExerciseId);
+  const dose=row && (previewDose || oldExerciseId==='muscle_ups' || newExerciseId==='muscle_ups')
+    ? scaledDose(row,newExerciseId,profile) : null;
+  if (previewDose && (!dose || dose.sets!==previewDose.sets || dose.reps!==previewDose.reps)) return null;
   // Recheck in the UPDATE itself. A menu may have been open while a set,
   // note, session score or day completion finished saving.
   const result=await database.runAsync(
     `UPDATE plan_exercises SET exercise_id=?,swapped_from=?,weight=?,notes=NULL,
+       sets=COALESCE(?,sets),reps=COALESCE(?,reps),
        planned_weight=NULL,adaptive_weight=NULL,planned_reps=NULL,adaptive_reps=NULL
      WHERE id=? AND exercise_id=? AND is_completed=0 AND actual_weight IS NULL
        AND actual_reps IS NULL AND logged_sets IS NULL AND COALESCE(has_user_note,0)=0
@@ -1224,7 +1229,7 @@ export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId,
            AND NOT EXISTS (SELECT 1 FROM plan_exercises e JOIN plan_blocks x ON x.id=e.plan_block_id
              WHERE x.plan_day_id=d.id AND e.exercise_id=?))`,
     [newExerciseId,oldExerciseId,exercise.progressionModel==='load'?'Choose load':'BW',
-      planExerciseId,oldExerciseId,day.id,day.plan_id,day.date,newExerciseId]);
+      dose?.sets ?? null,dose?.reps ?? null,planExerciseId,oldExerciseId,day.id,day.plan_id,day.date,newExerciseId]);
   return result.changes===1 ? exercise : null;
 }
 

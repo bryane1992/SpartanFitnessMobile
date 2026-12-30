@@ -2,8 +2,8 @@ const schemas={
   fatigue:['region','severity','preference','target','minutes','gear','focus','noLegs','noUpper'],
   injury:[], resolved:[],
   swap_days:['source','target'],
-  session:['kind','focus','minutes','gear','easy','noLegs','noUpper'],
-  exercise:['row','change'],
+  session:['kind','focus','minutes','gear','easy','noLegs','noUpper','targets','approaches'],
+  exercise:['row','change','goal','prefer','avoid','gear'],
   followup:['choice'],
   clarify:['reason'],
   edit:['action'],
@@ -23,6 +23,9 @@ const date=v=>typeof v==='string' && /^\d{4}-\d\d-\d\d$/.test(v) &&
   Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0,10)===v;
 const id=v=>Number.isSafeInteger(v) && v>0;
 const short=(v,n=100)=>typeof v==='string' && !!v.trim() && v.length<=n;
+const ranked=(v,allowed,max=3)=>Array.isArray(v) && v.length>0 && v.length<=max &&
+  new Set(v).size===v.length && v.every(item=>typeof item==='string' && allowed(item));
+const movement=s=>/^[a-z][a-z0-9_]{0,49}$/.test(s);
 
 function validEdit(a) {
   if (!object(a) || typeof a.type!=='string' || !Object.prototype.hasOwnProperty.call(editFields,a.type)) return false;
@@ -48,9 +51,18 @@ export function validIntent(v) {
       ['mild','moderate','high'].includes(v.severity) && [undefined,'rest','auto','mobility'].includes(v.preference);
     case 'injury': case 'resolved': return true;
     case 'swap_days': return date(v.source);
-    case 'session': return ['any','mobility','modified','strength','run','spartan','hybrid','wod'].includes(v.kind) &&
+    case 'session': return (!('targets' in v) || (v.kind==='strength' &&
+      ranked(v.targets,t=>['chest','back','arms','legs','glutes','shoulders','core'].includes(t)))) &&
+      (!('approaches' in v) || !!v.targets && ranked(v.approaches,t=>['balanced','alternate','compact'].includes(t))) &&
+      ['any','mobility','modified','strength','run','spartan','hybrid','wod'].includes(v.kind) &&
       ([undefined,'upper','lower'].includes(v.focus) || (v.focus==='full' && v.kind==='mobility')) && ['easy','noLegs','noUpper'].every(k=>!(k in v) || typeof v[k]==='boolean');
-    case 'exercise': return id(v.row) && ['lighter','heavier','fewer_reps','more_reps','swap'].includes(v.change);
+    case 'exercise':
+      if (!id(v.row)) return false;
+      if (v.change!=='adapt') return only(v,['intent','row','change']) &&
+        ['lighter','heavier','fewer_reps','more_reps','swap'].includes(v.change);
+      return ['skill','gear','easier','variety'].includes(v.goal) &&
+        (!('prefer' in v) || ranked(v.prefer,s=>s==='fewer_reps'?v.goal==='easier':movement(s))) &&
+        (!('avoid' in v) || ranked(v.avoid,movement,6));
     case 'followup': return ['recommend','explain','keep'].includes(v.choice) || (id(v.choice) && v.choice<=12);
     case 'clarify': return ['exercise','day','symptoms','equipment','choice','request'].includes(v.reason);
     case 'edit': return validEdit(v.action);

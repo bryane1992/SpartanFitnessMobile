@@ -23,7 +23,7 @@ export async function handleAI(req,db,env,send) {
   const token=/^Bearer (\S+)$/i.exec(req.headers.get('Authorization') || '')?.[1];
   if (!token) return response(401,'Sign in required');
   const body=await readBody(req);
-  const payload=providerRequest(body);
+  const payload=providerRequest(body,req.headers.get('x-gritos-coach'));
   if (!payload) return response(400,'Invalid request or client upgrade required');
   const rcKey=env.get('REVENUECAT_V1_KEY');
   const providerKey=env.get('CLAUDE_API_KEY');

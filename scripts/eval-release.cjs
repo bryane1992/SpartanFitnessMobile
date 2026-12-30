@@ -656,10 +656,11 @@ async function proxy() {
     if(url.endsWith('/subscribers/fixture')) return Response.json({subscriber:source});
     sent++;
     assert.equal(JSON.parse(opts.body).model,policy.COACH_MODEL);
+    assert.equal(JSON.parse(opts.body).system,[policy.ACTIVITY_PROMPT,policy.INTENT_PROMPT,policy.GOAL_PROMPT,policy.GOAL_PROMPT][sent-1]);
     return providerOK?Response.json({content:[{text:'ok'}],usage:{input_tokens:20,output_tokens:2}}):new Response('secret',{status:401});
   };
-  const ask=(extra={})=>handleAI(new Request('https://test.invalid',{method:'POST',
-    headers:{Authorization:'Bearer fixture'},body:JSON.stringify({consentVersion:policy.CONSENT_VERSION,
+  const ask=(extra={},planner)=>handleAI(new Request('https://test.invalid',{method:'POST',
+    headers:{Authorization:'Bearer fixture',...(planner?{'x-gritos-coach':planner}:{})},body:JSON.stringify({consentVersion:policy.CONSENT_VERSION,
     task:'coach',messages:[{role:'user',content:'test'}],...extra})}),db,{get:()=> 'fixture-key'},send);
   for(const bad of [{model:'other'},{max_tokens:1},{skip_rate_limit:true},{consentVersion:null},{task:'review'},
     {messages:[{role:'system',content:'test'}]},{messages:[{role:'user',content:'a'.repeat(16000)}]}])
@@ -671,11 +672,12 @@ async function proxy() {
   ticket='reservation';
   assert.equal((await ask({task:'activity'})).status,200);
   assert.equal((await ask()).status,200);
+  assert.equal((await ask({},policy.COACH_PLANNER)).status,200);
   providerOK=false;
-  const failure=await ask();
+  const failure=await ask({},policy.COACH_PLANNER);
   assert.equal(failure.status,502);
   assert(!(await failure.text()).includes('secret'));
-  assert.equal(sent,3);
+  assert.equal(sent,4);
   console.log('PASS server verification, denied free/sandbox/refunded access, forged limits, quota, provider failure and numeric logging');
 }
 

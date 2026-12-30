@@ -3,7 +3,7 @@
 
 import Constants from 'expo-constants';
 import { getAuthToken } from './supabase';
-import { COACH_MODEL, INTENT_PROMPT, CONSENT_VERSION, byteLength, MAX_BYTES } from '../../supabase/functions/_shared/aiPolicy';
+import { COACH_MODEL, COACH_PLANNER, GOAL_PROMPT, CONSENT_VERSION, byteLength, MAX_BYTES } from '../../supabase/functions/_shared/aiPolicy';
 import { requestAI } from './aiConsent';
 import { parseIntent } from '../core/coachIntent';
 
@@ -50,7 +50,7 @@ export function intentPayload(messages,context,tier='free') {
   while (recent.length) {
     const first=recent.find(m=>m.role==='user');
     if (!first) return null;
-    const body={task:'coach',model:COACH_MODEL,max_tokens:450,system:INTENT_PROMPT,
+    const body={task:'coach',model:COACH_MODEL,max_tokens:450,system:GOAL_PROMPT,
       messages:recent.map(m=>m===first?{...m,content:header+'\n\nUser says: '+m.content}:m)};
     if (byteLength(body)<=MAX_BYTES) return body;
     recent.shift();
@@ -70,7 +70,7 @@ export async function requestCoachIntent(messages,context,tier='free',onFallback
   try {
     const response=await fetch(PROXY_URL,{
       method:'POST',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,'x-gritos-coach':COACH_PLANNER},
       body:JSON.stringify({task:body.task,messages:body.messages,consentVersion:CONSENT_VERSION}),
       signal:controller.signal
     });
@@ -120,8 +120,8 @@ function buildContextInner(context) {
         const isCooldown = /cool.?down|stretch|mobility/i.test(block.name || '');
         const isWodBlock = block.is_amrap || /wod|circuit|amrap|emom/i.test(block.name || '');
         const exercises = block.exercises || [];
-        const todoExercises = exercises.filter(ex => !ex.is_completed);
-        const doneCount = exercises.length - todoExercises.length;
+        const todoExercises = exercises.filter(ex => !ex.is_completed && ex.actual_reps!=='SKIP');
+        const doneCount = exercises.filter(ex=>ex.is_completed && ex.actual_reps!=='SKIP').length;
         // Include warmup/cooldown as a single line with block ID for context
         if (isWarmup || isCooldown) {
           parts.push(`  [BLOCK id:${block.id}] ${block.name}`);
@@ -140,6 +140,10 @@ function buildContextInner(context) {
             : `  ${ex.name} ${ex.sets} @ ${ex.weight || 'BW'} (id:${ex.id})`;
           if (ex.logged_sets || ex.actual_reps!=null || ex.actual_weight!=null || ex.has_user_note || ex.has_effort)
             line+=' [started, preserve logged work]';
+          else {
+            const ids=context.alternatives?.[ex.id]?.map(e=>e.id).filter(id=>/^[a-z0-9_]{1,50}$/.test(id)).slice(0,8);
+            if (ids?.length) line+=' alternatives: '+ids.join(',');
+          }
           parts.push(line);
         }
       }

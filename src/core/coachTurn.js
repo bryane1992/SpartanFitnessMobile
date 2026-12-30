@@ -217,6 +217,8 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
         (intent?.edit ? 'I couldn’t replace just that lift and keep the other exercises. Tell me which equipment is available or tap “New workout”.' :
+          intent?.rejectedWork?.length ? 'I ran out of different lineups for '+intent.targets.join(' + ')+'. Which area should I prioritize, or what other gear can you use?' :
+          intent?.targets ? 'I couldn’t fit '+intent.targets.join(' + ')+' with the current time, equipment and neighboring days. Which area matters most today?' :
           intent?.pair ? 'I couldn’t fit both muscle groups with today’s time, equipment and neighboring workouts. Try a single area or a different time limit.' :
           intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
           'I can’t fit that session into the time, equipment and adjacent workouts available.');
@@ -231,7 +233,11 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
       intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
     response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
-      best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) : why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
+      best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) :
+      intent.targets ? why+'I’d choose '+best.title+'. '+best.minutes+' min including warm-up and cooldown. '+
+        (['goal-compact','goal-express'].includes(best.id)?(best.blocks[1].moves.every(m=>parseInt(m.sets)===1)?
+          'One set per area fits your time limit. ':'It keeps every requested area in a shorter session. '):best.id==='goal-alternate'?'This changes the exercise selection. ':'')+
+        'Only this workout would change.' : why+'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. Only this workout would change.'};
   } else {
     if (route) return {content:'I need more detail before changing this workout. Nothing changed.',options:[]};
     const canSuggest=ctx.profile && !/\b(?:benchmark|retest)\b/i.test(text) && !injuryLanguage(text) && !prior.length && !exerciseEdit &&
@@ -294,10 +300,10 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
 
   // An alternative to a blocked date pair must be explicitly selected.
   const requireSelection=!!request?.target && options[0].actions[0].date2!==request.target;
-  const context={workout,program:ctx.program,swapRestrictions:ctx.swapRestrictions,requireSelection,offerRest:ctx.offerRest,moveTarget:ctx.moveTarget,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
+  const context={workout,program:ctx.program,adaptation:route?.response?.adaptation,swapRestrictions:ctx.swapRestrictions,requireSelection,offerRest:ctx.offerRest,moveTarget:ctx.moveTarget,swapTargets:Object.fromEntries(days),loadTarget:ctx.loadTarget,today,alternatives,allowedIds,weightCaps,
     availableWods:availableWods.map(({id,name})=>({id,name})),injuries:injuries.map(({id})=>({id})),
     fullPlanContext:fullPlanContext.filter(d=>d.date>=today).map(({date,is_completed,title})=>({date,is_completed,title}))};
-  const reason=request || recovery || sessionReply ? response.message
+  const reason=request || recovery || sessionReply || (route?.response?.local && route.response.message) ? response.message
     : options[0].actions.every(a=>a.type==='swap') ?
       (started(workout)?'I’ll keep your logged work. ':'')+'Only the exercises shown would change. Choose a fresh load for any new weighted lift.'
     : loads.length ? 'I’d try the lower weight for one session first.'

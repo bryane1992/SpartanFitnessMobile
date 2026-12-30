@@ -15,6 +15,7 @@ console.log=()=>{};
 const payloads=[];
 let fixtures=[];
 global.fetch=async(_,options)=>{
+  assert.equal(options.headers['x-gritos-coach'],'goals-v1');
   const msg=JSON.parse(options.body).messages;
   payloads.push(msg);
   if(fixtures.length) {

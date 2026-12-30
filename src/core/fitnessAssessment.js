@@ -6,6 +6,7 @@ export const questions = [
   ['squat','How do squats feel?',[['none','Skip squats'],['support','Need support'],['free','Comfortable']]],
   ['floor','Can you get down to the floor and back up?',[['avoid','Avoid floor work'],['ok','Yes']]],
   ['pull','How many unassisted pull-ups can you do?',[['none','None'],['few','1–4'],['many','5+']]],
+  ['muscleUps','Can you already do ring muscle-ups comfortably?',[['no','Not yet'],['yes','Yes, include them']]],
   ['walk','How long can you comfortably walk?',[['short','Under 10 min'],['medium','10–30 min'],['long','30+ min']]],
   ['recent','When did you last train consistently?',[['new','New to training'],['break','Over a month ago'],['active','Within a month']]],
 ];
@@ -39,13 +40,15 @@ export function compatible(ex,c,omit,experience) {
   if (c.push==='none' && /press|chest|fly|dip|push|burpee|plank|thruster|wall_ball/.test(id)) return false;
   if ((c.variant!=='push_ups' || c.push==='few') && /push_up|pushup|burpee|bear_crawl|mountain_climber|inchworm/.test(id)) return false;
   if (c.pull==='none' && /^(pull_ups|chin_ups|muscle_ups|toes_to_bar|hanging_knee_raise)$/.test(id)) return false;
+  // Rings and pull-up capacity alone never establish a gymnastics skill.
+  if (id==='muscle_ups' && (c.muscleUps!=='yes' || c.pull!=='many' || c.restricted)) return false;
   if (id==='handstand_push_ups' && (!['advanced','elite'].includes(experience)||c.restricted)) return false;
   if (c.starting && (jumping.test(id)||/pike_push|plank_to_push|v_ups|pistol|muscle_up|push_up_to_t|ab_wheel|handstand/.test(id))) return false;
   return true;
 }
 export function startingDose(id,c,week,sets,reps) {
   const goal=id===c.variant ? ({wall:6,incline:6,knees:5,few:1,some:5,many:8})[c.push] :
-    id==='supported_squat'?5:id==='pull_ups'||id==='chin_ups'?({few:1,many:4})[c.pull]:null;
+    id==='supported_squat'?5:id==='muscle_ups'?1:id==='pull_ups'||id==='chin_ups'?({few:1,many:4})[c.pull]:null;
   if (goal || id===c.variant && c.avoidFloor)
     return {sets:Math.min(2,Number(sets)),reps:Math.min(Number(reps),goal||5)};
   if (c.starting && week<=2) return {sets:Math.min(2,Number(sets)),reps};

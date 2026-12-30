@@ -60,7 +60,7 @@ export function workoutBrief(day,today) {
   const title=[when,day.focus==='mobility'?'Active recovery':null,day.title,day.is_completed?'Completed':null]
     .filter(Boolean).join(' · ');
   const blocks=day.blocks.map(block=>{
-    const names=(block.exercises || []).map(ex=>ex.name || ex.exercise_id).filter(Boolean);
+    const names=(block.exercises || []).map(ex=>ex.actual_reps==='SKIP' ? (ex.name || ex.exercise_id)+' (skipped)' : ex.name || ex.exercise_id).filter(Boolean);
     const heading=[block.name,block.is_amrap && block.time_cap].filter(Boolean).join(' · ');
     return [heading,names.join(', ')].filter(Boolean).join('\n');
   });

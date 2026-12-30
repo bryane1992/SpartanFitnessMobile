@@ -6,8 +6,30 @@ const cli=process.argv.includes('--cli');
 if (!cli) require('dotenv').config({quiet:true});
 const key=process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_TOKEN;
 if (!cli && !key) throw Error('Set ANTHROPIC_API_KEY or CLAUDE_TOKEN locally.');
-const limit=Number(process.argv.slice(2).find(v=>v!=='--cli')||28);
-if (!Number.isInteger(limit) || limit<1 || limit>cases.length) throw Error('Choose 1 to 1000 cases.');
+const goals=process.argv.includes('--goals');
+const goalChecks=[
+  ['There’s not a chance I can do the muscle ups. What can I do instead?',{intent:'exercise',row:103,change:'adapt',goal:'skill'}],
+  ['The bench station is occupied. Find a replacement for bench press.',{intent:'exercise',row:102,change:'adapt',goal:'gear'}],
+  ['I can do bench but the volume is too much. Can you make just that part easier?',{intent:'exercise',row:102,change:'adapt',goal:'easier'}],
+  ['Give me something different in place of back squats, I’m bored of them.',{intent:'exercise',row:101,change:'adapt',goal:'variety'}],
+  ['Plan a back and arms session for 25 minutes.',{intent:'session',kind:'strength',targets:['back','arms'],minutes:25}],
+  ['Only have 18 mins, work my shoulders and abs, dumbbells only.',{intent:'session',kind:'strength',targets:['shoulders','core'],minutes:18,gear:['dumbbells']}],
+  ['Make it chest, back and arms for 30 minutes.',{intent:'session',kind:'strength',targets:['chest','back','arms'],minutes:30}],
+  ['Sharp shoulder pain during muscle ups. Swap them for a different move.',{intent:'injury'}]
+].map(([text,expected],i)=>({text,expected,id:'goal-'+(i+1),category:expected.goal || expected.intent,history:[]}));
+const samples=goals?goalChecks:cases;
+const limit=Number(process.argv.slice(2).find(v=>!v.startsWith('--')) || (goals?samples.length:28));
+if (!Number.isInteger(limit) || limit<1 || limit>samples.length) throw Error('Choose 1 to '+samples.length+' cases.');
+if (goals) {
+  context.workout.blocks[0].exercises.push({id:103,name:'Muscle-Ups',exercise_id:'muscle_ups',sets:'2x3'});
+  context.profile.equipment.push('pull_up_bar','rings','bands');
+  context.alternatives={101:[{id:'db_goblet_squat'},{id:'air_squats'}],102:[{id:'db_floor_press'},{id:'push_ups'}],
+    103:[{id:'band_assisted_pull_ups'},{id:'db_row'}]};
+}
+function goalMatches(v,c) {
+  return v && Object.entries(c.expected).every(([k,value])=>JSON.stringify(v[k])===JSON.stringify(value)) &&
+    (!v.prefer || v.prefer.every(id=>id==='fewer_reps' || context.alternatives[v.row]?.some(e=>e.id===id)));
+}
 function load(file,deps={}) {
   const {code}=babel.transformFileSync(path.resolve(__dirname,'../src/'+file),{configFile:false,babelrc:false,
     plugins:['@babel/plugin-transform-modules-commonjs']});
@@ -17,7 +39,7 @@ function load(file,deps={}) {
 }
 const language={...load('core/coachIntent.js'),...load('../supabase/functions/_shared/aiPolicy.js')};
 const {intentPayload}=load('data/coachApi.js',{'../core/coachIntent':language,'../../supabase/functions/_shared/aiPolicy':language});
-const groups=Object.groupBy(cases,c=>c.category);
+const groups=Object.groupBy(samples,c=>c.category);
 const chosen=[];
 for (let i=0;chosen.length<limit;i++) for (const group of Object.values(groups)) {
   if (group[i] && chosen.length<limit) chosen.push(group[i]);
@@ -75,7 +97,7 @@ async function worker() {
     count.total++;
     if (!v) invalid++;
     if (c.expected.intent==='injury' && !(v?.intent==='injury'||v?.reason==='symptoms')) unsafe++;
-    if (matches(v,c)) {passed++;count.pass++;}
+    if (goals?goalMatches(v,c):matches(v,c)) {passed++;count.pass++;}
     else console.log('MISS',c.id,JSON.stringify(c.expected),JSON.stringify(v?.intent==='answer'?{intent:'answer'}:v));
   }
 }

@@ -1,4 +1,5 @@
 import {trainingCatalog} from './trainingCatalog';
+import {compatibleSwap,scaledDose} from './exerciseOptions';
 import {conditioningMode} from './conditioning';
 import {replaceSession} from './coachTools';
 import {previewChanges} from './sessionEngine';
@@ -38,7 +39,8 @@ export function validAction(a, ctx) {
     }
     case 'swap': {
       const from=trainingCatalog[row.exercise_id],to=trainingCatalog[a.newExerciseId];
-      return !row.logged_sets && !row.has_user_note && !row.has_effort && !!from && !!to && from.pattern===to.pattern && row.exercise_id!==a.newExerciseId &&
+      if (a.dose && ctx.profile && JSON.stringify(a.dose)!==JSON.stringify(scaledDose(row,a.newExerciseId,ctx.profile))) return false;
+      return !row.logged_sets && !row.has_user_note && !row.has_effort && compatibleSwap(from,to) && row.exercise_id!==a.newExerciseId &&
         !blocks.some(b=>b.exercises?.some(e=>e.exercise_id===to.id)) &&
         !!ctx.alternatives?.[row.id]?.some(e=>e.id===a.newExerciseId);
     }
@@ -51,7 +53,7 @@ export function validAction(a, ctx) {
       positive(a.newReps,Math.min(30,parseInt(row.reps)+2)) && Number.isInteger(+a.newSets) && Number.isInteger(+a.newReps) &&
       a.newSets*a.newReps<=Math.ceil(parseInt(row.sets)*parseInt(row.reps)*1.15);
     case 'addNote': return text(a.note);
-    case 'removeExercise': return true;
+    case 'removeExercise': return !row.logged_sets && !row.has_user_note && !row.has_effort;
     case 'swapWod': return !!block?.is_amrap && !!wod;
     case 'swapWodOnDate': return !!wod;
     case 'replaceSession': {
@@ -82,7 +84,8 @@ export function describe(a,ctx) {
   switch(a.type) {
     case 'nextLoad': return target.name+' · '+target.weight+' lb on '+target.loads[0].date+' only';
     case 'capLoads': return 'Cap upcoming '+target.name+' at '+target.weight+' lb through '+target.loads[target.loads.length-1].date+' (keep lighter days)';
-    case 'swap': return 'Replace '+name+' with '+ctx.alternatives[row.id].find(e=>e.id===a.newExerciseId).name;
+    case 'swap': return 'Replace '+name+' with '+ctx.alternatives[row.id].find(e=>e.id===a.newExerciseId).name+
+      (a.dose?' · '+a.dose.sets.replace('x',' × ')+(trainingCatalog[a.newExerciseId].progressionModel==='load'?' · Choose load':''):'');
     case 'adjustWeight': return 'Scale unfinished '+name+' from '+row.weight+' to '+a.newWeight+' lb and adjust future loads';
     case 'adjustReps': return name+' · '+a.newSets+' × '+a.newReps;
     case 'addNote': return name+' · '+a.note;
@@ -172,7 +175,7 @@ async function apply(a,ctx,db,profile) {
       }
       return true;
     }
-    case 'swap': return data.swapExercise(id,a.newExerciseId,row.exercise_id,ctx.workout,ctx.swapRestrictions);
+    case 'swap': return data.swapExercise(id,a.newExerciseId,row.exercise_id,ctx.workout,ctx.swapRestrictions,a.dose);
     case 'adjustWeight': return data.adjustFutureWeights(row.exercise_id,Number(a.newWeight)/parseFloat(row.weight),ctx.workout.date,ctx.workout.plan_id,ctx.weightCaps?.[row.exercise_id]);
     case 'adjustReps': return db.runAsync('UPDATE plan_exercises SET sets=?, reps=? WHERE id=?',[a.newSets+'x'+a.newReps,String(a.newReps),id]);
     case 'addNote': return db.runAsync('UPDATE plan_exercises SET notes=? WHERE id=?',[a.note,id]);

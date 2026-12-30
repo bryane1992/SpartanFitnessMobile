@@ -577,7 +577,7 @@ export default function Onboarding({ navigation,route }) {
           <>
             <Text style={[styles.sectionLabel, {marginTop:24}]}>Your starting point</Text>
             <Text style={styles.sectionDesc}>Optional. Choose what feels comfortable today. Tap again to clear an answer. You can exclude specific movements in Preferences.</Text>
-            {questions.map(([key,question,options])=>(
+            {questions.filter(([key])=>key!=='muscleUps' || assessment.pull==='many').map(([key,question,options])=>(
               <View key={key} style={{marginTop:16}}>
                 <Text style={styles.optionLabel}>{question}</Text>
                 <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:9}}>
@@ -585,7 +585,8 @@ export default function Onboarding({ navigation,route }) {
                     const selected=assessment[key]===id;
                     return <TouchableOpacity key={id} accessibilityRole="button" accessibilityState={{selected}}
                       style={[styles.smallCard,{minHeight:44,width:'auto',paddingHorizontal:12},selected && styles.smallCardSelected]}
-                      onPress={()=>setAssessment(prev=>({...prev,[key]:prev[key]===id?undefined:id}))}>
+                      onPress={()=>setAssessment(prev=>({...prev,[key]:prev[key]===id?undefined:id,
+                        ...(key==='pull'?{muscleUps:undefined}:{})}))}>
                       <Text style={[styles.smallLabel,selected && styles.smallLabelSelected]}>{label}</Text>
                     </TouchableOpacity>;
                   })}
