@@ -2,6 +2,15 @@
 
 **Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 97 on December 18, 2026 at 7:38 a.m. Eastern. The app and submission returned `WAITING_FOR_REVIEW` with release type `MANUAL`. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
 
+## Internal TestFlight · build 100
+
+[TestFlight 1.0.0 (100)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/9bcf6136-35bf-4e14-b17f-1919d3d70ae0) is valid and in internal testing for Team (Expo) and Beta Internal. Apple reported zero upload errors and warnings. Build 97 remains attached to iOS 1.0 in `WAITING_FOR_REVIEW` with manual release. The listing and all 14 screenshot checksums matched.
+
+- [Expo build 100](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/11190b20-139b-4769-a680-b989ed2cc33b) uses `7d7c63312f651d51991b44f218e21d2a67583c8d`. The signed IPA SHA-256 is `13de350b5f703f3f2d25abb9f4345b773332845962ca83e29b1d5b321d6f579f`. Verified Xcode and iOS SDK 27.2, 16 privacy manifests, media, Apple, RevenueCat and Supabase configuration, credential scan and packaged Charlie changes.
+- The full training suite reported 126 passes. Database checks and simulated upgrades from 95 passed. Run `npm run eval:journey` to repeat the synthetic eight-week onboarding, preview edits, manual and coached swaps, partial set, completion, Stats, return, history and Undo checks. The test uses in-memory SQLite, native view stubs, local fallback and simulated model replies. It does not evaluate a live provider or physical device.
+- **Phone check.** Update in place. On an unstarted strength day, ask for legs and back in 25 minutes, narrow the preview to dumbbells and a bench, then ask to change the first lift. Confirm the other lifts stay put and review the result before saving. Log a set and check that a long press protects it. Try replacing an untouched bench-supported row with DB Row. Reopen Workout and check the set, weight and exercise names in Stats. Repeated New workout requests on an unstarted day should offer a different lineup when available.
+- The swap guard protects future edits. Previously misattributed historical sets cannot be reliably inferred and remain unchanged. No server migration is required.
+
 ## Internal TestFlight · build 99
 
 [TestFlight 1.0.0 (99)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/6149471e-dee4-4f36-81f1-1aa1ea14660e) is valid and in internal testing for Team (Expo) and Beta Internal. Apple completed the upload with zero errors and zero warnings. Build 97 remains attached to iOS 1.0 in `WAITING_FOR_REVIEW` with manual release. All 14 screenshots matched. The earlier local upload for 98 was stopped when the chat reopen test exposed a lost time limit.
