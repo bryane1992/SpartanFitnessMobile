@@ -1,6 +1,14 @@
-# GritOS release readiness · December 30, 2026
+# GritOS release readiness · January 1, 2027
 
-**Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 97 on December 18, 2026 at 7:38 a.m. Eastern. The app and submission returned `WAITING_FOR_REVIEW` with release type `MANUAL`. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+**Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 103 on January 1, 2027 at 9:06 a.m. Eastern. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+
+## App Review and internal TestFlight · build 103
+
+- Apple returned `WAITING_FOR_REVIEW` for submission `49085d22-f48e-4fc7-a69f-4bbbaafffa27`, the iOS listing and both monthly products. Submission time was `2027-01-01T14:06:56.234Z`. Build 97 was withdrawn and its previous submission closed. Verified the version, both subscription versions and the subscription group in the new submission. Release remains `MANUAL`. Checked listing text and all 14 screenshot checksums and positions after submission.
+- [TestFlight 1.0.0 (103)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/caf16837-4e42-4d0f-8204-ce6c608ce6e7) is valid for Team (Expo) and Beta Internal. Apple reported zero upload errors and warnings. The first EAS upload timed out before creating a build. [Expo build 103](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/a5710cff-0440-4720-9b28-b7b3ed007557) uses `d52b7395951ecc7f90697ed997e587d536929c05`. Signed IPA SHA-256 `3dbb411b753b58575e5de559ec416b3b1772c9193fb125f6a4863b2f821e0b94`. Verified SDK and Xcode 27.2, 16 privacy manifests, signing files, app identity, media, Apple, Supabase and RevenueCat configuration, packaged Charlie changes and credential scan.
+- Deployed only `claude-proxy-v2` version 6 with JWT verification. Downloaded source matched the commit. Malformed requests returned 400 with legacy, goals-v1 and goals-v2 headers. Unauthenticated requests returned 401. The new prompt and model settings are confined to goals-v2.
+- Training suite reported 152 passes. Database checks and simulated migrations from 95 passed. Live Claude tests passed 22 comparison and boundary prompts, eight goal prompts and ten interpreted turns in a synthetic app conversation. Three elapsed-time reports were answered locally. Authentication, billing, quota reservation and native controls were simulated for that conversation.
+- **Before public release** verify the in-place update and sandbox restore checks below on an iPhone. These physical checks were still pending when the replacement entered review. Ask for a standalone WOD, reduce the time to 30 minutes, save and reopen the workout, verify its timer and undo it. Report an elapsed 30 minutes and verify no plan change. Compare two scaled movements with Cloud AI enabled and verify the highlighted choice agrees with delegation.
 
 ## Internal TestFlight · build 101
 
