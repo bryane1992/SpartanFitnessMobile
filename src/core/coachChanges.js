@@ -1,6 +1,7 @@
 import {trainingCatalog as catalog} from './trainingCatalog';
 import {replacementPool,easierOptions,scaledDose,variations} from './exerciseOptions';
 import {recordedExercise} from './planAccess';
+import {usesEquipment} from './sessionLimits';
 
 const normalize=s=>s.toLowerCase().replace(/[-_‑–]/g,' ').replace(/\bdumbbells?\b/g,'db')
   .replace(/\b(muscle|pull|chin|push|sit)\s*ups?\b/g,'$1 ups').replace(/[,.?!]/g,' ').replace(/\s+/g,' ').trim();
@@ -55,14 +56,14 @@ function reviseChange(ctx,text,last,availability) {
 // A preference can only reorder locally constructed options. It cannot introduce
 // a new exercise, set a load or remove a row. Missing options fall out individually.
 function planChange(ctx,row,options,decision) {
-  const {goal,prefer=[],avoid=[]}=decision;
+  const {goal,prefer=[],avoid=[],includeGear}=decision;
   const scaling=goal==='skill' || goal==='easier';
   const eligible=scaling ? easierOptions(row,options,ctx.profile) : options;
   const choices=[];
   const add=(id,label,change)=>{
     if (!avoid.includes(id)) choices.push({id,label,action:change});
   };
-  if (goal==='easier' && /^\d+$/.test(row.reps) && Number(row.reps)>1 && parseInt(row.sets)>0 && parseInt(row.sets)<=6) {
+  if (!includeGear && goal==='easier' && /^\d+$/.test(row.reps) && Number(row.reps)>1 && parseInt(row.sets)>0 && parseInt(row.sets)<=6) {
     const reps=Math.min(30,Math.floor(Number(row.reps)*0.8));
     add('fewer_reps',row.name+' with '+reps+' reps per set',
       {type:'adjustReps',planExerciseId:row.id,newSets:parseInt(row.sets),newReps:reps});
@@ -90,6 +91,7 @@ function planChange(ctx,row,options,decision) {
     return {options:preview.map(({action})=>({action})),local:true,adaptation,
       message:intro+'I’d use '+best.label+'. The rest of your workout stays the same.'};
   }
+  if (includeGear) return refusal('I couldn’t find a replacement for '+row.name+' using '+includeGear+'. I can check a whole workout instead.');
   const otherWork=ctx.workout.blocks.some(b=>!/warm|cool|movement prep/i.test(b.name) &&
     b.exercises.some(e=>e!==row && e.actual_reps!=='SKIP'));
   if (otherWork && !avoid.includes('removeExercise') && ['skill','gear'].includes(goal)) return {
@@ -143,7 +145,8 @@ export function requestedSwap(ctx,text,availability,model,history=[]) {
   if (!targeted && !modelSwap && !lost && named?.length!==1 && !skill && !revision) return;
   const restricted=limits.gear || limits.bodyweight || limits.omit;
   const pool=restricted ? new Set(replacementPool(ctx.profile,limits).map(e=>e.id)) : null;
-  const alternatives=row=>(ctx.alternatives?.[row.id] || []).filter(e=>!pool || pool.has(e.id));
+  const alternatives=row=>(ctx.alternatives?.[row.id] || []).filter(e=>(!pool || pool.has(e.id)) &&
+    (!availability.include || usesEquipment(catalog[e.id],availability.include.id)));
   const aliases={dumbbell:'dumbbells',rack:'squat_rack',machine:'machines',cable:'cables',band:'bands'};
   if (lost && !skill && !targeted && (!modelSwap || /\b(?:left|remaining|all|everything)\b/i.test(text))) {
     const affected=rows.filter(e=>!recordedExercise(e) && catalog[e.exercise_id]?.equipment_required.some(id=>blocked.has(aliases[id] || id)));
@@ -176,7 +179,7 @@ export function requestedSwap(ctx,text,availability,model,history=[]) {
     const guidance=strategy?.row===row.id ? strategy : {};
     const prior=revision?.row===row.id ? revision : {};
     const goal=skill?.scale || row.exercise_id==='muscle_ups' ? 'skill' : prior.goal || guidance.goal || 'variety';
-    return planChange(ctx,row,options,{goal,prefer:guidance.prefer,
+    return planChange(ctx,row,options,{goal,prefer:guidance.prefer,includeGear:availability.include?.id,
       avoid:[...new Set([...(prior.avoid || []),...(guidance.avoid || [])])].slice(-18)});
   }
   if (!options.length) return refusal('There’s no matching alternative for '+row.name+' with that equipment. What else can you use?');

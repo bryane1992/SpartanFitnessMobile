@@ -10,6 +10,7 @@ import {avoidLegWork,avoidUpperWork,durationReport,normalizeSession,offlineSever
 import {prescribeEdits} from './coachPrescriptions';
 import {prepareCoachReply} from './coachTurn';
 import {decisionRecord,failureCode} from './coachDiagnostics';
+import {bellyBurner} from './conditioning';
 
 const questions={
   symptoms:'Is this ordinary muscle tiredness, or are you feeling pain or having trouble moving normally?',
@@ -309,6 +310,10 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const continuation=localTurn && sessionFollowup(ctx,normalizeSession(text),history,availability);
   if (continuation) text=continuation.text;
   const pending=continuation?.pending;
+  // A clear equipment-only revision doesn't need a guessed list of muscle
+  // groups. Keep interpreting compound requests and symptom reports normally.
+  if (localTurn && availability.include?.standalone)
+    shortcut={intent:'session',kind:'strength'};
   // If both names match exactly, the athlete has supplied everything
   // needed for a one-row swap. Skip the interpreter, never confirmation.
   if (localTurn && !pending && !availability.changed &&
@@ -447,6 +452,7 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const request=reply.context?.program?.request;
   const limits=ctx.workout && {today:ctx.today,date:ctx.workout.date,day:ctx.workout.id,plan:ctx.workout.plan_id,
     ...availability.limits,minutes:request?.minutes??previous.minutes,
+    ...(request?.upperCore ? {upperCore:{noLegs:request.noLegs,easy:request.easy,returning:request.returning}} : {}),
     ...(request?.gear?{gear:request.gear}:{}),...(request?.bodyweight?{bodyweight:true}:{})};
   return {...reply,fallback,diagnostic,limits};
 }
@@ -556,6 +562,7 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
       }
       if (!turn.revise && (pending.edit || edit)) r.edit=edit || pending.edit;
       if (pending.upperCore) Object.assign(r,{kind:details.mainWod?'wod':pending.kind,focus:'upper',upperCore:true,
+        savedFinisher:pending.savedFinisher,
         untimed:pending.untimed || details.untimed,
         finisherMinutes:details.finisherMinutes??(details.mainWod?null:pending.finisherMinutes)});
     }
@@ -565,6 +572,21 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
       delete r.targets;
       delete r.approaches;
       delete r.upperCore;
+    }
+    if (availability.include) {
+      r.includeGear=availability.include.id;
+      // After confirmation (or a relaunch) the preview is gone. Recover the
+      // actual finisher from the saved blocks, never from the chat transcript.
+      const blocks=ctx.workout?.blocks || [];
+      const finish=blocks.find(b=>b.name===bellyBurner);
+      if (!pending && availability.include.standalone && finish) {
+        const time=blocks.reduce((n,b)=>n+(parseInt(b.time_cap,10)||0),0);
+        Object.assign(r,{kind:'hybrid',upperCore:true,focus:'upper',savedFinisher:true,...previous.upperCore,
+          finisherMinutes:parseInt(finish.time_cap,10)||undefined,minutes:previous.minutes || time || null});
+      }
+    } else if (pending?.includeGear && !availability.limits.bodyweight &&
+        (!availability.limits.gear || availability.limits.gear.includes(pending.includeGear))) {
+      r.includeGear=pending.includeGear;
     }
     if (r.kind!=='mobility' && r.kind!=='modified' && r.minutes==null && previous.minutes>0) r.minutes=previous.minutes;
     if (availability.changed) {

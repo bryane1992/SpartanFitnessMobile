@@ -11,9 +11,11 @@ import {
   Alert,
   Share,
   Switch,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '../data/accountStorage';
 import { requestCoachIntent } from '../data/coachApi';
 import { saveCoachMessage, getCoachMessages, getActiveInjuries, getWorkoutForDate, getRecentActualWeights, getFullPlanContext, getPlanRationales, getWodsFromDb, getWodByName } from '../data/database';
@@ -52,6 +54,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
   const [workout,setWorkout]=useState(null);
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
+  const [keyboardOpen,setKeyboardOpen]=useState(false);
   const [report,setReport]=useState(null);
   const reporting=useRef(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -63,6 +66,14 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
   const tier = require('../store/useSubscriptionStore').default(s => s.tier);
   const presentPaywall = require('../store/useSubscriptionStore').default(s => s.presentPaywall);
   const canUseCoach = tier !== 'free';
+
+  useEffect(()=>{
+    if (!visible) { setKeyboardOpen(false); return; }
+    const ios=Platform.OS==='ios';
+    const show=Keyboard.addListener(ios?'keyboardWillShow':'keyboardDidShow',()=>setKeyboardOpen(true));
+    const hide=Keyboard.addListener(ios?'keyboardWillHide':'keyboardDidHide',()=>setKeyboardOpen(false));
+    return ()=>{show.remove();hide.remove();};
+  },[visible]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -114,6 +125,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
 
   const sendMessage = async (text,shortcut,forwarded=false) => {
     if (!text.trim() || !ready || !canUseCoach || busy.current || isLoading) return;
+    Keyboard.dismiss();
     const todayStr=localDay();
     const saysToday=/\btoday(?:['’]?s)?\b/i.test(text);
     if (today!==todayStr) {
@@ -311,6 +323,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
 
   const handleChoice = async (option, index, reply) => {
     if (busy.current || !ready) return;
+    Keyboard.dismiss();
     if (today!==localDay()) {
       onChangeDay(localDay());
       Alert.alert('It’s a new day','Ask for fresh options. Nothing changed.');
@@ -420,6 +433,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
   };
   const close=()=>{
     if (reporting.current) return;
+    Keyboard.dismiss();
     if (report) setReport(null);
     else onClose();
   };
@@ -435,11 +449,15 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <View style={styles.container}>
+      <SafeAreaProvider style={styles.backdrop}>
+        <KeyboardAvoidingView
+          style={styles.overlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+        <SafeAreaView
+          edges={keyboardOpen ? ['top','left','right'] : ['bottom','left','right']}
+          style={[styles.container,keyboardOpen && styles.expanded]}
+        >
           {/* Header */}
           <View style={styles.header}>
             <View style={{flex:1,marginRight:8}}>
@@ -506,7 +524,9 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
           ) : canUseCoach ? (<><ScrollView
             ref={scrollRef}
             style={styles.messageList}
+            keyboardDismissMode={Platform.OS==='ios'?'interactive':'on-drag'}
             keyboardShouldPersistTaps="handled"
+            onLayout={()=>{if (keyboardOpen && !showFromStart) scrollRef.current?.scrollToEnd({animated:false});}}
             onContentSizeChange={() => { if (!showFromStart) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
             {!ready && !messages.length ? <ActivityIndicator color="#FF4136" style={{marginTop:24}}/> : null}
@@ -572,7 +592,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
           </ScrollView>
 
           {/* Quick Actions */}
-          <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
+          {!keyboardOpen && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.quickRow} contentContainerStyle={styles.quickContent}>
             {alternate ? <TouchableOpacity style={styles.quickChip} disabled={!ready || isLoading}
               onPress={()=>onChangeDay(alternate)}>
               <Text style={styles.quickText}>{alternate===today?'Back to today':'Use '+dayLabel(alternate)}</Text>
@@ -584,7 +604,7 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
                 <Text style={styles.quickText}>{qa.label}</Text>
               </TouchableOpacity>
             ))}
-          </ScrollView>
+          </ScrollView>}
 
           {/* Input */}
           <View style={styles.inputRow}>
@@ -594,14 +614,15 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
               placeholderTextColor="rgba(255,255,255,0.2)"
               value={inputText}
               onChangeText={setInputText}
-              onSubmitEditing={() => sendMessage(inputText)}
+              onSubmitEditing={event => sendMessage(event.nativeEvent.text)}
               returnKeyType="send"
               multiline={true}
-              blurOnSubmit={true}
-              numberOfLines={3}
+              submitBehavior="blurAndSubmit"
             />
             <TouchableOpacity
               style={[styles.sendBtn, (!ready || !inputText.trim() || isLoading) && styles.sendBtnDisabled]}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
               onPress={() => sendMessage(inputText)}
               disabled={!ready || !inputText.trim() || isLoading}
             >
@@ -610,15 +631,18 @@ export default function CoachChat({ visible, onClose, planId, sessionId, focus, 
           </View>
           </>) : null}
 
-        </View>
-      </KeyboardAvoidingView>
+        </SafeAreaView>
+        </KeyboardAvoidingView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
-  container: { backgroundColor: '#0A0A0A', borderTopLeftRadius: 20, borderTopRightRadius: 20, height: '75%', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)' },
+  overlay: { flex: 1, justifyContent: 'flex-end' },
+  container: { backgroundColor: '#0A0A0A', borderTopLeftRadius: 20, borderTopRightRadius: 20, height: '85%', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  expanded: { height:'auto', flex:1 },
 
   // Header
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.06)' },
@@ -700,10 +724,10 @@ const styles = StyleSheet.create({
 
   // Input
   inputRow: { flexDirection: 'row', padding: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.06)', alignItems: 'flex-end' },
-  input: { flex: 1, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', borderRadius: 16, paddingVertical: 10, paddingHorizontal: 16, color: '#fff', fontSize: 14, marginRight: 8, minHeight: 44, maxHeight: 110, textAlignVertical: 'top' },
-  sendBtn: { backgroundColor: '#FF4136', borderRadius: 20, paddingHorizontal: 20, justifyContent: 'center' },
+  input: { flex: 1, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', borderRadius: 18, paddingVertical: 12, paddingHorizontal: 14, color: '#fff', fontSize: 16, marginRight: 8, minHeight: 48, maxHeight: 96, textAlignVertical: 'top' },
+  sendBtn: { backgroundColor: '#CC3027', borderRadius: 24, minHeight: 48, minWidth: 80, paddingHorizontal: 14, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' },
   sendBtnDisabled: { opacity: 0.4 },
-  sendBtnText: { color: '#fff', fontSize: 12, fontWeight: '800', letterSpacing: 1 },
+  sendBtnText: { color: '#fff', fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
 
   noKeyBanner: { padding: 10, backgroundColor: 'rgba(255,133,27,0.1)', alignItems: 'center' },
   noKeyText: { color: '#FF851B', fontSize: 10, fontFamily: 'monospace' },

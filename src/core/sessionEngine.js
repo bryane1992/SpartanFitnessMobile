@@ -9,6 +9,7 @@ import {capacity,startingDose} from './fitnessAssessment';
 import {muscleTargets} from './daySwaps';
 import {started,injuryLanguage} from './coachFollowup';
 import {canScheduleRun,runningOnly,makeRunPlan} from './runPlan';
+import {usesEquipment} from './sessionLimits';
 
 export const weights={recovery:30,balance:20,goal:20,preference:10,variety:10,continuity:10};
 
@@ -29,8 +30,7 @@ const core=['dead_bug','bird_dog','plank','standing_march'];
 const pressSlot=slot('horizontal_push',push),rowSlot=slot('horizontal_pull',pull);
 const squatSlot=slot('squat',squat),hingeSlot=slot('hinge',hinge),coreSlot=slot('core',core);
 
-// Only offered for a specific upper-body + core request. Try both patterns
-// first, then keep whichever one fits the equipment and neighboring days.
+// Include bench-free and limited-equipment options in shorter sessions.
 const quickPress=slot('horizontal_push',[...presses,'bench_press',...pushups]);
 const quickRow=slot('horizontal_pull',[...pull,'db_row','barbell_row']);
 const upperMobility=['wall_angels','thoracic_rotation','cat_cow'];
@@ -56,6 +56,14 @@ const upperCoreTemplates=[
 // Explicit ordered slots keep even an unusual catalog row out of unrelated sessions.
 const biceps=slot('arm_pull',['bicep_curl','hammer_curl','cable_curl']);
 const triceps=slot('arm_push',['overhead_tricep_ext','cable_tricep_pushdown']);
+// Fallbacks for equipment requests when only one movement group is free
+// or a full template would exceed the time budget.
+const gearPairs=[
+  {id:'short-upper',area:'upper',title:'Upper-body strength',slots:[quickPress,quickRow]},
+  {id:'short-push',area:'upper',title:'Chest and triceps',slots:[quickPress,triceps]},
+  {id:'short-pull',area:'upper',title:'Back and biceps',slots:[quickRow,biceps]},
+  {id:'short-lower',area:'lower',title:'Lower-body strength',slots:[squatSlot,hingeSlot]},
+].map(t=>({...t,kind:'strength'}));
 const pairedTemplates=[
   {id:'legs-back',area:'full',title:'Legs and back',slots:[squatSlot,hingeSlot,quickRow]},
   {id:'chest-arms',area:'upper',title:'Chest and arms',slots:[quickPress,biceps,triceps]},
@@ -337,7 +345,8 @@ function build(template,ctx) {
   const lower=template.area==='lower' || template.area==='full';
   const used=new Set();
   const pick=(choices,offset=0)=>{
-    const id=rotate(choices,offset).find(id=>allowed.has(id) && !used.has(id));
+    const eligible=rotate(choices,offset).filter(id=>allowed.has(id) && !used.has(id));
+    const id=eligible.find(id=>usesEquipment(catalog[id],ctx.request.includeGear)) || eligible[0];
     if (id) used.add(id);
     return id;
   };
@@ -440,6 +449,8 @@ export function validateWorkout(session,ctx) {
       blocks.some(b=>!Number.isInteger(b.minutes) || b.minutes<=0 || !b.moves?.length) ||
       blocks.reduce((n,b)=>n+b.minutes,0)!==minutes) return false;
   const seen=new Set();
+  if (ctx.request.includeGear && !blocks.slice(1,-1).some(b=>b.moves.some(m=>
+    usesEquipment(catalog[m.id],ctx.request.includeGear)))) return false;
   if (template.paced && (blocks.length!==3 || JSON.stringify(blocks[1])!==JSON.stringify(template.paced))) return false;
   if (template.kind==='run' && JSON.stringify(blocks)!==JSON.stringify(build(template,ctx)?.blocks)) return false;
   if (template.coreFinisher) {
@@ -540,6 +551,8 @@ export function sessionGate({profile,day,request,injuries=[],today}) {
     return {code:'time',message:'I need at least 6 minutes for the core block and 6 for the warm-up and cooldown. I can add strength with 17 minutes total.'};
   if (!request.upperCore && conditioningMode(profile)==='off' && ['wod','hybrid'].includes(request.kind))
     return {code:'no_wods',message:'Your preferences exclude WODs. Choose a strength or mobility workout, or update your training preferences.'};
+  if (request.includeGear && !profile.equipment?.includes(request.includeGear))
+    return {code:'equipment',message:'Your saved equipment doesn’t include '+request.includeGear+'. Add it in Settings first, or tell me what else you can use.'};
   if (request.gear?.some(id=>!profile.equipment?.includes(id))) return {code:'equipment',message:'Add the new equipment in Settings first, or ask for a bodyweight workout.'};
   if (timeBudget(profile,request)<10) return {code:'time',message:'The shortest routine takes 10 minutes, more than the time available.'};
   if (request.targets && timeBudget(profile,request)<6+3*request.targets.length)
@@ -566,7 +579,8 @@ export function generateWorkoutCandidates(input) {
   const pool=request.targets ? goalTemplates(request,athlete.allowed) : request.pair ? !paired ? [] : [{...paired,kind:'strength',
     slots:budget>=6+3*(reduced || athlete.beginner?4:5) ? paired.slots :
       paired.id==='legs-back' ? [squatSlot,quickRow] : [quickPress,biceps]}] : upright?templates.map(uprightMobility):templates;
-  let choices=pool.filter(t=>t.id==='restore-full' ? fullRecovery(request) :
+  const tryPairs=request.includeGear && request.kind==='strength' && !request.targets && !request.pair && !request.upperCore;
+  let choices=(tryPairs?[...pool,...gearPairs]:pool).filter(t=>t.id==='restore-full' ? fullRecovery(request) :
     (request.kind?t.kind===request.kind:t.kind!=='mobility') &&
     !(mode==='off' && ['wod','hybrid'].includes(t.kind)) &&
     !(mode==='only' && !request.kind && t.kind!=='wod') &&
@@ -590,6 +604,10 @@ export function generateWorkoutCandidates(input) {
   if (budget>=31 && !reduced && !athlete.beginner && [overhead,pulldown].every(s=>s.ids.some(id=>athlete.allowed.has(id)))) {
     choices=choices.map(t=>t.id==='upper'?{...t,slots:[pressSlot,rowSlot,overhead,pulldown,coreSlot]}:t);
   }
+  if (request.includeGear==='dumbbells') {
+    // A one-arm row can be performed without a bench.
+    choices=choices.map(t=>({...t,slots:t.slots.map(s=>s===rowSlot?quickRow:s)}));
+  }
   if (request.kind==='modified') {
     const original=day.blocks.filter(b=>!b.has_gps && !b.is_amrap && /main|strength|accessor/i.test(b.name))
       .flatMap(b=>b.exercises.map(e=>catalog[e.exercise_id])).filter(e=>e && athlete.allowed.has(e.id) &&
@@ -603,6 +621,17 @@ export function generateWorkoutCandidates(input) {
   const buildValid=templates=>templates.map(t=>build(t,ctx)).filter(s=>s && validateWorkout(s,ctx));
   const standalone=request.kind==='wod' && !request.upperCore;
   let valid=standalone && (reduced || athlete.beginner)?[]:buildValid(choices);
+  if (tryPairs && valid.some(s=>!s.id.startsWith('short-')))
+    valid=valid.filter(s=>!s.id.startsWith('short-'));
+  // For an equipment change to an already saved finisher, try a clearly
+  // labelled alternative if upper-body work would repeat nearby training.
+  if (!valid.length && request.savedFinisher && request.includeGear && request.upperCore &&
+      !request.noLegs && !request.legs && !request.edit && !request.untimed &&
+      mode!=='off' && mode!=='only' && day.blocks.some(b=>b.name===bellyBurner)) {
+    ctx.templates=[{id:'lower-core',kind:'hybrid',area:'lower',title:'Lower body + Belly Burner',
+      slots:[squatSlot,hingeSlot],coreFinisher:true}];
+    valid=buildValid(ctx.templates);
+  }
   if (standalone) {
     // Never turn an easy request into a jump-heavy circuit. A standard
     // request can also use this format when all mixed circuits conflict.
@@ -648,7 +677,7 @@ export function generateWorkoutCandidates(input) {
     return generateWorkoutCandidates({...input,request:{...request,kind:null,easy:true}});
   // Generic replacement requests can fall back to mobility if every training
   // candidate would repeat a neighboring session. Never silently change a named goal.
-  if (!valid.length && !request.kind && !request.focus)
+  if (!valid.length && !request.kind && !request.focus && !request.includeGear)
     return generateWorkoutCandidates({profile,day,request:{...request,kind:'mobility'},history,injuries,today});
   if (request.kind!=='modified' && request.kind!=='mobility' && !request.upperCore) {
     // Compare work, ignoring ordering and changes to the warm-up or title.

@@ -2,6 +2,10 @@
 
 **Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 105 on January 1, 2027 at 11:23 a.m. Eastern. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
 
+## Pending iPhone check after build 105
+
+The equipment and keyboard fixes are absent from build 105. On a later build, use a profile with dumbbells and an unstarted Upper Mobility + Belly Burner workout. Reopen Charlie and send “I want to use dumbbells” with the on-screen button. Send “I want dumbbells in my workout” with the keyboard Send key. Check that the conversation expands above the keyboard, both controls dismiss it, and each message appears once. Check for actual dumbbell lifts in the preview, the core finisher and a clear explanation of any change in focus. Confirm once, verify the saved exercises on Workout, then Undo. Repeat without dumbbells in Settings and check that Charlie explains the equipment limit.
+
 ## App Review and internal TestFlight · build 105
 
 - Apple received submission `e69e4a49-a1d3-4fd9-9c88-f54a861023b9` at `2027-01-01T16:23:36.165Z`. The submission, iOS listing and both monthly subscriptions returned `WAITING_FOR_REVIEW`. The submission includes the app, Pro monthly, Elite monthly and their subscription group. Release is `MANUAL`. Build 103 was withdrawn and its submission closed. Build 104 stayed on Expo.

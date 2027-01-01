@@ -172,6 +172,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
   let dialog,shared;
   const reports=[];
   const native={StyleSheet:{create:x=>x},TouchableOpacity:'button',TextInput:'input',Text:'text',Platform:{OS:'ios'},
+    Keyboard:{dismiss(){},addListener:()=>({remove(){}})},
     Switch:'switch',Share:{share:async({message})=>{shared=message;}},
     Alert:{alert:(title,body,buttons)=>{dialog={title,body,buttons};}}};
   let index=0,slots=[],workout=original,refresh=0,calls=0;
@@ -193,7 +194,7 @@ async function testChatSwap({day,message,original,tomorrow,later,blocked=false})
     clearPendingCoachMessage:()=>{state.pendingCoachMessage=null;}};
   class Tuesday extends Date {constructor(...args){super(...(args.length?args:[tuesday+'T12:00:00']));}}
   const deps={
-    'react':react,'react-native':native,
+    'react':react,'react-native':native,'react-native-safe-area-context':native,
     '../store/useSubscriptionStore':{default:selector=>selector({tier:'pro'})},
     '../store/useWorkoutStore':{__esModule:true,default:{getState:()=>state}},
     '../data/coachReports':{sendCoachReport:async(preview,includeText)=>{

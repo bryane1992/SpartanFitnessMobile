@@ -56,7 +56,12 @@ const React={
     screen.effects.push(()=>{prev[i]?.cleanup?.();prev[i]={cleanup:fn(),deps}});
   },
 };
-const native=new Proxy({__esModule:true,Dimensions:{get:()=>({width:375,height:800})},StyleSheet:{create:o=>o},Platform:{OS:'ios'},
+const keyboard={
+  events:new Map(),dismissals:0,
+  addListener(event,cb){this.events.set(event,cb);return {remove:()=>this.events.delete(event)};},
+  dismiss(){this.dismissals++;this.events.get('keyboardWillHide')?.();},
+};
+const native=new Proxy({__esModule:true,Keyboard:keyboard,Dimensions:{get:()=>({width:375,height:800})},StyleSheet:{create:o=>o},Platform:{OS:'ios'},
   PanResponder:{create:opts=>({panHandlers:opts})},AppState:{addEventListener:()=>({remove(){}})},Alert:{alert:(...args)=>log('ALERT',...args)}},
   {get:(obj,k)=>k in obj?obj[k]:k});
 const mod=def=>({__esModule:true,default:def});
@@ -163,4 +168,4 @@ async function alternatives(view,id){
     await flatten(list.renderItem({item})).find(n=>n.type==='TouchableOpacity'&&text(n).startsWith(name)).props.onPress();await settle();view.draw();
   }};
 }
-module.exports={start,chat,workout,stats,lift,alternatives,db,sql,storage,state,day,work,rows,summary,load,log,settle,text,tick,setTime,assert,payloads,fixtures};
+module.exports={start,chat,workout,stats,lift,alternatives,db,sql,storage,state,day,work,rows,summary,load,log,settle,text,tick,setTime,assert,payloads,fixtures,keyboard};

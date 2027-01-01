@@ -1,7 +1,7 @@
 // Only the user's words and validated, date-scoped constraints enter here.
 // A temporary equipment list can narrow the saved profile, never add gear.
 const equipment=[
-  ['dumbbells',/\b(?:dumbbells?|dbs?)\b/i],
+  ['dumbbells',/\b(?:dum{1,2}b?[ -]?bel{1,2}s?|dbs?)\b/i],
   ['bench',/\bbench(?:es)?\b/i],
   ['squat_rack',/\b(?:squat |power )?racks?\b/i],
   ['barbell',/\bbarbells?\b/i],
@@ -12,6 +12,31 @@ const equipment=[
   ['pull_up_bar',/\bpull[ -]?up bars?\b/i],
   ['rings',/\brings\b/i]
 ];
+
+// "I have dumbbells" describes availability. "Use dumbbells" requires a
+// working movement with them. Only an explicit "only" restricts other gear.
+const implementsById={dumbbells:'dumbbell',kettlebell:'kettlebell',barbell:'barbell',
+  machines:'machine',cables:'cable',bands:'band'};
+export function usesEquipment(ex,id) {
+  const kit=implementsById[id];
+  return !!kit && !!ex?.equipment_required?.includes(kit);
+}
+
+function equipmentUse(text) {
+  const matches=equipment.filter(([id,pattern])=>implementsById[id] && pattern.test(text));
+  if (matches.length!==1) return;
+  const [id,pattern]=matches[0];
+  const phrase=text.toLowerCase().replace(pattern,'KIT').replace(/[’]/g,"'")
+    .replace(/[,.?!]/g,' ').replace(/\s+/g,' ').trim();
+  if (/\b(?:without|not|never|no|avoid|skip|exclude|instead of|rather than|can't|don't|cannot|yesterday|why|compare|injury|unavailable|taken|busy)\b/.test(phrase)) return;
+  const simple=phrase.replace(/^(?:(?:actually|please|today|coach) )+/,'')
+    .replace(/(?: (?:today|please|instead|coach|for today))+$/,'')
+    .replace(/ (?:in|into|to|for|with) (?:(?:my|the|this|today's|our) )?(?:workout|session|routine|it|that)$/,'');
+  if (/^(?:(?:i want|i'd like|i would like|can we|can i|could we|could i|let's|can you|could you|i prefer|i need) )?(?:to )?(?:just |only )?(?:(?:use|try|include|add|incorporate|work in|switch to|train with|work out with|put in) )?(?:my |some |the |a pair of )?KIT(?: only)?$/.test(simple))
+    return {id,standalone:true};
+  if (/\b(?:use|using|include|add|incorporate|train with|work out with|i want|i prefer) (?:the |my |some )?KIT\b|\bKIT[ -](?:only |strength )?(?:workout|routine|session|wod)\b|\b(?:workout|session|routine|wod) with (?:my |some )?KIT\b/.test(phrase))
+    return {id,standalone:false};
+}
 
 export function sessionLimits(text,profile,prior={}) {
   let gear=prior.bodyweight ? [] : prior.gear;
@@ -28,7 +53,7 @@ export function sessionLimits(text,profile,prior={}) {
       const match=pattern.exec(clause);
       if (!match) continue;
       const before=clause.slice(0,match.index),after=clause.slice(match.index+match[0].length);
-      if (/\b(?:no|without|avoid|skip|lost|took|can['’]?t use|no access to) (?:any |the |my |a )?$/i.test(before) ||
+      if (/\b(?:no|without|avoid|skip|lost|took|can['’]?t use|no access to|(?:don['’]?t|do not) (?:want(?: to use)?|use)) (?:any |the |my |a )?$/i.test(before) ||
           /^\s*(?:is |are |was |were |got )?(?:packed|busy|taken|gone|occupied|unavailable|broken|in use|not available)\b/i.test(after)) blocked.add(id);
       else if (/\b(?:only|just)(?: use| have| got| using| with)? (?!\d)|\b(?:limited|stick) to\b|\bonly\b(?:\s+today)?\s*$/i.test(
         clause.replace(/\b(?:only|just)(?: have| got)? \d+ ?(?:m|mins?|minutes?)\b/gi,'')) &&
@@ -38,7 +63,13 @@ export function sessionLimits(text,profile,prior={}) {
   if (only.size) gear=[...only];
   if (blocked.size) gear=(gear || profile?.equipment || []).filter(id=>!blocked.has(id));
   if (bodyweight) gear=[];
-  return {changed:full || !!(blocked.size || only.size || bodyweight || denied.size!==(prior.omit?.length || 0)),
+  const use=equipmentUse(text);
+  const include=use && !blocked.has(use.id) && !bodyweight ? use : null;
+  // A new explicit request can revise a previous equipment-only preview.
+  // Keep narrower limits when the requested implement already fits.
+  if (include && gear && !gear.includes(include.id) && !only.size) gear=[include.id];
+  return {changed:full || !!(include || blocked.size || only.size || bodyweight || denied.size!==(prior.omit?.length || 0)),
+    include,
     blocked,limits:{...(gear?.length?{gear}:gear?{bodyweight:true}:{}),...(denied.size?{omit:[...denied]}:{})}};
 }
 
