@@ -29,6 +29,36 @@ module.exports=async function assessmentChecks({load,sql,storage}) {
     assert(!menu({...active,floor:'avoid'}).has(id),id+' violates no floor');
   }
   const ready={...active,handstandPushUps:'yes',pistolSquats:'yes'};
+  const {bodyweightSplit,bodyweightDose,strengthMinutes}=load('../src/core/bodyweightStrength');
+  const split=(p,weekdays,avoid=-1,exclusions=[])=>bodyweightSplit(p,capacity(p),
+    [...menu(p.assessment,p.experience,exclusions)].map(id=>({id})),weekdays.map(()=>({})),weekdays,avoid);
+  const weekend=[0,5,6];
+  assert.deepEqual(split({...profile,weight:145},weekend),split({...profile,weight:310},weekend));
+  assert.deepEqual(split(profile,weekend).map(d=>d.bodyweightFocus),['lower','lower','upper']);
+  assert.deepEqual(split(profile,weekend,0).map(d=>d.bodyweightFocus),['upper','upper','lower']);
+  assert(!split(profile,weekend,-1,['overhead']).some(d=>d.primary_patterns.includes('vertical_push')));
+  for (const assessment of [ready,{...active,push:'some'},{...active,recent:'break'},{...active,floor:'avoid'}])
+    assert.equal(split({...profile,assessment},weekend),null);
+  assert.equal(split({...profile,experience:'beginner'},weekend),null);
+  assert.equal(split({...profile,workoutStyles:['bodyweight','hybrid']},weekend),null);
+  assert.equal(strengthMinutes([{sets:2,reps:'8',rest:'45-60s'}],25),3);
+  assert.deepEqual(bodyweightDose('push_ups',false,60),{sets:3,reps:8});
+  assert.deepEqual(bodyweightDose('push_ups',true,60),{sets:2,reps:6});
+  // Check all weekly calendars with at least one day off. Pin each possible
+  // no-legs date in turn, including streaks that cross a week boundary.
+  const options=[...menu(active)].map(id=>({id}));
+  for (let mask=1;mask<127;mask++) {
+    const weekdays=[0,1,2,3,4,5,6].filter(i=>mask & (1<<i));
+    for (const avoid of [-1,...weekdays]) {
+      const days=bodyweightSplit(profile,capacity(profile),options,weekdays.map(()=>({})),weekdays,avoid);
+      for (const [i,day] of weekdays.entries()) {
+        if (day===avoid) assert.equal(days[i].bodyweightFocus,'upper');
+        const next=days[weekdays.indexOf((day+1)%7)];
+        if (next) assert(!next.primary_patterns.some(p=>days[i].primary_patterns.includes(p)));
+        else if (day!==avoid && !weekdays.includes((day+6)%7)) assert.equal(days[i].bodyweightFocus,'full');
+      }
+    }
+  }
   const skills=[
     ['handstandPushUps','handstand_push_ups',{push:'few'},'pike_push_ups','10','2'],
     ['pistolSquats','pistol_squats',{squat:'support'},'air_squats','5 ea','2 ea'],

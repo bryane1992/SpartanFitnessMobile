@@ -22,11 +22,17 @@ The separate [plan review](INDEPENDENT_PLAN_REVIEW.md) documents the initial def
 
 [Logging review](LOGGING_REVIEW.md) covers the 22 initial failed assertions and the corrections. In the 150 lb bench fixture, logging two reps against a ten-rep target results in 120 lb. Two complete successes at 120 lead to 125. The app keeps the first earned date on ties. A failed rep cannot earn a heavier record. Charlie answers supported PR questions locally, including the date, without putting the full local answer into the next cloud request. Compare only the same run distance or a comparable WOD format and scaling.
 
+### Equipment-free strength
+
+Heavy Park reported 11 or more comfortable push-ups, free squats, floor access and recent training. The original generator left 117 of 264 training days with one main exercise, sometimes assigning 25 minutes to two sets of eight push-ups. The revised plans have no single-exercise main blocks for this athlete. Across Heavy Park and Park Advanced, the audit checks 589 sessions for at least two main patterns, at least five working sets outside deloads, reduced deload sets and separation of upper and lower work on consecutive dates. These thresholds apply to the unrestricted advanced test cases. The 310 lb beginner comparison retained the same movements and sets on all 239 days.
+
+The split tests cover all 126 weekly calendars with one to six training dates, including Sunday to Monday and each possible weekday restriction. The generator estimates time from reps, rest and transitions. In the four-week example, the first Tuesday takes an estimated 24 minutes of the available hour. Both main exercises are presses. This equipment-free menu has no loaded pulling exercise.
+
 ## What Charlie can offer
 
 The LEG SIEGE case now produces a preview for a 30-minute easy WOD in the tested hybrid profile. Warm-up and cooldown each take three minutes. The 24-minute interval block alternates movement and recovery. The test checks the Today screen, timer stations, other dates, confirmation, reopen and Undo. It also tests the three actual parsed response shapes from the model comparison, including a missed intensity preference.
 
-Across all days, 231 WOD requests and 197 run requests had exact previews. The rules blocked 280 WOD and 190 run requests, including preference restrictions and protected workouts. Another 29 WOD and 153 run requests had no matching candidate around nearby training or movement limits. The planner keeps these as misses. For compatible requests Charlie can separately offer ten minutes of mobility, labeled as an alternative. Two conversations verify accepting and undoing the alternative. These two examples do not establish coverage for every unmatched request.
+Across all days, 231 WOD requests and 201 run requests had exact previews. The rules blocked 280 WOD and 190 run requests, including preference restrictions and protected workouts. Another 29 WOD and 149 run requests had no matching candidate around nearby training or movement limits. The planner keeps these as misses. For compatible requests Charlie can separately offer ten minutes of mobility, labeled as an alternative. Two conversations verify accepting and undoing the alternative. These two examples do not establish coverage for every unmatched request.
 
 ### Independent prompts
 

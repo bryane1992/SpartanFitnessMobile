@@ -26,6 +26,10 @@ function inspect(plan,catalog,{weekday,addDays},{plannedSegments,wodStations,wod
   const {id,profile:p,days,weeks}=plan, a=p.assessment;
   const style=p.workoutStyle, start=p.planStartDate;
   const onlyRuns=style==='running' || style==='bodyweight' && /running only/i.test(p.additionalNotes);
+  const trainedBodyweight=style==='bodyweight' && !onlyRuns && !p.hasRaceDate &&
+    ['advanced','elite'].includes(p.experience) && a.recent==='active' && a.push==='many' &&
+    a.floor==='ok' && a.squat==='free' && a.walk==='long' && !p.exclusions.length &&
+    a.pistolSquats!=='yes' && a.handstandPushUps!=='yes' && !p.returnWeeks;
   const gear=new Set(['bodyweight',...p.equipment,...p.equipment.map(x=>aliases[x])]);
   const stats={id,weeks,sessions:0,blocks:0,exercises:0,runs:0,wods:0,emoms:0,liftDays:0,practiceDays:0,workMovements:0};
   const errors=[],review=[],movements=new Set(),loads=new Map();
@@ -73,6 +77,22 @@ function inspect(plan,catalog,{weekday,addDays},{plannedSegments,wodStations,wod
     week.runs+=Number(run);week.wods+=Number(wod);
     week.mainSets+=main.reduce((sum,e)=>sum+parseInt(e.sets,10),0);
     const mainIds=main.map(e=>e.id);
+    if (trainedBodyweight && !run && !wod) {
+      const light=/deload/i.test(d.title);
+      const sets=main.reduce((n,e)=>n+parseInt(e.sets,10),0);
+      const patterns=new Set(main.map(e=>catalog[e.id]?.pattern));
+      const pressing=id=>/push/.test(catalog[id]?.pattern);
+      const push=main.find(e=>e.id==='push_ups');
+      const block=work.find(b=>b.name==='MAIN LIFTS');
+      if (patterns.size<2 || sets<(light?3:5) || !light && push && parseInt(push.sets,10)<3)
+        issue(errors,'sparseBodyweightStrength',date,main.map(e=>[e.id,e.sets]));
+      if (light && main.some(e=>parseInt(e.sets,10)>2))
+        issue(errors,'bodyweightDeload',date,sets);
+      if (previousMain.some(id=>mainIds.some(other=>pressing(id)===pressing(other))))
+        issue(errors,'consecutiveBodyweightGroup',date,[previousMain,mainIds]);
+      if (block && (block.minutes>sets*2.5 || main.some(e=>!e.rest)))
+        issue(errors,'bodyweightBlockTime',date,[sets,block.minutes]);
+    }
     const repeat=mainIds.filter(x=>previousMain.includes(x));
     if (repeat.length) issue(review,'sameMainLiftConsecutiveDates',date,repeat);
     previousMain=mainIds;

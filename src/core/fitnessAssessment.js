@@ -44,7 +44,7 @@ export function compatible(ex,c,omit,experience) {
   const id=ex.id;
   if (id==='pvc_pass_throughs') return false; // No PVC equipment selector.
   if (omit.has('jumping') && jumping.test(id)) return false;
-  if (omit.has('overhead') && /arnold_press|jerk|snatch|overhead|shoulder_press|push_press|thruster|wall_balls|pass_throughs|ball_slams/.test(id)) return false;
+  if (omit.has('overhead') && /arnold_press|jerk|snatch|overhead|shoulder_press|push_press|thruster|wall_balls|pass_throughs|ball_slams|pike_push|handstand/.test(id)) return false;
   if (omit.has('olympic_lift') && /snatch|jerk|clean/.test(id)) return false;
   if (omit.has('running') && /(^|_)run($|_)|sprint|easy_jog|strides|a_skips/.test(id)) return false;
   if (c.avoidFloor && (floor.test(id) || id==='turkish_getup' || id==='seated_calf_stretch')) return false;
