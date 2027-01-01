@@ -25,6 +25,8 @@ export async function finishLoggedSets(dayId,planId,adaptive) {
   await queue.get(account);
   if (account!==activeAccount()) throw Error('Account changed');
   const db=await getDatabase();
+  if (!await db.getFirstAsync('SELECT id FROM plan_days WHERE id=? AND plan_id=?',[dayId,planId]))
+    throw Error('Workout changed');
   const rows=await db.getAllAsync(query+
     "WHERE d.id=? AND d.plan_id=? AND d.is_rest_day=0 AND e.is_completed=0 AND e.logged_sets IS NOT NULL "+
     "AND COALESCE(e.actual_reps,'') NOT IN ('','SKIP')",[dayId,planId]);
@@ -110,7 +112,9 @@ export function saveTrainingLog(id,change,adaptive) {
     let result;
     await db.withTransactionAsync(async()=>{
       const row=await db.getFirstAsync(query+'WHERE e.id=?',[id]);
-      if (!row || (change.expected && row.exercise_id!==change.expected) || (change.planId && change.planId!==row.plan_id)) throw Error('Exercise changed');
+      // A stale blur has nothing to write. Resolve it as an ignored edit so it
+      // cannot poison the next completion. Real storage errors still reject.
+      if (!row || (change.expected && row.exercise_id!==change.expected) || (change.planId && change.planId!==row.plan_id)) return;
       const wasDone=!!row.is_completed;
       if (change.sets) {
         const summary=setSummary(change.sets);

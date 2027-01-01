@@ -17,6 +17,7 @@ import {
   searchExercises as dbSearchExercises,
 } from '../data/database';
 
+let historyRequest=0;
 const usePerformanceStore = create((set, get) => ({
   // Quick stats
   completedWorkouts: 0,
@@ -53,6 +54,7 @@ const usePerformanceStore = create((set, get) => ({
   loadDashboard: async () => {
     set({ isLoading: true });
     try {
+      const wods=getWodProgression().catch(() => []);
       const [workoutStats, runStats, prs, runs, gains, weekly, liftDeltas, runProg,
              wodProg, wodSt, custom, weeklySumm, muscleVol] = await Promise.all([
         getWorkoutStats(),
@@ -63,8 +65,8 @@ const usePerformanceStore = create((set, get) => ({
         getWeeklyProgress(),
         getWeekOverWeekLifts().catch(() => []),
         getRunProgression().catch(() => []),
-        getWodProgression().catch(() => []),
-        getWodStats().catch(() => ({ totalPlanWods: 0, totalLibraryWods: 0, bestAmrap: null, recentScores: [] })),
+        wods,
+        wods.then(rows=>getWodStats(rows)).catch(() => ({ totalPlanWods: 0, totalLibraryWods: 0, bestAmrap: null, recentScores: [] })),
         getCustomSessions(10).catch(() => []),
         getWeeklyActivitySummary().catch(() => ({ planSessions: 0, customSessions: 0, customCardioMinutes: 0 })),
         getMuscleGroupVolume(8).catch(() => ({ plan: [], custom: [] })),
@@ -111,18 +113,22 @@ const usePerformanceStore = create((set, get) => ({
 
   // Unified exercise history — plan + custom merged
   loadExerciseHistory: async (exerciseId) => {
-    set({ isLoadingExercise: true, selectedExerciseId: exerciseId });
+    const request=++historyRequest;
+    set({ isLoadingExercise: true, selectedExerciseId: exerciseId, selectedExerciseHistory: [] });
     try {
       const history = await getUnifiedExerciseHistory(exerciseId);
+      if (request!==historyRequest || get().selectedExerciseId!==exerciseId) return;
       set({ selectedExerciseHistory: history, isLoadingExercise: false });
     } catch (e) {
+      if (request!==historyRequest) return;
       console.error('Error loading exercise history:', e);
       set({ isLoadingExercise: false });
     }
   },
 
   clearExerciseHistory: () => {
-    set({ selectedExerciseId: null, selectedExerciseHistory: [], exerciseSearchResults: [] });
+    historyRequest++;
+    set({ selectedExerciseId: null, selectedExerciseHistory: [], exerciseSearchResults: [], isLoadingExercise:false });
   },
 }));
 

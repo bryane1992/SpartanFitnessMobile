@@ -62,6 +62,10 @@ async function main() {
   let c=await chat();
   for (const [msg,intent] of [
     [message,null],
+    // Parsed responses to this wording with the three-item example gym.
+    [message,{intent:'session',kind:'wod',minutes:30,gear:['dumbbells','barbell','bench']}],
+    [message,{intent:'session',kind:'wod',minutes:30,easy:true,gear:['dumbbells','barbell','bench']}],
+    [message,{intent:'session',kind:'wod',minutes:30,easy:true}],
     ['Can I get an easy WOD today? I have half an hour.',{intent:'session',kind:'modified',minutes:30}],
     ['Swap today’s workout for a light WOD. 30 minutes.',{intent:'swap_days',source:orig.date}],
     ['Could we try a WOD, 30 mins, nothing intense?',{intent:'clarify',reason:'exercise'}],
@@ -95,7 +99,7 @@ async function main() {
   await c.tap('UNDO');
   assert.deepEqual(await read(),orig);
   assert.deepEqual(await neighbors(),before);
-  pass('LEG SIEGE, five requests, offline and incorrect model routes, preview, reopen, Today timer and full Undo');
+  pass('LEG SIEGE, eight requests, offline and incorrect model routes, preview, reopen, Today timer and full Undo');
 
   // Even malformed provider output must not expose the old WOD actions
   // if the athlete subsequently mentions pain.
@@ -103,13 +107,15 @@ async function main() {
   global.fetch=async()=>Response.json({content:[{text:'{invalid'}]});
   try {
     check(await c.send(message));
+    global.fetch=async()=>Response.json({error:'Claude API error: provider unavailable'},{status:400});
+    check(await c.send(message));
     global.fetch=async()=>Response.json({content:[{text:'{"intent":"clarify","reason":"symptoms"}\n\nExtra prose'}]});
     const blocked=await c.send('I have sharp shoulder pain. Can we just swap out muscle ups?');
     assert.equal(blocked.diagnostic.intent,'injury');
     assert.equal(blocked.options.length,0);
     assert.deepEqual(await read(),orig);
   } finally {global.fetch=offline;}
-  pass('Malformed model replies still permit the safe WOD preview and clear it on pain');
+  pass('Malformed model replies and upstream billing errors allow the safe WOD preview and clear it on pain');
 
   const request=workoutRequest(message);
   const base={profile,day:orig,today:orig.date,request};

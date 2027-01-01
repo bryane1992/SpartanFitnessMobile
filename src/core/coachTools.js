@@ -1,4 +1,4 @@
-import {getDatabase,getActiveInjuries,getWorkoutForDate,savePlanBlock,savePlanExercise} from '../data/database';
+import {getDatabase,getActiveInjuries,getWorkoutForDate,savePlanBlock,savePlanExercise,updateBlockRunType} from '../data/database';
 import {addDays} from './planDates';
 import {generateWorkoutCandidates} from './sessionEngine';
 import {trainingCatalog} from './trainingCatalog';
@@ -84,6 +84,7 @@ export async function replaceSession(ctx,action,profile,db) {
   await db.runAsync('DELETE FROM plan_blocks WHERE plan_day_id=?',[day.id]);
   for (const [i,b] of current.blocks.entries()) {
     const id=await savePlanBlock({planDayId:day.id,sortOrder:i,name:b.name,type:b.type,timeCap:b.minutes+' min',isAmrap:b.timed,hasGps:b.gps});
+    if (b.gps) await updateBlockRunType(id,b.type);
     for (const [j,m] of b.moves.entries()) {
       await savePlanExercise({planBlockId:id,exerciseId:m.id,sortOrder:j,sets:m.sets,reps:m.reps,weight:m.weight,rest:m.rest,notes:m.notes});
     }

@@ -46,7 +46,16 @@ function sanitizeInput(text, maxLen = 500) {
 export function intentPayload(messages,context,tier='free') {
   const recent=messages.slice(-8).map(m=>({role:m.role,content:sanitizeInput(m.content,m.role==='user'?1500:1600)}));
   if (recent.at(-1)?.role!=='user' || messages.at(-1)?.content?.length>1500) return null;
-  const header=buildContextInner(context);
+  // The model sees an incomplete calendar and equipment inventory. Make the
+  // boundary between an omitted constraint and an explicit limit unambiguous.
+  const header=buildContextInner(context)+
+    '\nReply with one JSON object. Omit all unspecified fields. No nulls. Symptoms take precedence.'+
+    '\nSession fields ONLY: intent, kind, minutes, gear, easy, focus, noLegs, noUpper, targets, approaches. No date or target. Never invent targets or minutes.'+
+    '\nExamples: {"intent":"session","kind":"any","gear":[]} for a new bodyweight routine. {"intent":"session","kind":"strength","gear":["dumbbells"]} for dumbbells only.'+
+    '\nExchanges use swap_days. Today counts if included in the next two training days. Resolve relative day names from the calendar. Omit target for open-ended trades.'+
+    '\nUse {"intent":"followup","choice":2} for a reference to the second displayed option, never reconstruct the workout. Do not infer a rest preference from fatigue.'+
+    '\nPain in any language, numbness, tingling, loss of function or sudden injury use {"intent":"injury"}. Reserve symptoms clarification for genuinely ambiguous descriptions.'+
+    '\nFor a clearly named lift, load too high means lighter, not fewer reps. Use both explicit dates in swap questions even if a workout nickname sounds wrong. Do not infer a different date from a nickname.';
   while (recent.length) {
     const first=recent.find(m=>m.role==='user');
     if (!first) return null;
@@ -83,7 +92,7 @@ export async function requestCoachIntent(messages,context,tier='free',onFallback
     const result=await response.json().catch(()=>null);
     if (!result) return fallback('invalid_response');
     if (result.stop_reason==='max_tokens') return fallback('truncated');
-    const intent=parseIntent(result.content?.[0]?.text);
+    const intent=parseIntent(result.content?.[0]?.text,context.workout?.date);
     if (!intent) return fallback('no_valid_intent');
     if (intent?.intent==='answer') intent.message=stripMarkdown(intent.message);
     return intent;

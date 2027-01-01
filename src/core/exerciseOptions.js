@@ -46,7 +46,10 @@ export function easierOptions(row,options,profile) {
 // Preserve the original ceiling and apply the same ability limits as the
 // planner. Recompute on the phone at save time instead of accepting model doses.
 export function scaledDose(row,id,profile) {
-  const sets=parseInt(row.sets,10),reps=Number(row.reps);
+  // Existing pistol squat sets use "5 ea". A bilateral replacement keeps
+  // the lower per-leg count. Other timed or distance formats stay excluded.
+  const perLeg=row.exercise_id==='pistol_squats' && /^(\d+) ea$/.exec(row.reps);
+  const sets=parseInt(row.sets,10),reps=Number(perLeg ? perLeg[1] : row.reps);
   if (!(sets>0 && Number.isInteger(reps) && reps>0)) return null;
   const dose=startingDose(id,capacity(profile || {}),1,Math.min(2,sets),Math.min(6,reps));
   return {sets:dose.sets+'x'+dose.reps,reps:String(dose.reps)};

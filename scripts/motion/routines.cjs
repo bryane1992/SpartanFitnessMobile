@@ -136,6 +136,10 @@ define('barbell_row db_row db_reverse_fly db_seal_row chest_supported_row','back
       return {hand:h,pole:[-.96,s*.43,.9]};
     };
   },-26,20);
+routines.db_row.instructions=[
+  'Brace your free hand on a bench or your front thigh.',
+  'Keep your torso steady. Row to your hip and lower slowly.',
+];
 define('incline_bench db_bench_press db_incline_press close_grip_bench floor_press db_floor_press db_fly skull_crushers','chest','triceps',
   'Keep the shoulders supported.','Control the return above the chest.',ctx=>{
     const {id,p,bench,bar,db,q}=ctx;

@@ -213,7 +213,16 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
   } else if (requestedSession && (ctx.profile || requestedSession.kind==='mobility')) {
     // Preserve recent constraints if the athlete asks for a different session.
     const intent=prior.length ? workoutRequest(text,prior.join(' ')) : requestedSession;
-    const candidates=await proposeWorkouts(ctx,intent?.kind==='mobility'?{...intent,offerLegMobility:true}:intent);
+    let candidates=await proposeWorkouts(ctx,intent?.kind==='mobility'?{...intent,offerLegMobility:true}:intent);
+    let alternative='';
+    // A missed template is different from a blocked day. Only offer a
+    // separate, clearly labelled option if all the original gates pass.
+    if (!candidates.length && ['wod','run'].includes(intent?.kind) && !intent.upperCore && !intent.edit &&
+        !intent.focus && !intent.noUpper && !intent.noLegs && !sessionBlocker({...ctx,day:workout,request:intent})) {
+      candidates=await proposeWorkouts(ctx,{kind:'mobility',minutes:intent.minutes,bodyweight:true,omit:intent.omit});
+      if (candidates.length) alternative='I couldn’t fit '+(intent.kind==='run'?'a run':'a WOD')+
+        ' around nearby workouts and your movement limits. I can offer 10 minutes of mobility instead. You can also tap “Swap days”.\n\n';
+    }
     if (!candidates.length) {
       const why=requestedSession.kind==='mobility' ? unavailable(ctx,intent) :
         sessionBlocker({...ctx,day:workout,request:intent}) ||
@@ -223,7 +232,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
           intent?.pair ? 'I couldn’t fit both muscle groups with today’s time, equipment and neighboring workouts. Try a single area or a different time limit.' :
           intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
           intent?.kind==='wod'?'I need at least two compatible movements for a WOD without repeating nearby training. Tap “Recovery workout” for a lighter option or “Swap days” to move this session.' :
-          'I can’t fit that session into the time, equipment and adjacent workouts available.');
+          'I can’t fit that session around your limits and nearby workouts. Tap “Recovery workout” for gentle movement or “Swap days” to check another date.');
       return {content:why+' Nothing changed.',blockCode:ctx.blockCode || sessionGate({...ctx,day:workout,request:intent})?.code || 'no_candidate',options:[]};
     }
     sessionReply=true;
@@ -234,7 +243,8 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       best.kind==='mobility' && !intent.kind ? 'I’d keep training light given your schedule. ' :
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
       intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
-    response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
+    response={options:sessionOptions(ctx),message:alternative ? alternative+mobilityMessage(ctx) :
+      intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
       best.blocks[1].name===pacedWod ?
         'I’d replace '+workout.title+' with an easy '+best.minutes+'-minute WOD on '+dayLabel(workout.date)+'.\n'+
         '3 min warm-up · '+best.blocks[1].minutes+' min of intervals · 3 min cooldown.\n'+

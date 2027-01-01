@@ -1,4 +1,4 @@
-import { localDay } from '../core/planDates';
+import { localDay, addDays } from '../core/planDates';
 import * as SQLite from 'expo-sqlite';
 import { seedExercises, seedAlternatives } from './exerciseSeed';
 import { getWods } from './wodSeed';
@@ -1178,6 +1178,8 @@ export async function swapWodBlock(planBlockId, newWodId) {
 
 export async function saveAmrapRounds(planBlockId, rounds, elapsed = null) {
   const database = await getDatabase();
+  // Binding a JS number directly to TEXT can persist five rounds as "5.0".
+  if (typeof rounds==='number') rounds=String(rounds);
   if (elapsed != null) {
     await database.runAsync(
       'UPDATE plan_blocks SET amrap_rounds = ?, wod_elapsed = ? WHERE id = ?',
@@ -1207,8 +1209,11 @@ export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId,
   const exercise=replacements(oldExerciseId,replacementPool(profile,restrictions)).find(e=>e.id===newExerciseId);
   if (!exercise || database!==await getDatabase()) return null;
   const row=day.blocks?.flatMap(b=>b.exercises).find(e=>e.id===planExerciseId && e.exercise_id===oldExerciseId);
-  const dose=row && (previewDose || oldExerciseId==='muscle_ups' || newExerciseId==='muscle_ups')
+  const skill=['muscle_ups','handstand_push_ups','pistol_squats'];
+  const needsScale=skill.includes(oldExerciseId) || skill.includes(newExerciseId);
+  const dose=row && (previewDose || needsScale)
     ? scaledDose(row,newExerciseId,profile) : null;
+  if (needsScale && !dose) return null;
   if (previewDose && (!dose || dose.sets!==previewDose.sets || dose.reps!==previewDose.reps)) return null;
   // Recheck in the UPDATE itself. A menu may have been open while a set,
   // note, session score or day completion finished saving.
@@ -1237,13 +1242,21 @@ export async function swapExercise(planExerciseId, newExerciseId, oldExerciseId,
 // Performance Tracker Queries
 // ═══════════════════════════════════════════════════════════════
 
-export async function saveRunHistory(run) {
+export async function saveRunHistory(run,completedBlockId=null,account=activeAccount()) {
+  if (account!==activeAccount()) throw Error('Account changed');
   const database = await getDatabase();
-  await database.runAsync(
-    `INSERT INTO run_history (date, run_type, total_time, total_distance, avg_pace, splits)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [run.date, run.runType, run.totalTime, run.totalDistance, run.avgPace, run.splits]
-  );
+  const save=()=>database.runAsync(
+    'INSERT INTO run_history (date, run_type, total_time, total_distance, avg_pace, splits) VALUES (?, ?, ?, ?, ?, ?)',
+    [run.date, run.runType, run.totalTime, run.totalDistance, run.avgPace, run.splits]);
+  if (!completedBlockId) return save();
+  await database.withTransactionAsync(async()=>{
+    await save();
+    // A stopped or manual run never completes plan work. The original GPS
+    // block must still be on the selected date, even after a schedule swap.
+    await database.runAsync('UPDATE plan_exercises SET is_completed=1 WHERE is_completed=0 AND actual_reps IS NULL '+
+      'AND plan_block_id IN (SELECT b.id FROM plan_blocks b JOIN plan_days d ON d.id=b.plan_day_id '+
+      'WHERE b.id=? AND b.has_gps=1 AND d.date=? AND d.is_completed=0)',[completedBlockId,run.date]);
+  });
 }
 
 export async function getRunHistory(limit = 20) {
@@ -1265,42 +1278,75 @@ export async function getRunStats() {
   return row;
 }
 
+// Active and replaced plans share the same record rules. Read only the logged
+// fields from snapshots, including completed exercises in otherwise partial days.
+const liftHistorySQL = `
+  SELECT pe.exercise_id,e.name AS exercise_name,e.category,pd.date,pd.week_number,
+         pe.actual_weight AS weight,pe.actual_reps AS reps,pe.weight AS prescribed,pe.sets,
+         pe.logged_sets,'plan' AS source
+  FROM plan_exercises pe JOIN plan_blocks pb ON pb.id=pe.plan_block_id
+  JOIN plan_days pd ON pd.id=pb.plan_day_id JOIN exercises e ON e.id=pe.exercise_id
+  WHERE pe.is_completed=1 AND pd.is_rest_day=0
+  UNION ALL
+  SELECT json_extract(x.value,'$.exercise_id'),json_extract(x.value,'$.name'),
+         json_extract(x.value,'$.category'),h.date,json_extract(h.snapshot,'$.week_number'),
+         json_extract(x.value,'$.actual_weight'),json_extract(x.value,'$.actual_reps'),
+         json_extract(x.value,'$.weight'),json_extract(x.value,'$.sets'),
+         json_extract(x.value,'$.logged_sets'),'archive'
+  FROM workout_history h,json_each(CASE WHEN json_valid(h.snapshot) THEN h.snapshot END,'$.blocks') b,
+       json_each(b.value,'$.exercises') x
+  WHERE b.type='object' AND x.type='object' AND json_extract(x.value,'$.is_completed')=1`;
+
+function validLoad(value) {
+  const text=String(value).trim();
+  const weight=/^\d+(?:\.\d+)?(?: lb)?$/i.test(text) ? parseFloat(text) : NaN;
+  return weight>0 && Number.isFinite(weight) ? weight : null;
+}
+
+// Keep the first day a record was earned, including ties across log sources.
+function bestLifts(rows) {
+  const best=new Map();
+  for (const row of rows) {
+    const weight=validLoad(row.best_weight);
+    if (!weight) continue;
+    const id=row.exercise_id || row.exercise_seed_id;
+    const key=id ? 'id:'+id : 'name:'+row.exercise_name;
+    const prior=best.get(key);
+    if (!prior || weight>prior.best_weight || (weight===prior.best_weight && row.date<prior.date))
+      best.set(key,{...row,best_weight:weight});
+  }
+  return [...best.values()].sort((a,b)=>b.best_weight-a.best_weight || a.date.localeCompare(b.date));
+}
+
 export async function getPersonalRecords() {
   const database = await getDatabase();
-  return database.getAllAsync(
-    `SELECT e.name as exercise_name, e.id as exercise_id,
-            MAX(CAST(pe.actual_weight AS REAL)) as best_weight,
-            pd.date
-     FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pe.is_completed = 1
-       AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != ''
-       AND pe.actual_weight != 'BW'
-       AND CAST(pe.actual_weight AS REAL) > 0
-       AND e.category != 'cardio'
-     GROUP BY pe.exercise_id
-     ORDER BY best_weight DESC`
-  );
+  const rows=await database.getAllAsync(
+    `SELECT exercise_id,exercise_name,weight AS best_weight,date FROM (${liftHistorySQL})
+     WHERE category!='cardio' AND CAST(weight AS REAL)>0 AND COALESCE(reps,'')!='SKIP'
+       AND (reps IS NULL OR reps='' OR reps GLOB '*[1-9]*')`);
+  return bestLifts(rows);
 }
+
+// A timer can finish a session without individual exercise checkmarks.
+// A skipped exercise on its own is not a logged workout.
+const activitySQL=`pd.is_rest_day=0 AND (
+  (pe.is_completed=1 AND COALESCE(pe.actual_reps,'')!='SKIP') OR
+  (pd.is_completed=1 AND (pd.focus='mobility' OR pb.wod_elapsed>0 OR COALESCE(pb.amrap_rounds,'')!='')))`;
 
 export async function getWorkoutStats() {
   const database = await getDatabase();
-  // A timed recovery session can be finished without checking off individual moves.
   const workouts = await database.getFirstAsync(
     `SELECT COUNT(DISTINCT pd.id) as completed
      FROM plan_days pd
      JOIN plan_blocks pb ON pb.plan_day_id = pd.id
-     JOIN plan_exercises pe ON pe.plan_block_id = pb.id
-     WHERE pd.is_rest_day = 0 AND (pe.is_completed = 1 OR (pd.focus = 'mobility' AND pd.is_completed = 1))`
+     LEFT JOIN plan_exercises pe ON pe.plan_block_id = pb.id
+     WHERE ${activitySQL}`
   );
   const total = await database.getFirstAsync(
     `SELECT COUNT(*) as total FROM plan_days WHERE is_rest_day = 0`
   );
   const exercises = await database.getFirstAsync(
-    `SELECT COUNT(*) as logged FROM plan_exercises WHERE is_completed = 1`
+    `SELECT COUNT(*) as logged FROM plan_exercises WHERE is_completed = 1 AND COALESCE(actual_reps,'')!='SKIP'`
   );
   return {
     completedWorkouts: workouts.completed,
@@ -1337,125 +1383,55 @@ export async function searchExercises(query) {
   );
 }
 
-export async function getBiggestStrengthGains() {
-  const database = await getDatabase();
-  // Get exercises with 2+ logged sessions with numeric weight
-  const rows = await database.getAllAsync(
-    `SELECT pe.exercise_id, e.name as exercise_name,
-            pe.actual_weight, pd.date
+// Reuse the same validity checks for gains and weekly lift comparisons.
+async function activeLifts(start,end) {
+  const database=await getDatabase();
+  const rows=await database.getAllAsync(
+    `SELECT pe.exercise_id,e.name AS exercise_name,pe.actual_weight,pd.date
      FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pe.is_completed = 1
-       AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != ''
-       AND pe.actual_weight != 'BW'
-       AND CAST(pe.actual_weight AS REAL) > 0
-     ORDER BY pe.exercise_id, pd.date ASC`
-  );
-
-  // Group by exercise, calculate first vs latest weight
-  const byExercise = {};
-  for (const row of rows) {
-    if (!byExercise[row.exercise_id]) {
-      byExercise[row.exercise_id] = { name: row.exercise_name, entries: [] };
-    }
-    byExercise[row.exercise_id].entries.push({
-      weight: parseFloat(row.actual_weight),
-      date: row.date,
-    });
-  }
-
-  const gains = [];
-  for (const [id, data] of Object.entries(byExercise)) {
-    if (data.entries.length < 2) continue;
-    const first = data.entries[0].weight;
-    const latest = data.entries[data.entries.length - 1].weight;
-    const gain = latest - first;
-    if (gain > 0) {
-      gains.push({ exercise_id: id, exercise_name: data.name, gain, from: first, to: latest });
-    }
-  }
-
-  return gains.sort((a, b) => b.gain - a.gain).slice(0, 5);
+     JOIN plan_blocks pb ON pb.id=pe.plan_block_id
+     JOIN plan_days pd ON pd.id=pb.plan_day_id
+     JOIN exercises e ON e.id=pe.exercise_id
+     WHERE pe.is_completed=1 AND pd.is_rest_day=0 AND e.category!='cardio'
+       AND COALESCE(pe.actual_reps,'')!='SKIP' AND CAST(pe.actual_weight AS REAL)>0
+       AND (pe.actual_reps IS NULL OR pe.actual_reps='' OR pe.actual_reps GLOB '*[1-9]*')
+       ${start ? 'AND e.is_compound=1 AND pd.date BETWEEN ? AND ?' : ''}
+     ORDER BY pd.date,pe.id`,start?[start,end]:[]);
+  return rows.filter(row=>validLoad(row.actual_weight));
 }
 
-// Week-over-week lift comparison for major compounds
-// Returns: [{ exercise_name, exercise_id, thisWeek, lastWeek, delta, pctChange }]
+export async function getBiggestStrengthGains() {
+  const sessions=new Map();
+  for (const {exercise_id,exercise_name,actual_weight,date} of await activeLifts()) {
+    const load=parseFloat(actual_weight);
+    if (!sessions.has(exercise_id)) sessions.set(exercise_id,{exercise_id,exercise_name,from:load,to:load,date});
+    const entry=sessions.get(exercise_id);
+    if (date===entry.date) entry.from=Math.max(entry.from,load);
+    entry.to=date===entry.lastDate ? Math.max(entry.to,load) : load;
+    entry.lastDate=date;
+  }
+  return [...sessions.values()].filter(e=>e.to>e.from)
+    .map(({exercise_id,exercise_name,from,to})=>({exercise_id,exercise_name,from,to,gain:to-from}))
+    .sort((a,b)=>b.gain-a.gain).slice(0,5);
+}
+
+// Compare two rolling local seven-day windows. A missing week has no delta.
 export async function getWeekOverWeekLifts() {
-  const database = await getDatabase();
-  const today = localDay();
-
-  // Use rolling 7-day calendar windows so "this week" always matches
-  // what the user considers this week, regardless of plan week boundaries.
-  // thisWeek  = last 7 days (including today)
-  // lastWeek  = 8–14 days ago
-  const thisWeekStart = new Date();
-  thisWeekStart.setDate(thisWeekStart.getDate() - 6);
-  const lastWeekStart = new Date();
-  lastWeekStart.setDate(lastWeekStart.getDate() - 13);
-  const lastWeekEnd = new Date();
-  lastWeekEnd.setDate(lastWeekEnd.getDate() - 7);
-
-  const thisStart = thisWeekStart.toISOString().split('T')[0];
-  const lastStart = lastWeekStart.toISOString().split('T')[0];
-  const lastEnd   = lastWeekEnd.toISOString().split('T')[0];
-
-  // Get best actually-logged weight per exercise for both windows
-  const thisWeekRows = await database.getAllAsync(
-    `SELECT pe.exercise_id, e.name as exercise_name,
-            MAX(CAST(pe.actual_weight AS REAL)) as best_weight
-     FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pd.date BETWEEN ? AND ?
-       AND pe.is_completed = 1
-       AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != 'BW' AND pe.actual_weight != ''
-       AND CAST(pe.actual_weight AS REAL) > 0
-       AND e.is_compound = 1
-     GROUP BY pe.exercise_id`,
-    [thisStart, today]
-  );
-
-  const lastWeekRows = await database.getAllAsync(
-    `SELECT pe.exercise_id, e.name as exercise_name,
-            MAX(CAST(pe.actual_weight AS REAL)) as best_weight
-     FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pd.date BETWEEN ? AND ?
-       AND pe.is_completed = 1
-       AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != 'BW' AND pe.actual_weight != ''
-       AND CAST(pe.actual_weight AS REAL) > 0
-       AND e.is_compound = 1
-     GROUP BY pe.exercise_id`,
-    [lastStart, lastEnd]
-  );
-
-  const byExercise = {};
-  for (const row of thisWeekRows) {
-    byExercise[row.exercise_id] = { name: row.exercise_name, thisWeek: row.best_weight, lastWeek: null };
+  const today=localDay();
+  const thisStart=addDays(today,-6);
+  const byExercise={};
+  for (const row of await activeLifts(addDays(today,-13),today)) {
+    const entry=byExercise[row.exercise_id] ??= {name:row.exercise_name,thisWeek:null,lastWeek:null};
+    const key=row.date>=thisStart?'thisWeek':'lastWeek';
+    entry[key]=Math.max(entry[key]||0,parseFloat(row.actual_weight));
   }
-  for (const row of lastWeekRows) {
-    if (!byExercise[row.exercise_id]) {
-      byExercise[row.exercise_id] = { name: row.exercise_name, thisWeek: null, lastWeek: row.best_weight };
-    } else {
-      byExercise[row.exercise_id].lastWeek = row.best_weight;
-    }
-  }
-
   const results = [];
   for (const [id, data] of Object.entries(byExercise)) {
     if (data.thisWeek === null && data.lastWeek === null) continue;
-    const tw = data.thisWeek ?? data.lastWeek;
-    const lw = data.lastWeek ?? data.thisWeek;
-    const delta = tw - lw;
-    const pctChange = lw > 0 ? Math.round((delta / lw) * 100) : 0;
+    const tw = data.thisWeek;
+    const lw = data.lastWeek;
+    const delta = tw!=null && lw!=null ? tw-lw : null;
+    const pctChange = delta!=null && lw>0 ? Math.round((delta/lw)*100) : null;
     results.push({ exercise_id: id, exercise_name: data.name, thisWeek: tw, lastWeek: lw, delta, pctChange });
   }
 
@@ -1466,22 +1442,22 @@ export async function getWeekOverWeekLifts() {
 export async function getRunProgression() {
   const database = await getDatabase();
   return database.getAllAsync(
-    `SELECT strftime('%W', date) as week_num,
-            strftime('%Y', date) as year,
-            COUNT(*) as run_count,
-            SUM(total_distance) as total_distance,
-            AVG(total_distance) as avg_distance,
-            AVG(avg_pace) as avg_pace,
-            MIN(avg_pace) as best_pace,
-            MAX(total_distance) as longest_run
-     FROM run_history
-     WHERE total_distance > 0
-     GROUP BY year, week_num
-     ORDER BY year ASC, week_num ASC
-     LIMIT 16`
+    `SELECT * FROM (
+       SELECT strftime('%W', date) as week_num,
+              strftime('%Y', date) as year,
+              COUNT(*) as run_count,
+              SUM(total_distance) as total_distance,
+              AVG(total_distance) as avg_distance,
+              AVG(CASE WHEN avg_pace>0 THEN avg_pace END) as avg_pace,
+              MIN(CASE WHEN avg_pace>0 THEN avg_pace END) as best_pace,
+              MAX(total_distance) as longest_run
+       FROM run_history
+       WHERE total_distance > 0
+       GROUP BY year, week_num
+       ORDER BY year DESC, week_num DESC LIMIT 16
+     ) ORDER BY year ASC, week_num ASC`
   );
 }
-
 export async function getWeeklyProgress() {
   const database = await getDatabase();
   return database.getAllAsync(
@@ -1522,77 +1498,119 @@ export async function previousBenchmark(workout,block) {
   return null;
 }
 
-export async function getWodProgression() {
-  const database = await getDatabase();
-  return database.getAllAsync(
-    `SELECT pb.name as wod_name, pb.type as wod_type, pb.amrap_rounds, pb.time_cap, pb.wod_elapsed,
-            pd.week_number, pd.date, pd.phase,
-            (SELECT GROUP_CONCAT(
-               COALESCE(e.name, pe.exercise_id) || ' @ ' || COALESCE(pe.actual_weight, pe.weight),
-               ' / ')
-             FROM plan_exercises pe
-             LEFT JOIN exercises e ON e.id = pe.exercise_id
-             WHERE pe.plan_block_id = pb.id
-               AND (pe.actual_weight IS NOT NULL OR pe.weight IS NOT NULL)
-               AND COALESCE(pe.actual_weight, pe.weight) != 'BW'
-               AND (e.category IS NULL OR e.category != 'cardio')
-            ) as exercise_weights,
-            (SELECT GROUP_CONCAT(COALESCE(e.name, pe.exercise_id) || ' × ' || pe.reps, ', ')
-             FROM plan_exercises pe
-             LEFT JOIN exercises e ON e.id = pe.exercise_id
-             WHERE pe.plan_block_id = pb.id
-            ) as movements
-     FROM plan_blocks pb
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pb.is_amrap = 1
-       AND pd.is_completed = 1
-       AND (
-         (pb.amrap_rounds IS NOT NULL AND pb.amrap_rounds != '')
-         OR (pb.wod_elapsed IS NOT NULL AND pb.wod_elapsed > 0)
-       )
-     ORDER BY pd.date ASC`
-  );
+function roundsPair(score) {
+  const match=String(score ?? '').trim().replace(/^(\d+)\.0+$/,'$1').match(/^(\d+)(?:\s*\+\s*(\d+))?$/);
+  if (!match) return null;
+  const pair=[Number(match[1]),Number(match[2] || 0)];
+  return pair.every(Number.isSafeInteger) ? pair : null;
 }
 
-// WOD stats summary — total WODs completed, best rounds, recent scores
-export async function getWodStats() {
+function roundsLabel(score) {
+  const pair=roundsPair(score);
+  return pair ? pair[0]+' rounds'+(pair[1]?' + '+pair[1]+' reps':'') : '';
+}
+
+function timedLabel(seconds) {
+  return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+}
+
+function betterScore(a,b) {
+  return !b || a[0]>b[0] || (a[0]===b[0] && a[1]>b[1]);
+}
+
+// A timer also saves partial rounds, cap hits and EMOM intervals. Keep those
+// visible in history without treating them as completed benchmark scores.
+function planScore(block) {
+  const cap=Number(block.time_cap?.match(/(\d+)\s*min\b/i)?.[1]||0)*60;
+  const elapsed=block.wod_elapsed;
+  const rounds=roundsPair(block.amrap_rounds);
+  const valid=!block.exercises.some(e=>e.actual_reps==='SKIP');
+  if (block.type==='FOR TIME') {
+    const target=Number(block.time_cap?.match(/^(\d+)\s*rounds?/i)?.[1]||0);
+    if (cap && /min cap/i.test(block.time_cap) && elapsed>=cap) return {score:'Time cap reached'};
+    if (target && rounds?.[0]!==target) return {score:(roundsLabel(block.amrap_rounds)||'Incomplete')+' · partial'};
+    if (elapsed>0) return {score:timedLabel(elapsed),rank:valid?[-elapsed,0]:null};
+  }
+  if (block.type==='AMRAP' && rounds) {
+    const full=!elapsed || !cap || elapsed===cap;
+    return {score:roundsLabel(block.amrap_rounds)+(full?'':' · partial'),rank:valid && full ? rounds : null};
+  }
+  return {score:elapsed>0 ? timedLabel(elapsed) : roundsLabel(block.amrap_rounds)};
+}
+
+export async function getWodProgression() {
   const database = await getDatabase();
+  const rows=await database.getAllAsync(
+    `SELECT b.id,b.name,b.type,b.time_cap,b.wod_elapsed,b.amrap_rounds,
+            d.date,d.week_number,d.phase,e.exercise_id,e.reps,e.sets,e.weight,e.actual_weight,
+            e.actual_reps,x.name AS movement,x.category
+     FROM plan_blocks b JOIN plan_days d ON d.id=b.plan_day_id
+     LEFT JOIN plan_exercises e ON e.plan_block_id=b.id LEFT JOIN exercises x ON x.id=e.exercise_id
+     WHERE b.is_amrap=1 AND d.is_completed=1 AND d.is_rest_day=0
+       AND (COALESCE(b.amrap_rounds,'')!='' OR b.wod_elapsed>0)
+     ORDER BY d.date,b.id,e.sort_order,e.id`);
+  const blocks=new Map();
+  for (const row of rows) {
+    if (!blocks.has(row.id)) blocks.set(row.id,{...row,exercises:[]});
+    if (row.exercise_id) blocks.get(row.id).exercises.push({...row,name:row.movement});
+  }
+  const archived=await database.getAllAsync(
+    `SELECT h.date,json_extract(h.snapshot,'$.week_number') AS week_number,h.phase,b.value
+     FROM workout_history h,json_each(CASE WHEN json_valid(h.snapshot) THEN h.snapshot END,'$.blocks') b
+     WHERE b.type='object' AND json_extract(h.snapshot,'$.is_completed')=1
+       AND json_extract(b.value,'$.is_amrap')=1 AND
+       (COALESCE(json_extract(b.value,'$.amrap_rounds'),'')!='' OR json_extract(b.value,'$.wod_elapsed')>0)`);
+  for (const {value,...day} of archived) {
+    const block=JSON.parse(value);
+    if (Array.isArray(block.exercises)) blocks.set('archive-'+blocks.size,{...day,...block});
+  }
+  return [...blocks.values()].map(b=>{
+    const name=b.name.replace(/^(?:BENCHMARK|RETEST|WOD) · /,'');
+    const weight=e=>e.actual_weight || e.weight;
+    const scheme=b.exercises.map(e=>[e.exercise_id,e.sets,e.reps,e.weight,weight(e)]);
+    const key=JSON.stringify([name,b.type,b.time_cap,scheme]);
+    const movements=b.exercises.map(e=>(e.name||e.exercise_id)+' × '+e.reps).join(', ');
+    const loads=b.exercises.filter(e=>weight(e) && weight(e)!=='BW' && e.category!=='cardio')
+      .map(e=>(e.name||e.exercise_id)+' @ '+weight(e)).join(' / ');
+    return {wod_name:b.name,wod_type:b.type,time_cap:b.time_cap,wod_elapsed:b.wod_elapsed,
+      amrap_rounds:b.amrap_rounds,date:b.date,week_number:b.week_number,phase:b.phase,
+      movements,exercise_weights:loads||null,key,name,...planScore(b)};
+  }).sort((a,b)=>a.date.localeCompare(b.date));
+}
 
-  // Count from plan_blocks (in-plan WODs)
-  const planWods = await database.getFirstAsync(
-    `SELECT COUNT(*) as total
-     FROM plan_blocks pb
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pb.is_amrap = 1 AND pd.is_completed = 1`
-  );
+// Input is chronological, so ties keep the first date achieved.
+export function bestPlanScore(entries) {
+  let best=null;
+  for (const e of entries) if (e.rank && betterScore(e.rank,best?.rank)) best=e;
+  return best;
+}
 
-  // Count from wod_history (standalone WOD library)
-  const libraryWods = await database.getFirstAsync(
-    'SELECT COUNT(*) as total FROM wod_history'
-  );
+export async function getPlanWodRecords() {
+  const groups=new Map();
+  for (const entry of await getWodProgression()) {
+    if (!entry.rank || !entry.movements) continue;
+    if (betterScore(entry.rank,groups.get(entry.key)?.rank)) groups.set(entry.key,entry);
+  }
+  return [...groups.values()].map(e=>({...e,wod_name:e.name}));
+}
 
-  // Best AMRAP rounds
-  const bestAmrap = await database.getFirstAsync(
-    `SELECT pb.name as wod_name, MAX(CAST(pb.amrap_rounds AS INTEGER)) as best_rounds, pb.time_cap
-     FROM plan_blocks pb
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pb.is_amrap = 1
-       AND pb.amrap_rounds IS NOT NULL
-       AND pb.amrap_rounds != ''
-       AND pd.is_completed = 1`
-  );
-
+export async function getWodStats(progression) {
+  const database = await getDatabase();
+  const planWods=progression ?? await getWodProgression();
+  const best=bestPlanScore(planWods.filter(e=>e.wod_type==='AMRAP'));
+  const bestAmrap=best ? {wod_name:best.wod_name,best_rounds:best.rank[0],score:best.score,time_cap:best.time_cap} : null;
+  const libraryWods = await database.getFirstAsync('SELECT COUNT(*) as total FROM wod_history');
   // Recent wod_history entries
   const recentScores = await database.getAllAsync(
     `SELECT wh.wod_id, COALESCE(wh.wod_name, w.name, wh.wod_id) as wod_name, wh.score, wh.score_type, wh.rx, wh.date
      FROM wod_history wh
      LEFT JOIN wods w ON w.id = wh.wod_id
-     ORDER BY wh.date DESC
+     ORDER BY wh.date DESC, wh.id DESC
      LIMIT 10`
   );
 
   return {
-    totalPlanWods: planWods?.total || 0,
+    totalPlanWods: planWods.length,
     totalLibraryWods: libraryWods?.total || 0,
     bestAmrap,
     recentScores,
@@ -1620,18 +1638,17 @@ export async function getCardioExercisesForDate(date) {
   );
 }
 
-export async function getRunExercisesForDate(date) {
+export async function getRunExercisesForDate(date,blockId=null) {
   const database = await getDatabase();
   const block = await database.getFirstAsync(
-    `SELECT pb.id FROM plan_blocks pb
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pd.date = ? AND pb.has_gps = 1
-     LIMIT 1`,
-    [date]
+    'SELECT pb.id FROM plan_blocks pb JOIN plan_days pd ON pd.id = pb.plan_day_id '+
+    'WHERE pd.date=? AND pb.has_gps=1 AND (? IS NULL OR pb.id=?) ORDER BY pb.id DESC LIMIT 1',
+    [date,blockId,blockId]
   );
   if (!block) return null;
   return database.getAllAsync(
-    `SELECT pe.*, e.name FROM plan_exercises pe
+    `SELECT pe.*, e.name, pb.time_cap AS block_time_cap, pb.name AS block_name, pb.type AS block_type FROM plan_exercises pe
+     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
      JOIN exercises e ON e.id = pe.exercise_id
      WHERE pe.plan_block_id = ? ORDER BY pe.sort_order`,
     [block.id]
@@ -1787,67 +1804,30 @@ export async function deleteCustomSession(id) {
 // Unified exercise history — merges plan logs + custom logs for a given exercise
 export async function getUnifiedExerciseHistory(exerciseSeedId, limit = 30) {
   const database = await getDatabase();
-  // Plan exercises
-  const planRows = await database.getAllAsync(
-    `SELECT pe.actual_weight as weight, pe.actual_reps as reps, pe.sets, pd.date, pd.week_number, 'plan' as source
-     FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     WHERE pe.exercise_id = ? AND pe.is_completed = 1 AND pe.actual_weight IS NOT NULL
-     ORDER BY pd.date DESC LIMIT ?`,
-    [exerciseSeedId, limit]
-  );
-  // Custom entries
-  const customRows = await database.getAllAsync(
-    `SELECT ce.weight_lbs as weight, ce.reps, ce.sets, cs.date, NULL as week_number, 'custom' as source
-     FROM custom_entries ce
-     JOIN custom_sessions cs ON cs.id = ce.session_id
-     WHERE ce.exercise_seed_id = ? AND ce.weight_lbs IS NOT NULL
-     ORDER BY cs.date DESC LIMIT ?`,
-    [exerciseSeedId, limit]
-  );
-  // Merge and sort by date
-  return [...planRows, ...customRows]
-    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-    .slice(0, limit);
+  if (!exerciseSeedId) return [];
+  return database.getAllAsync(
+    `SELECT COALESCE(weight,CASE WHEN prescribed='BW' THEN 'BW' END) AS weight,
+            reps,sets,date,week_number,source,logged_sets
+     FROM (${liftHistorySQL})
+     WHERE exercise_id=? AND COALESCE(reps,'')!='SKIP'
+       AND (weight IS NOT NULL OR COALESCE(reps,'')!='')
+     UNION ALL
+     SELECT ce.weight_lbs,ce.reps,ce.sets,cs.date,NULL,'custom',NULL
+     FROM custom_entries ce JOIN custom_sessions cs ON cs.id=ce.session_id
+     WHERE ce.exercise_seed_id=? AND (ce.weight_lbs IS NOT NULL OR ce.reps IS NOT NULL)
+     ORDER BY date DESC LIMIT ?`,[exerciseSeedId,exerciseSeedId,limit]);
 }
 
-// Unified PR board — best weight across plan + custom for each exercise
 export async function getUnifiedPersonalRecords() {
   const database = await getDatabase();
-  // Plan PRs
-  const planPRs = await database.getAllAsync(
-    `SELECT pe.exercise_id as exercise_seed_id, e.name as exercise_name,
-            MAX(CAST(pe.actual_weight AS REAL)) as best_weight, pd.date
-     FROM plan_exercises pe
-     JOIN plan_blocks pb ON pb.id = pe.plan_block_id
-     JOIN plan_days pd ON pd.id = pb.plan_day_id
-     JOIN exercises e ON e.id = pe.exercise_id
-     WHERE pe.is_completed = 1 AND pe.actual_weight IS NOT NULL
-       AND pe.actual_weight != '' AND pe.actual_weight != 'BW'
-       AND CAST(pe.actual_weight AS REAL) > 0
-     GROUP BY pe.exercise_id`
-  );
-  // Custom PRs — include entries with OR without exercise_seed_id
-  const customPRs = await database.getAllAsync(
-    `SELECT ce.exercise_seed_id, ce.exercise_name,
-            MAX(ce.weight_lbs) as best_weight, cs.date
-     FROM custom_entries ce
-     JOIN custom_sessions cs ON cs.id = ce.session_id
-     WHERE ce.weight_lbs > 0
-     GROUP BY COALESCE(ce.exercise_seed_id, ce.exercise_name)`
-  );
-  // Merge — keep best across both sources, key by seed_id or name
-  const prMap = {};
-  for (const pr of [...planPRs, ...customPRs]) {
-    const key = pr.exercise_seed_id || pr.exercise_name;
-    if (!prMap[key] || pr.best_weight > prMap[key].best_weight) {
-      prMap[key] = pr;
-    }
-  }
-  return Object.values(prMap).sort((a, b) => b.best_weight - a.best_weight);
+  const plan=(await getPersonalRecords()).map(({exercise_id,...row})=>({...row,exercise_seed_id:exercise_id}));
+  const custom=await database.getAllAsync(
+    `SELECT ce.exercise_seed_id,ce.exercise_name,ce.weight_lbs AS best_weight,cs.date
+     FROM custom_entries ce JOIN custom_sessions cs ON cs.id=ce.session_id
+     WHERE ce.weight_lbs>0 AND COALESCE(ce.category,'')!='cardio'
+       AND (ce.reps IS NULL OR ce.reps='' OR ce.reps GLOB '*[1-9]*')`);
+  return bestLifts([...plan,...custom]);
 }
-
 // Muscle group volume distribution — weekly sets by muscle group from plan + custom
 export async function getMuscleGroupVolume(weeks = 8) {
   const database = await getDatabase();
@@ -1884,29 +1864,19 @@ export async function getMuscleGroupVolume(weeks = 8) {
 // Weekly activity summary — plan + custom combined
 export async function getWeeklyActivitySummary() {
   const database = await getDatabase();
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - 7);
-  const cutoffStr = cutoff.toISOString().split('T')[0];
-
+  const today=localDay(),range=[addDays(today,-6),today];
   const planSessions = await database.getFirstAsync(
     `SELECT COUNT(DISTINCT pd.id) as count
      FROM plan_days pd
      JOIN plan_blocks pb ON pb.plan_day_id = pd.id
-     JOIN plan_exercises pe ON pe.plan_block_id = pb.id
-     WHERE pd.date >= ? AND pd.is_rest_day = 0
-       AND (pe.is_completed = 1 OR (pd.focus = 'mobility' AND pd.is_completed = 1))`,
-    [cutoffStr]
-  );
+     LEFT JOIN plan_exercises pe ON pe.plan_block_id = pb.id
+     WHERE pd.date BETWEEN ? AND ? AND ${activitySQL}`,range);
   const customSessions = await database.getFirstAsync(
-    'SELECT COUNT(*) as count FROM custom_sessions WHERE date >= ?', [cutoffStr]
-  );
+    'SELECT COUNT(*) as count FROM custom_sessions WHERE date BETWEEN ? AND ?',range);
   const customCardioMin = await database.getFirstAsync(
     `SELECT COALESCE(SUM(ce.duration_minutes), 0) as total
      FROM custom_entries ce JOIN custom_sessions cs ON cs.id = ce.session_id
-     WHERE cs.date >= ? AND ce.category IN ('cardio', 'sport')`,
-    [cutoffStr]
-  );
-
+     WHERE cs.date BETWEEN ? AND ? AND ce.category IN ('cardio', 'sport')`,range);
   return {
     planSessions: planSessions?.count || 0,
     customSessions: customSessions?.count || 0,
@@ -1964,7 +1934,7 @@ export async function saveWodResult(wodId, score, scoreType, rx, notes) {
 export async function getWodHistory(wodId) {
   const database = await getDatabase();
   return database.getAllAsync(
-    'SELECT * FROM wod_history WHERE wod_id = ? ORDER BY date DESC',
+    'SELECT * FROM wod_history WHERE wod_id = ? ORDER BY date DESC, id DESC',
     [wodId]
   );
 }
@@ -1977,14 +1947,47 @@ export async function getAllCompletedWodIds() {
   return rows.map(r => r.wod_id);
 }
 
-export async function getWodBestScore(wodId) {
-  const database = await getDatabase();
-  return database.getFirstAsync(
-    'SELECT * FROM wod_history WHERE wod_id = ? ORDER BY date DESC LIMIT 1',
-    [wodId]
-  );
+export async function getWodBestScore(wodId,rx) {
+  const history=await getWodHistory(wodId);
+  // Without an explicit filter compare like the latest attempt (RX or scaled).
+  const division=rx==null ? history[0]?.rx : Number(rx);
+  return libraryRecords(history.filter(r=>r.rx===division))[0] || null;
 }
 
+export async function getLibraryWodRecords() {
+  const db=await getDatabase();
+  const rows=await db.getAllAsync(
+    `SELECT h.wod_id,h.date,h.rx,h.score,h.score_type,COALESCE(h.wod_name,w.name) AS wod_name
+     FROM wod_history h LEFT JOIN wods w ON w.id=h.wod_id ORDER BY h.date DESC,h.id DESC`);
+  return libraryRecords(rows);
+}
+
+// Newest first. Replace on ties to preserve the original record date.
+function libraryRecords(rows) {
+  const best=new Map();
+  for (const row of rows) {
+    const type=String(row.score_type).toUpperCase();
+    const score=String(row.score).trim();
+    let pair,mode;
+    if (type==='FOR TIME' || type==='TIME') {
+      mode='time';
+      if (!/^(?:\d+:[0-5]\d:|\d+:)[0-5]\d$/.test(score)) continue;
+      const seconds=score.split(':').reduce((s,n)=>s*60+Number(n),0);
+      if (seconds>0) pair=[-seconds,0];
+    } else if (type==='AMRAP' || type==='ROUNDS') {
+      mode='rounds';
+      pair=roundsPair(score);
+    } else if ((type==='FOR REPS' || type==='REPS') && /^\d+$/.test(score)) {
+      mode='reps';
+      pair=[Number(score),0];
+    }
+    if (!pair || !pair.every(Number.isSafeInteger)) continue;
+    const key=JSON.stringify([row.wod_id,row.rx,mode]);
+    const prior=best.get(key);
+    if (!prior || !betterScore(prior.rank,pair)) best.set(key,{rank:pair,row});
+  }
+  return [...best.values()].map(r=>r.row);
+}
 // ═══════════════════════════════════════════════════════════════
 // RPE / Autoregulation
 // ═══════════════════════════════════════════════════════════════
@@ -2140,10 +2143,8 @@ export const loggedDaySQL=`(d.is_completed=1 OR EXISTS (
     OR e.has_user_note=1 OR e.logged_sets IS NOT NULL OR EXISTS (SELECT 1 FROM session_rpe r WHERE r.plan_exercise_id=e.id))))`;
 
 function scoreLabel(b) {
-  return [b.name,b.amrap_rounds!=null ? Number(b.amrap_rounds)+' rounds' : '',
-    b.wod_elapsed>0 ? b.wod_elapsed+' s' : ''].filter(Boolean).join(' · ');
+  return [b.name,roundsLabel(b.amrap_rounds),b.wod_elapsed>0 ? b.wod_elapsed+' s' : ''].filter(Boolean).join(' · ');
 }
-
 export async function getWorkoutLog(limit = 30) {
   const database = await getDatabase();
   // Limit by days before joining, so long sessions never truncate history.

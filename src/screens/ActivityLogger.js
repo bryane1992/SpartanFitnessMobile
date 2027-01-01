@@ -6,6 +6,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../data/supabase';
+import { displayLoggedWeight, displayDistance, parseInputWeight, weightUnit } from '../utils/units';
 import {
   saveCustomSession, getCustomSessions, searchSeedExercises, searchWods,
   getWodsByCategory, getWeeklyActivitySummary,
@@ -84,6 +85,7 @@ export default function ActivityLogger({ navigation }) {
 
 function ManualMode({ navigation, onSaved, recentSessions }) {
   const [isActive, setIsActive] = useState(false);
+  const [unit,setUnit] = useState(weightUnit);
   const [startTime, setStartTime] = useState(null);
   const [elapsed, setElapsed] = useState(0);
   const [exercises, setExercises] = useState([]);
@@ -97,7 +99,7 @@ function ManualMode({ navigation, onSaved, recentSessions }) {
     return () => clearInterval(timerRef.current);
   }, [isActive, startTime]);
 
-  const start = () => { setIsActive(true); setStartTime(Date.now()); setElapsed(0); setExercises([]); };
+  const start = () => { setUnit(weightUnit()); setIsActive(true); setStartTime(Date.now()); setElapsed(0); setExercises([]); };
 
   const addExercise = (name, seedId, muscleGroup) => {
     setExercises(prev => [...prev, {
@@ -144,14 +146,19 @@ function ManualMode({ navigation, onSaved, recentSessions }) {
       const doneSets = ex.sets.filter(s => s.done);
       const setsWithData = ex.sets.filter(s => s.weight || s.reps);
       const useSets = doneSets.length > 0 ? doneSets : setsWithData;
-      const allWeights = useSets.map(s => parseFloat(s.weight) || 0);
-      const maxWeight = Math.max(0, ...allWeights);
+      // A heavier failed attempt must not borrow reps from a lighter set.
+      // Keep the input unit fixed even if Settings changes during the session.
+      const performed=useSets.filter(s=>/^\d+$/.test(s.reps.trim()) && Number(s.reps)>0);
+      const loads=performed.map(s=>s.weight.trim().replace(',','.'))
+        .filter(w=>/^\d+(?:\.\d+)?$/.test(w) && Number.isFinite(Number(w))).map(Number);
+      const max=Math.max(0,...loads);
+      const maxWeight=parseInputWeight(String(max),unit,true);
       return {
         exercise_seed_id: ex.seedId || null,
         exercise_name: ex.name,
         muscle_group: ex.muscleGroup,
         category: 'strength',
-        sets: useSets.length || 1,
+        sets: useSets.length,
         reps: useSets.map(s => s.reps).filter(Boolean).join(',') || null,
         weight_lbs: maxWeight > 0 ? maxWeight : null,
       };
@@ -222,7 +229,7 @@ function ManualMode({ navigation, onSaved, recentSessions }) {
             </View>
             <View style={s.setHeaderRow}>
               <Text style={s.setHdr}>SET</Text>
-              <Text style={[s.setHdr, { flex: 1, textAlign: 'center' }]}>LBS</Text>
+              <Text style={[s.setHdr, { flex: 1, textAlign: 'center' }]}>{unit.toUpperCase()}</Text>
               <Text style={[s.setHdr, { flex: 1, textAlign: 'center' }]}>REPS</Text>
               <Text style={[s.setHdr, { width: 40 }]}> </Text>
             </View>
@@ -703,9 +710,9 @@ function RecentSessions({ sessions }) {
                       <View style={s.entryDetails}>
                         {entry.sets ? <Text style={s.entryDetail}>{entry.sets} sets</Text> : null}
                         {entry.reps ? <Text style={s.entryDetail}>{entry.reps} reps</Text> : null}
-                        {entry.weight_lbs ? <Text style={s.entryDetailAccent}>{entry.weight_lbs} lb</Text> : null}
+                        {entry.weight_lbs ? <Text style={s.entryDetailAccent}>{displayLoggedWeight(entry.weight_lbs)}</Text> : null}
                         {entry.duration_minutes ? <Text style={s.entryDetail}>{entry.duration_minutes} min</Text> : null}
-                        {entry.distance_miles ? <Text style={s.entryDetail}>{entry.distance_miles} mi</Text> : null}
+                        {entry.distance_miles ? <Text style={s.entryDetail}>{displayDistance(entry.distance_miles)}</Text> : null}
                         {entry.wod_score ? <Text style={s.entryDetailAccent}>{entry.wod_score} {entry.wod_score_type || ''}</Text> : null}
                         {entry.intensity ? <Text style={s.entryDetail}>{entry.intensity}</Text> : null}
                         {entry.category && entry.category !== 'strength' ? <Text style={s.entryCategory}>{entry.category.toUpperCase()}</Text> : null}

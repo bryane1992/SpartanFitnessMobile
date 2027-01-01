@@ -2,9 +2,9 @@ import {validIntent} from './coachIntent';
 import {compareOptions,localComparison} from './coachComparison';
 import {variations} from './exerciseOptions';
 import {sessionLimits,trainingFocus,strengthTargets,previewEdit} from './sessionLimits';
-import {requestedSwap} from './coachChanges';
-import {asksAboutHistory,recentWorkout} from './coachHistory';
-import {injuryLanguage, soreness} from './coachFollowup';
+import {requestedSwap,localEffort} from './coachChanges';
+import {asksAboutHistory,recentWorkout,personalRecordReply} from './coachHistory';
+import {injuryLanguage, soreness, urgentSymptoms} from './coachFollowup';
 import {dayRequest} from './daySwaps';
 import {avoidLegWork,avoidUpperWork,durationReport,normalizeSession,offlineSeverity,sessionDetails,workoutRequest} from './sessionEngine';
 import {prescribeEdits} from './coachPrescriptions';
@@ -171,8 +171,56 @@ function exerciseOptions(ctx,v,text) {
   return result.actions.length ? result : null;
 }
 
+const restRequest=text=>/\b(?:rest day|(?:day|today) (?:completely |totally )?off|skip (?:it|today|training|my workout))\b/i.test(text) &&
+  !/\b(?:don['’]?t|do not|no|not|instead of|cancel|replace|change|move|swap|back to|on (?:a |my )?rest day)\b/i.test(text);
+
+// Ask a focused question when the offline engine cannot verify a condition.
+// This path cannot create an option or resolve an earlier choice.
+function localQuestion(text,ctx) {
+  if (/\b(?:only |just |in |have |got )?\d+ (?:mins?|minutes?)\b/i.test(normalizeSession(text)) &&
+      sessionDetails(text).minutes!=null && sessionDetails(text).minutes<10)
+    return 'The shortest complete session takes 10 minutes. I’ll keep today’s workout in place unless you want to move it.';
+  if (/\bindoors?\b/i.test(text))
+    return 'Which indoor equipment do you have? Ask for bodyweight strength or mobility to leave out running.';
+  if (/\b(?:after (?:a |my )?run|unwinding|cooling down)\b/i.test(text))
+    return 'I’ll leave your calendar alone. If you want guidance, you can open the cooldown block in your workout and tap a movement to see its demo.';
+  if (/\b(?:don['’]?t|do not|never|cancel|scratch that|not yet|no changes)\b/i.test(text))
+    return 'Nothing saved. Do you want to compare options or keep the current plan?';
+  if (/\b(?:heavier|lighter|reps?|last (?:two|few) lifts?)\b/i.test(text))
+    return 'Which lift should I check? Tell me your last two sets, including the load and reps. I’ll leave the targets alone for now.';
+  if (/\b(?:swap|replace\w*|substitute|trade\w*|same muscles|instead of)\b/i.test(text))
+    return 'Which unstarted exercise should I check, and what equipment is available? You can also long press the exercise in Workout.';
+  if (/\b(?:this week|next week|off limits|weekdays?)\b/i.test(text))
+    return 'I can check one workout or swap two days at a time. Which date should we start with? I’ll leave the week as scheduled.';
+  if (/\b(?:you choose|you decide|pick for me|indoors?)\b/i.test(text))
+    return 'What time limit and equipment should I use? Tap “Recovery workout” for a gentle option or “New workout” to replace the session.';
+  if (ctx.workout && sessionDetails(text).minutes!=null)
+    return 'Should I shorten the scheduled workout or build a new one within that time? Nothing changed.';
+}
+
 function offlineIntent(text,ctx,prior) {
   if (injuryLanguage(text)) return {intent:'injury'};
+  if (restRequest(text)) return {intent:'fatigue',region:'general',severity:'moderate',preference:'rest'};
+  if (!prior && !soreness(text) && !/\b(?:don['’]?t|do not|never|cancel|avoid|skip|without|instead of)\b/i.test(text)) {
+    if (/\b(?:treadmills?|cardio)\b/i.test(text) && /\b(?:plan|give|build|create|make)\b/i.test(text))
+      return {intent:'session',kind:'run',easy:true};
+    if (/\b(?:workout of the day|wod)\b/i.test(text) && /\b(?:surprise me|pick|give|make|want)\b/i.test(text) &&
+        !/\b(?:no wod|not a wod|not today|tomorrow|yesterday|before|after|benchmark|retest|upper|core|finisher|plus|change|replace|swap)\b/i.test(text))
+      return {intent:'session',kind:'wod',easy:sessionDetails(text).easy};
+  }
+  if (/\b(?:keep|stick with|stay with|leave) (?:my |the )?(?:original|current|scheduled|existing) (?:plan|workout|session|one)\b/i.test(text) &&
+      !/\b(?:no|not|don['’]?t|never|except|but|unless|without)\b/i.test(text))
+    return {intent:'followup',choice:'keep'};
+  if (prior?.type==='fatigue' &&
+      /\b(?:(?:legs?|arms?|muscles?|quads?|shoulders?) feel normal|no more (?:leg |arm |muscle )?(?:fatigue|soreness)|(?:soreness|fatigue) (?:is gone|has passed|went away)|not sore|(?:aren['’]?t|isn['’]?t) sore|(?:feel|feeling) (?:normal|fine|fresh) (?:again|now)|(?:fresh|good) (?:now|again)|i['’]ve recovered)\b/i.test(text) &&
+      !/\b(?:but|except|still|however|also)\b/i.test(text)) return {intent:'resolved'};
+  if (/\b(?:don['’]?t|do not|never) (?:change|swap|switch|move|replace)|\b(?:leave|keep) (?:everything|it|this|the workout) (?:alone|unchanged|as (?:it was|is))\b/i.test(text))
+    return {intent:'followup',choice:'keep'};
+  if (/\b(?:what does|what do you mean|how do i know|why (?:do|are|is))\b/i.test(text)) return {intent:'clarify',reason:'request'};
+  if (!prior && !soreness(text)) {
+    const effort=localEffort(ctx.workout,text);
+    if (effort) return effort;
+  }
   const day=dayRequest(text,ctx);
   if (day?.ambiguous) return {intent:'clarify',reason:'day'};
   if (day) return {intent:'swap_days',source:day.source,...(day.target?{target:day.target}:{})};
@@ -194,11 +242,45 @@ function offlineIntent(text,ctx,prior) {
 // The UI resolves exact button confirmations before this function. A free-form
 // turn can only return a preview, an explanation or a question, never commit.
 export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
+  if (urgentSymptoms(text)) {
+    return {...info('Stop exercising now. If you’re experiencing these symptoms, call local emergency services now. Don’t drive yourself. Your plan is unchanged.',pain),
+      diagnostic:decisionRecord('shortcut','reply',{intent:'injury',workout:ctx.workout})};
+  }
   const prior=previousSignal(history,ctx.workout?.is_rest_day);
+  // The current templates cannot guarantee arbitrary block lengths or
+  // evidence-based conditions. Don't present a different format as a match.
+  if (!shortcut && !prior && !injuryLanguage(text) && !soreness(text)) {
+    const clarify=message=>({...info(message,clear),diagnostic:decisionRecord('shortcut','reply',{intent:'clarify',workout:ctx.workout})});
+    if (/\b(?:nothing|not|no|without) (?:anything )?(?:scored|against the clock|a timer)\b/i.test(text) &&
+        /\b(?:wod|workout of the day)\b/i.test(text))
+      return clarify('My WODs use timers. Would you prefer an untimed strength routine or a gentle mobility workout? Nothing changed.');
+    if (/\b\d+ minutes?\s+(?:(?:saved |reserved |set aside )?for )?(?:cool[ -]?down|cooling down|warm[ -]?up|warming up)\b/i.test(normalizeSession(text)))
+      return clarify('I can cap the total time, but I can’t guarantee that exact warm-up or cooldown length. Should I use the regular blocks?');
+    if (/\bonly if\b/i.test(text) && /\b(?:heavier|lighter|weight|reps?|increase|raise)\b/i.test(text))
+      return clarify('I can’t confirm that condition from this message. Which lift and recent sets should I check? No target changed.');
+    if (/\b(?:only if|provided|as long as)\b/i.test(text) && /\b(?:empty|free|open|available|rest day)\b/i.test(text)) {
+      const clause=text.split(/\b(?:only if|provided|as long as)\b/i)[0];
+      const target=dayRequest(clause,ctx)?.target;
+      const day=target && ctx.fullPlanContext?.find(d=>d.date===target);
+      if (day && !day.is_rest_day) return clarify('There’s already a workout on '+target+'. I’ll leave both days in place.');
+      if (!day || !day.is_rest_day) return clarify('I can’t verify that day is free. Which two dates should I check? Nothing changed.');
+    }
+  }
   const lastLimits=history.slice(-12).reverse().find(m=>m.limits)?.limits;
   const sameDay=lastLimits && lastLimits.day===ctx.workout?.id && lastLimits.date===ctx.workout?.date &&
     lastLimits.plan===ctx.workout?.plan_id && lastLimits.today===ctx.today;
   const previous=sameDay ? lastLimits : {};
+  if (!shortcut && !prior && !injuryLanguage(text) && !soreness(text)) {
+    if (/\b(?:delete|remove|swap|replace|drop)\b/i.test(text) && /\b(?:benchmark|retest)\b/i.test(text) &&
+        !/\b(?:whole|entire|full workout)\b/i.test(text) &&
+        ctx.workout?.blocks?.some(b=>b.is_amrap && /^(?:benchmark|retest)/i.test(b.name))) {
+      return {...info('Changing one movement would make the score hard to compare. Keep the benchmark intact or tap “Swap days” to move it.',clear),
+        diagnostic:decisionRecord('shortcut','reply',{intent:'answer',workout:ctx.workout})};
+    }
+    const record=await personalRecordReply(text);
+    if (record) return {...info(record,clear),limits:sameDay?lastLimits:undefined,
+      diagnostic:decisionRecord('shortcut','reply',{intent:'answer',workout:ctx.workout})};
+  }
   const elapsed=!shortcut && !prior && !injuryLanguage(text) && !soreness(text) && durationReport(text);
   if (elapsed) {
     const budget=parseInt(ctx.profile?.sessionDuration,10);
@@ -227,6 +309,15 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const continuation=localTurn && sessionFollowup(ctx,normalizeSession(text),history,availability);
   if (continuation) text=continuation.text;
   const pending=continuation?.pending;
+  // If both names match exactly, the athlete has supplied everything
+  // needed for a one-row swap. Skip the interpreter, never confirmation.
+  if (localTurn && !pending && !availability.changed &&
+      /^(?:please )?(?:swap|replace|switch|substitute) [^.!?,]+ (?:for|with|to) [^.!?,]+[.!]?(?: (?:leave|keep) (?:the |my )?(?:sets?|set count) (?:alone|unchanged|the same)[.!]?)?$/i.test(text.trim()) &&
+      !/\b(?:if|but|unless|except|only|instead|maybe|or|and|not|avoid|without|either)\b/i.test(text)) {
+    const exact=requestedSwap(ctx,text,availability,null,history);
+    const action=exact?.options?.length===1 && exact.options[0]?.action;
+    if (action?.type==='swap') shortcut={intent:'exercise',change:'swap',row:action.planExerciseId};
+  }
   let v=shortcut;
   let reason;
   if (recall && !pair && !workoutRequest(text) && !/\b(?:change|swap|replace|different|new|instead)\b/i.test(text)) {
@@ -242,6 +333,17 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
     }
   }
   const fallback=!validIntent(v);
+  if (!shortcut && !injuryLanguage(text) && soreness(text) && offlineSeverity(text)==='high' &&
+      !['injury','fatigue'].includes(v?.intent) && v?.reason!=='symptoms' && v?.action?.type!=='flagInjury')
+    v=offlineIntent(text,ctx,prior);
+  if (!shortcut && !prior && ((v?.intent==='clarify' && ['request','day'].includes(v.reason)) ||
+      (v?.intent==='swap_days' && !v.target)) &&
+      !/\b(?:don['’]?t|do not|no|not|never|cancel|leave|keep|unchanged)\b/i.test(text)) {
+    const days=dayRequest(text,ctx);
+    if (days && !days.ambiguous && (!v.source || v.source===days.source) &&
+        (days.target || /\b(?:days|options)\b/i.test(text)))
+      v={intent:'swap_days',source:days.source,...(days.target?{target:days.target}:{})};
+  }
   if (localTurn && !fallback && sessionDetails(text).mainWod && workoutRequest(text)?.kind==='wod' &&
       (v.intent==='swap_days' || v.intent==='edit' && v.action.type==='swapWod' && !ctx.workout?.blocks.some(b=>b.is_amrap)))
     v=offlineIntent(text,ctx,prior);
@@ -250,6 +352,27 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
       (continuation || workoutRequest(text)?.upperCore || sessionDetails(text).mainWod)) {
     const local=pending ? {intent:'session',kind:pending.kind || 'any'} : offlineIntent(text,ctx,prior);
     if (fallback || local?.intent==='session') v=local;
+  }
+  if (!shortcut && !prior && !injuryLanguage(text) && !soreness(text) &&
+      (v?.reason==='exercise' || (v?.change==='adapt' && v.goal==='easier') ||
+       (v?.intent==='exercise' && ['lighter','heavier','fewer_reps','more_reps'].includes(v.change)))) {
+    const effort=localEffort(ctx.workout,text);
+    // The interpreter can invert the direction or select a different lift.
+    // Never turn a clarification into an increase. A concrete edit still
+    // needs a matching row, local prescription, validation and confirmation.
+    if (effort && v.row && effort.row!==v.row) v={intent:'clarify',reason:'exercise'};
+    else if (effort && (['lighter','fewer_reps'].includes(effort.change) ||
+             v.change && v.change!=='adapt')) v=effort;
+  }
+  // Swapping the same two days is symmetric. Present the selected day first.
+  if (v?.intent==='swap_days' && v.target && v.target===ctx.workout?.date && v.source!==v.target)
+    v={...v,source:v.target,target:v.source};
+  if (fallback && !v && history.at(-1)?.options?.length && !availability.changed && !soreness(text) &&
+      !/\b(?:no|not|don['’]?t|never|except|but|unless|cancel|stop|without|avoid|skip)\b/i.test(text)) {
+    if (/\b(?:you (?:decide|choose|pick)|your (?:best )?(?:call|choice|judg[e]?ment)|defer to you|(?:choose|decide|pick) (?:for me|on my behalf)|do what you think is best|whichever (?:one )?you (?:think|recommend|reckon|prefer))\b/i.test(text))
+      v={intent:'followup',choice:'recommend'};
+    else if (/\b(?:first|second|third|latter|former|one|two|three)\b/i.test(text))
+      v={intent:'followup',choice:'explain'};
   }
   if ((v?.targets || v?.change==='adapt' || v?.intent==='compare') && !injuryLanguage(text)) {
     if (soreness(text)) v=offlineIntent(text,ctx,prior) || {intent:'clarify',reason:'symptoms'};
@@ -306,7 +429,7 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const reply=swap?.message && !swap.options ? info(swap.message,prior) :
     turn.edit?.unavailable ? info('Which exercise in the preview would you like to replace? Nothing changed.',prior) :
     valid ? await routeIntent(ctx,text,history,prior,v,turn) :
-    info('I couldn’t interpret that message. Try “New workout”, then tell me your time and equipment, like “25 minutes, dumbbells only”. Nothing changed.',prior);
+    info(localQuestion(text,ctx) || 'I couldn’t interpret that message. Try “New workout”, then tell me your time and equipment, like “25 minutes, dumbbells only”. Nothing changed.',prior);
   if (continuation?.scope && reply.options.length && reply.context?.program?.candidates?.length) {
     const pick=reply.context.program.candidates[0];
     reply.content='The whole day. '+pick.title+' would replace all of '+ctx.workout.title+
@@ -331,7 +454,7 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
 async function routeIntent(ctx,text,history,prior,v,turn) {
   const {availability,previous,pending,edit,pair,swap}=turn;
   const recording=v.intent==='edit' && v.action.type==='flagInjury';
-  if (v.intent==='injury' || (injuryLanguage(text) && !recording && v.intent!=='resolved' && v.intent!=='clarify')) return injuryReply();
+  if (v.intent==='injury' || (injuryLanguage(text) && !recording)) return injuryReply();
   if (v.intent==='clarify') return info(questions[v.reason],prior?.type==='injury' ? pain : v.reason==='symptoms'?uncertain:prior);
   if (v.intent==='resolved') return info('Thanks for the update. Your workout and any recorded injury flags are unchanged.',clear);
   if (v.intent==='answer') {
@@ -343,6 +466,17 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
   }
   if (prior?.type==='uncertain' && v.intent!=='fatigue' && !recording) return info(questions.symptoms,uncertain);
   if (prior?.type==='injury' && !recording) return injuryReply();
+  // Only preview a choice from the last verified buttons. A qualifier or
+  // changed constraint requires a fresh review, never an automatic save.
+  const last=history.at(-1);
+  if (last?.options?.length && !availability.changed && !soreness(text) && ['session','followup'].includes(v.intent)) {
+    const words=text.toLowerCase().replace(/[.,!?]/g,' ').trim().replace(/\s+/g,' ');
+    const ordinal=words.match(/(?:^| )(?:the |number |option )?(first|second|third|latter|former|two|three)(?: one| option)?(?: for me)?(?: please)?(?: thanks(?: coach)?)?$/)?.[1];
+    const choice=ordinal && ({first:1,second:2,third:3,one:1,two:2,three:3,
+      former:1,latter:last.options.length===4?2:undefined})[ordinal];
+    if (choice && !/\b(?:but|except|instead|skip|no|not|without|why|compare|minutes?|reps?|sets?|pain|sore|change|avoid)\b/.test(words))
+      v={intent:'followup',choice};
+  }
   if (v.intent==='compare') {
     if (availability.changed || dayRequest(text,ctx)) return info('The workout limits changed. Ask for fresh options so I can compare them.',prior);
     return compareOptions(ctx,history.at(-1),v);
@@ -365,12 +499,18 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
     route.request={source,target:v.target};
   }
   const signal=v.intent==='fatigue' ? fatigue(v,prior,text) : prior;
-  if (v.gear?.some(g=>!ctx.profile?.equipment?.includes(g))) return info(questions.equipment,signal);
+  if (v.gear?.some(g=>!ctx.profile?.equipment?.includes(g))) return info('That equipment isn’t in your profile. Add it in Settings, then ask again, or tell me to use bodyweight only.',signal);
   if (v.intent==='exercise' || v.intent==='edit') {
     if (!ctx.workout) return info('Open the workout you’d like to change first.',signal);
     if (signal && !recording) return info('You mentioned a recovery concern. Tap “Recovery workout” to check what fits.',signal);
     if (swap) ctx={...ctx,swapRestrictions:availability.limits};
     route.response=v.intent==='exercise' ? swap || exerciseOptions(ctx,v,text) : prescribeEdits({actions:[v.action],local:true},ctx,text);
+    const target=route.response?.actions?.find(a=>a.type==='adjustWeight');
+    if (target) {
+      const row=ctx.workout.blocks.flatMap(b=>b.exercises).find(e=>e.id===target.planExerciseId);
+      const max=Number(ctx.weightCaps?.[row?.exercise_id]);
+      if (max>0 && target.newWeight>max) return info('Your saved limit for '+row.name+' is '+max+' lb. I kept the current weight. Ask me for more reps, or update your equipment in Settings.',prior);
+    }
     if (!route.response) {
       const row=ctx.workout.blocks.flatMap(b=>b.exercises).find(e=>e.id===v.row);
       if (row) return info('I can’t apply that adjustment to '+row.name+'. Try “Swap '+row.name+'” to see alternatives. Nothing changed.',prior);
@@ -381,9 +521,14 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
   } else if (signal) {
     if (route.request && route.request.source!==ctx.workout?.date) return info(questions.day,signal);
     route.signal=signal;
-    route.session=session(v,signal,text);
-    route.preferMobility=v.preference==='mobility' || v.kind==='mobility';
-    route.restOnly=v.preference==='rest';
+    // A fatigue report alone doesn't ask for rest exclusively or for
+    // movement targeting the affected area.
+    const wantsMovement=/\b(?:mobility|recover\w*|stretch\w*|loosen up|active rest)\b/i.test(text);
+    const asksForRest=restRequest(text) || /\brest\b/i.test(text);
+    const neutral=v.intent==='fatigue' && !wantsMovement && !asksForRest;
+    route.session=session(neutral?{...v,focus:undefined}:v,signal,text);
+    route.preferMobility=!neutral && (v.preference==='mobility' || v.kind==='mobility');
+    route.restOnly=asksForRest && v.preference==='rest';
     route.advice=v.intent==='followup';
   } else if (v.intent==='session') {
     route.session=session(v,null,text);
@@ -428,7 +573,12 @@ async function routeIntent(ctx,text,history,prior,v,turn) {
     }
     const bounds=availability.limits;
     if (bounds.omit) r.omit=bounds.omit;
-    if (bounds.bodyweight) { r.bodyweight=true; delete r.gear; }
+    if (bounds.bodyweight) {
+      r.bodyweight=true;
+      delete r.gear;
+      if (r.kind==='modified' && !pending && !r.minutes && /\b(?:build|new|make|create|design|generate)\b/i.test(text))
+        r.kind=null;
+    }
     else if (bounds.gear && !r.bodyweight) {
       r.gear=r.gear ? bounds.gear.filter(id=>r.gear.includes(id)) : bounds.gear;
       if (!r.gear.length) r.bodyweight=true;

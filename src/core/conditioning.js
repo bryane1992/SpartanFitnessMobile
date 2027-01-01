@@ -47,10 +47,16 @@ export const bellyBurner='WOD · BELLY BURNER';
 // Each movement gets a work minute and a separate recovery minute.
 // Store the format on the block so it survives reloads and schedule swaps.
 export const pacedWod='WOD · EASY EMOM';
+// Endurance blocks share a display name. Only the benchmark rotation
+// explicitly reserves a full off-minute after the last station.
+export function wodRecoveryMinute(name,exercises) {
+  if (name==='WOD · ENDURANCE EMOM') return exercises.some(e=>/take minute \d+ off/i.test(e.notes));
+  return name!=='WOD · EMOM' && name!=='WOD · SIMPLE EMOM' && name!==pacedWod;
+}
 export function wodStations(name,exercises) {
   const move=e=>e.name+' · '+e.reps;
   if (name===pacedWod) return exercises.flatMap(e=>[move(e),'RECOVERY MINUTE']);
-  if (name===bellyBurner || name==='WOD · EMOM') return exercises.map(move);
+  if (name===bellyBurner || name==='WOD · EMOM' || name==='WOD · SIMPLE EMOM') return exercises.map(move);
   if (name==='WOD · ENDURANCE EMOM') return exercises.map(e=>e.name);
   return null;
 }

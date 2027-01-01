@@ -392,7 +392,7 @@ export function getDefaultDayConfigs(daysPerWeek, goals, hasBarbell, hasSpartanG
       hasSpartanGoal
         ? { type: 'sprint_conditioning', primary_patterns: [], secondary_patterns: [], run: { type: 'intervals', label: 'SPRINT INTERVALS' }, core_block: true, lowerStress: 'moderate' }
         : { type: 'full_body_c', primary_patterns: ['hinge', 'horizontal_push'], secondary_patterns: [], core_block: true, wod: { type: 'CIRCUIT' } },
-      { type: 'olympic_pull', primary_patterns: ['olympic', 'pull_up'], secondary_patterns: ['elbow_flexion'], arm_finisher: true },
+      { type: 'upper_pull', primary_patterns: ['horizontal_pull', pullPattern], secondary_patterns: ['elbow_flexion'], arm_finisher: wantArms },
       { type: 'lower_hypertrophy', primary_patterns: ['squat'], secondary_patterns: ['hinge'], core_block: true, wod: { type: 'AMRAP' }, lowerStress: 'heavy' },
       hasSpartanGoal
         ? { type: 'endurance', primary_patterns: [], secondary_patterns: [], run: { type: 'long_run', label: 'LONG RUN' }, core_block: true }

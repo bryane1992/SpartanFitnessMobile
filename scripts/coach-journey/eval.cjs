@@ -143,6 +143,10 @@ const choose=async c=>assert.match((await c.tap(/^Let Charlie decide/)).content,
   assert.deepEqual(day(),thursday);
   c=await chat();
   const count=payloads.length;
+  const pr=await c.send('When was my last PR?');
+  assert(pr.content.startsWith('Personal records · ') && pr.content.includes('Goblet Squat · 35 lb · '+done.date),pr.content);
+  assert(!pr.options?.length);
+  assert.deepEqual(await fromDB(),thursday);
   const history=await c.send('What did I do last time?');
   assert.match(history.content,/Goblet Squat.*7 reps at 35 lb/);
   assert.equal((await c.tap('How am I doing?')).content,history.content);
@@ -150,6 +154,7 @@ const choose=async c=>assert.match((await c.tap(/^Let Charlie decide/)).content,
   const combined=await c.send(next);
   assert.match(combined.content,/DB Row.*25 lb/);
   assert(!JSON.stringify(payloads.at(-1)).includes('7 reps at 35 lb'));
+  assert(!JSON.stringify(payloads.at(-1)).includes('Personal records ·'));
   assert.equal(recommended(combined)?.id,'chest-arms',combined.content);
   assert.equal(combined.context.program.request.gear,undefined);
   assert.equal(combined.context.program.request.minutes,null);

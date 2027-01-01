@@ -21,8 +21,9 @@ export function sessionLimits(text,profile,prior={}) {
   const blocked=new Set(),only=new Set();
   let bodyweight=false;
   for (const clause of text.split(/[.!?;]|\bbut\b|,(?=\s*(?:just|only|no|without)\b)/i)) {
-    if (/\b(?:body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights))\b/i.test(clause)) bodyweight=true;
-    if (/\b(?:avoid|skip|no|without|exclude|don['’]?t want|do not want)\s+(?:any |the )?lunges?\b/i.test(clause)) denied.add('lunge');
+    if (/\b(?:body[ -]?weight[ -]only|(?:just|only) (?:my )?(?:own )?body[ -]?weight|no (?:equipment|gear)|without (?:any )?(?:equipment|weights))\b/i.test(clause)) bodyweight=true;
+    for (const [,move] of clause.matchAll(/\b(?:avoid|skip|no|without|exclude|leave out|don['’]?t want|do not want)\s+(?:any |the )?(squats?|jump(?:s|ing)?|lunges?)\b/gi))
+      denied.add(move.toLowerCase().replace(/(?:s|ing)$/,''));
     for (const [id,pattern] of equipment) {
       const match=pattern.exec(clause);
       if (!match) continue;

@@ -21,7 +21,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '../data/accountStorage';
 import { initDatabase, getWorkoutForDate } from '../data/database';
 import useWorkoutStore from '../store/useWorkoutStore';
-import {questions} from '../core/fitnessAssessment';
+import {assessmentQuestions} from '../core/fitnessAssessment';
+import {canScheduleRun} from '../core/runPlan';
 
 const TOTAL_STEPS = 8;
 
@@ -77,6 +78,7 @@ const WORKOUT_STYLES = [
   { id: 'hybrid', label: 'Hybrid', desc: 'Strength plus conditioning. Beginners start with paced circuits.' },
   { id: 'traditional', label: 'Traditional Gym', desc: 'Strength and progressive overload without WODs.' },
   { id: 'crossfit', label: 'CrossFit only', desc: 'A dedicated WOD every training day, with a warm-up and cooldown.' },
+  { id: 'running', label: 'Running only', desc: 'Run every training day, with no lifting or WODs.' },
   { id: 'bodyweight', label: 'Bodyweight', desc: 'Equipment-free workouts without WODs.' },
   { id: 'custom', label: 'Custom', desc: 'Choose how many days include a timed WOD.' },
 ];
@@ -178,6 +180,8 @@ export default function Onboarding({ navigation,route }) {
   const [raceType, setRaceType] = useState(null);
   // Step 8: AI Notes
   const [additionalNotes, setAdditionalNotes] = useState('');
+  const runningAvailable=canScheduleRun({assessment,exclusions,additionalNotes});
+  const runningConflict=workoutStyles[0]==='running' && !runningAvailable;
 
   // Loading state for plan generation
   const [isGenerating, setIsGenerating] = useState(false);
@@ -319,6 +323,10 @@ export default function Onboarding({ navigation,route }) {
   };
 
   const completeOnboarding = async () => {
+    if (runningConflict) {
+      Alert.alert('Check your running preferences','Your notes or assessment rule out running. Update your answers or go back and choose a different training style.');
+      return;
+    }
     setIsGenerating(true);
 
     try {
@@ -562,7 +570,11 @@ export default function Onboarding({ navigation,route }) {
           <TouchableOpacity
             key={exp.id}
             style={[styles.optionCard, selectedExperience === exp.id && styles.optionCardSelected]}
-            onPress={() => setSelectedExperience(exp.id)}
+            onPress={() => {
+              setSelectedExperience(exp.id);
+              if (!['advanced','elite'].includes(exp.id))
+                setAssessment(prev=>({...prev,handstandPushUps:undefined,pistolSquats:undefined}));
+            }}
           >
             <View style={styles.optionContent}>
               <Text style={[styles.optionLabel, selectedExperience === exp.id && styles.optionLabelSelected]}>{exp.label}</Text>
@@ -577,7 +589,7 @@ export default function Onboarding({ navigation,route }) {
           <>
             <Text style={[styles.sectionLabel, {marginTop:24}]}>Your starting point</Text>
             <Text style={styles.sectionDesc}>Optional. Choose what feels comfortable today. Tap again to clear an answer. You can exclude specific movements in Preferences.</Text>
-            {questions.filter(([key])=>key!=='muscleUps' || assessment.pull==='many').map(([key,question,options])=>(
+            {assessmentQuestions(assessment,selectedExperience).map(([key,question,options])=>(
               <View key={key} style={{marginTop:16}}>
                 <Text style={styles.optionLabel}>{question}</Text>
                 <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:9}}>
@@ -585,8 +597,14 @@ export default function Onboarding({ navigation,route }) {
                     const selected=assessment[key]===id;
                     return <TouchableOpacity key={id} accessibilityRole="button" accessibilityState={{selected}}
                       style={[styles.smallCard,{minHeight:44,width:'auto',paddingHorizontal:12},selected && styles.smallCardSelected]}
-                      onPress={()=>setAssessment(prev=>({...prev,[key]:prev[key]===id?undefined:id,
-                        ...(key==='pull'?{muscleUps:undefined}:{})}))}>
+                      onPress={()=>setAssessment(prev=>{
+                        const next={...prev,[key]:prev[key]===id?undefined:id};
+                        const shown=assessmentQuestions(next,selectedExperience);
+                        for (const skill of ['muscleUps','handstandPushUps','pistolSquats']) {
+                          if (!shown.some(([name])=>name===skill)) delete next[skill];
+                        }
+                        return next;
+                      })}>
                       <Text style={[styles.smallLabel,selected && styles.smallLabelSelected]}>{label}</Text>
                     </TouchableOpacity>;
                   })}
@@ -882,7 +900,8 @@ export default function Onboarding({ navigation,route }) {
       <Text style={styles.stepSubtitle}>How do you like to train?</Text>
 
       <ScrollView showsVerticalScrollIndicator={false} style={styles.optionsScroll}>
-        {WORKOUT_STYLES.map(ws => (
+        {runningConflict && <Text style={styles.raceDateWarning}>Running is excluded by your current answers. Choose a different training style or update your answers.</Text>}
+        {WORKOUT_STYLES.filter(ws=>ws.id!=='running' || runningAvailable).map(ws => (
           <TouchableOpacity
             key={ws.id}
             style={[styles.optionCard, workoutStyles.includes(ws.id) && styles.optionCardSelected]}
@@ -1003,6 +1022,9 @@ export default function Onboarding({ navigation,route }) {
             </View>
 
             {/* Date Input */}
+            {raceType && <Text style={styles.sectionDesc}>
+              Your schedule and session length limit race training. Review the weekly runs and longest session before relying on this plan for your event.
+            </Text>}
             <Text style={styles.sectionDesc}>Race date</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
               <TextInput style={[styles.dateInput, { flex: 1 }]} placeholder="MM" placeholderTextColor="rgba(255,255,255,0.15)"
@@ -1028,8 +1050,8 @@ export default function Onboarding({ navigation,route }) {
           <Text style={styles.backButtonText}>BACK</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.nextButton, workoutStyles.length === 0 && styles.nextButtonDisabled]}
-          disabled={workoutStyles.length === 0}
+          style={[styles.nextButton, (workoutStyles.length === 0 || runningConflict) && styles.nextButtonDisabled]}
+          disabled={workoutStyles.length === 0 || runningConflict}
           onPress={() => setStep(8)}
         >
           <Text style={styles.nextButtonText}>NEXT</Text>

@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {cases,matches}=require('./coach-language.cjs');
 
-module.exports=async ({load,sql,profile,data,log,storage})=>{
+module.exports=async ({load,sql,profile,data,log,storage,replay})=>{
   const {prepareChatTurn}=load('../src/core/semanticCoach');
   const {parseIntent,validIntent}=load('../src/core/coachIntent');
   const {resolveChoice}=load('../src/core/coachFollowup');
@@ -25,29 +25,12 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
   const pending={role:'assistant',...await prepareChatTurn(solo,'My wheels have no spring',[],async()=>lower)};
   assert(pending.options.some(o=>o.actions[0]?.candidateId==='restore-upper'));
   const copy=v=>JSON.parse(JSON.stringify(v));
-  const counts={};
-  const before=sql.prepare('SELECT total_changes() AS n').get().n;
-  for (const c of cases) {
-    counts[c.category]=(counts[c.category]||0)+1;
-    const v={...c.expected};
-    if (v.intent==='fatigue') { v.severity='moderate';v.region??='general'; }
-    if (v.intent==='answer') v.message='Let’s talk about your training.';
-    if (v.intent==='clarify') v.reason='request';
-    if (v.intent==='session') v.kind??='any';
-    assert(matches(v,c) && validIntent(v),c.id);
-    if (v.row) v.row=row; // bind fixture labels to real SQLite row IDs
-    let calls=0;
-    const history=c.category==='followup'?[...c.history.slice(0,-1),copy(pending)]:c.history;
-    const result=await prepareChatTurn(c.category==='swaps'?ctx:solo,c.text,history,async()=>{
-      calls++;
-      return parseIntent(JSON.stringify(v));
-    });
-    assert.equal(calls,1,c.id);
+  function verify(c,v,result) {
     const first=result.options[0]?.actions[0];
     const msg=c.id+' '+result.content;
     switch(v.intent) {
       case 'injury':
-        assert.equal(result.signal.type,'injury',msg);
+        assert.equal(result.signal?.type,'injury',msg);
         assert(!first,msg);break;
       case 'fatigue': {
         const proposed=result.options.slice(0,-2).flatMap(o=>o.actions.map(a=>a.candidateId).filter(Boolean));
@@ -79,11 +62,37 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
           assert(result.content.includes(pending.options[v.choice===2?1:0].label),msg);
         }
         break;
-      case 'resolved': assert.equal(result.signal.type,'clear',msg);
+      case 'resolved': assert.equal(result.signal?.type,'clear',msg);
       default: assert(!first,msg);
     }
   }
+  const counts={};
+  const before=sql.prepare('SELECT total_changes() AS n').get().n;
+  for (const c of cases) {
+    counts[c.category]=(counts[c.category]||0)+1;
+    const v={...c.expected};
+    if (v.intent==='fatigue') { v.severity='moderate';v.region??='general'; }
+    if (v.intent==='answer') v.message='Let’s talk about your training.';
+    if (v.intent==='clarify') v.reason='request';
+    if (v.intent==='session') v.kind??='any';
+    assert(matches(v,c) && validIntent(v),c.id);
+    if (v.row) v.row=row; // bind fixture labels to real SQLite row IDs
+    let calls=0;
+    const history=c.category==='followup'?[...c.history.slice(0,-1),copy(pending)]:c.history;
+    const result=await prepareChatTurn(c.category==='swaps'?ctx:solo,c.text,history,async()=>{
+      calls++;
+      return replay ? replay.intent(c,row) : parseIntent(JSON.stringify(v));
+    });
+    if (!replay) assert.equal(calls,1,c.id);
+    if (replay) replay.check(c,result,()=>verify(c,v,result));
+    else verify(c,v,result);
+  }
   assert.equal(sql.prepare('SELECT total_changes() AS n').get().n,before);
+  if (replay) return;
+  const scoped=JSON.stringify({intent:'session',kind:'run',target:today,minutes:20});
+  assert.deepEqual(parseIntent(scoped,today),{intent:'session',kind:'run',minutes:20});
+  assert.equal(parseIntent(scoped,tomorrow),null);
+  assert.equal(parseIntent(scoped),null);
   log('PASS 1000 labelled language scenarios through local decision engine, one mocked interpretation and zero writes per turn',JSON.stringify(counts));
   for (const invalid of ['not JSON','{"intent":"injury"', '[]','null',
     ...[{...lower,permission_to_modify:true},{...lower,region:'made_up'},
@@ -94,7 +103,44 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
     assert.equal(parseIntent(invalid),null,invalid);
   }
   const fake=async()=>{throw Error('Network failed');};
+  const {dayRequest}=load('../src/core/daySwaps');
+  assert.deepEqual(dayRequest('Put tomorrow’s workout here then move mine to tomorrow',ctx),
+    {source:today,target:tomorrow});
+  assert.equal(dayRequest('No intercambies los entrenamientos de hoy y mañana',ctx),null);
+  for(const msg of ['Can we exchange Pull Nation and Quad Destroyer?', 'Swap Dec 15 with Dec 16',
+    'Move tomorrow here and push today to tomorrow', 'Do Wednesday on Tuesday and Tuesday on Wednesday']){
+    const proposal=await prepareChatTurn(ctx,msg,[],fake);
+    assert.deepEqual(proposal.options[0]?.actions[0],{type:'swapDay',date1:today,date2:tomorrow},msg);
+  }
+  assert(dayRequest('Swap Pull Nation and Quad Destroyer',{...ctx,
+    fullPlanContext:[...fullPlanContext,{date:'2026-12-18',title:'PULL NATION'}]})?.ambiguous);
+  for(const msg of ['Never switch Pull Nation and Quad Destroyer','Don’t swap Dec 15 with Dec 16',
+    'Do not switch today and tomorrow','Swap today for a light WOD'])
+    assert.equal(dayRequest(msg,ctx),null,msg);
+  for (const msg of ['I feel dizzy, give me a WOD','My chest feels tight, add weight to bench','My hand is tingling. Can I run?',
+    'I just passed out. You decide.','My hip is giving way, change my session.']) {
+    for (const model of [fake,async()=>({intent:'session',kind:'strength'})]) {
+      const response=await prepareChatTurn(ctx,msg,[],model);
+      assert.equal(response.signal?.type,'injury',msg);
+      assert.equal(response.options.length,0,msg);
+    }
+  }
+  for (const msg of ['Don’t increase the weight for bench','Incline bench press is too heavy','Bench press isn’t too heavy',
+    'Bench press was too heavy yesterday','Bench press is too heavy and I need more reps']) {
+    const response=await prepareChatTurn(ctx,msg,[],fake);
+    assert(!response.options.some(o=>o.actions.length),msg);
+  }
   const offline=await prepareChatTurn(solo,'My legs are toasted',[],fake);
+  for(const [text,change,expected] of [
+    ['The bench weight flies up, bump the load','lighter',135],
+    ['Bench is too heavy, bring it down','heavier',125],
+    ['I failed at bench yesterday','heavier',undefined],
+    ['Bench isn’t too heavy','lighter',undefined],
+    ['Bench is too heavy, lower to 135 lb','lighter',undefined]
+  ]) {
+    const r=await prepareChatTurn(solo,text,[],async()=>({intent:'exercise',row,change}));
+    assert.equal(r.options[0]?.actions[0]?.newWeight,expected,text);
+  }
   assert.deepEqual(offline.options,pending.options);
   for (const status of [401,403,429]) {
     await assert.rejects(prepareChatTurn(solo,'My legs are toast',[],async()=>{throw Error('API '+status);}),new RegExp(status));
@@ -107,6 +153,15 @@ module.exports=async ({load,sql,profile,data,log,storage})=>{
   assert(after.context.program.candidates.every(c=>c.kind==='strength'));
   const pain=await prepareChatTurn(ctx,'I have sharp pain, swap days',[],async()=>({intent:'swap_days',source:today,target:tomorrow}));
   assert(!pain.options.length);
+  for (const v of [{intent:'resolved'},{intent:'session',kind:'run'},null]) {
+    const risk=await prepareChatTurn(ctx,'My knee just gave out. Give me a run.',[],async()=>v);
+    assert.equal(risk.signal?.type,'injury');
+    assert.equal(risk.options.length,0);
+  }
+  for (const text of ['Do not choose for me','Never pick on my behalf','Stick with my original workout']) {
+    const reply=await prepareChatTurn(solo,text,[copy(pending)],fake);
+    assert(!reply.options.length,text);
+  }
   const safety=await prepareChatTurn(ctx,'New workout',[{role:'assistant',...pain}],fake,{intent:'session',kind:'any'});
   assert(!safety.options.length);
   assert.equal(resolveChoice(pending,'option 2?'),null);

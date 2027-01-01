@@ -59,6 +59,14 @@ export function useUnits() {
 const LB_TO_KG = 0.453592;
 const KG_TO_LB = 2.20462;
 
+// A record is a measurement. Do not round it to the nearest available plate.
+export function displayLoggedWeight(value) {
+  const text=String(value ?? '').trim();
+  if (!/^-?\d+(?:\.\d+)?(?: lb)?$/i.test(text)) return text;
+  const pounds=parseFloat(text);
+  return isMetric() ? Math.round(pounds*LB_TO_KG*10)/10+' kg' : pounds+' lb';
+}
+
 // Display a weight string — handles "BW", "Assisted", numbers
 export function displayWeight(weightStr) {
   if (!weightStr) return '';
@@ -78,16 +86,17 @@ export function displayWeight(weightStr) {
 }
 
 // Parse user input weight back to internal lb
-export function parseInputWeight(input) {
+export function parseInputWeight(input,unit=weightUnit(),logged=false) {
   if (!input) return null;
   const s = String(input).trim();
   if (/^(BW|bodyweight)/i.test(s)) return 'BW';
   const num = parseFloat(s);
   if (isNaN(num)) return s;
 
-  if (isMetric()) {
-    // User entered kg, convert to lb for storage
-    return Math.round(num * KG_TO_LB);
+  if (unit==='kg') {
+    // A tenth of a pound keeps a logged tenth of a kg on round-trip.
+    const scale=logged?10:1;
+    return Math.round(num*KG_TO_LB*scale)/scale;
   }
   return num;
 }

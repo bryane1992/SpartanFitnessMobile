@@ -9,7 +9,23 @@ export const questions = [
   ['muscleUps','Can you already do ring muscle-ups comfortably?',[['no','Not yet'],['yes','Yes, include them']]],
   ['walk','How long can you comfortably walk?',[['short','Under 10 min'],['medium','10–30 min'],['long','30+ min']]],
   ['recent','When did you last train consistently?',[['new','New to training'],['break','Over a month ago'],['active','Within a month']]],
+  ['handstandPushUps','Can you already do handstand push-ups comfortably?',[['no','Not yet'],['yes','Yes, include them']]],
+  ['pistolSquats','Can you already do pistol squats comfortably on both legs?',[['no','Not yet'],['yes','Yes, include them']]],
 ];
+
+// Use the same prerequisites when editing a profile and building a new plan.
+function skillReady(key,c,experience) {
+  if (c.restricted || !['advanced','elite'].includes(experience)) return false;
+  return key==='handstandPushUps' ? c.push==='many' : c.squat==='free';
+}
+export function assessmentQuestions(assessment,experience) {
+  const c=capacity({assessment,experience});
+  return questions.filter(([key])=>{
+    if (key==='muscleUps') return c.pull==='many';
+    if (key==='handstandPushUps' || key==='pistolSquats') return skillReady(key,c,experience);
+    return true;
+  });
+}
 const versions={wall:'wall_push_ups',incline:'incline_push_ups',knees:'knee_push_ups'};
 const lower=/squat|leg_press|thruster|wall_balls|lunge|step_up|box_jump|clean|snatch|wall_sit|burpee/;
 const floor=/^(push_ups|knee_push_ups|pike_push_ups|handstand_push_ups|push_up_to_t|bear_crawl|burpees|burpee_box_jumps|mountain_climbers|plank.*|v_ups|russian_twists|sit_ups|dead_bug|inchworm|pigeon_pose|hip_flexor_stretch|hamstring_stretch|thoracic_rotation|samson_stretch|.*glute_bridge|.*floor_press|bird_dog|hip_90_90|glute_stretch_seated|adductor_stretch|clam_shells|fire_hydrants|cat_cow|child_pose|cobra_stretch|superman_hold|ab_wheel.*|.*hip_thrust|.*kneeling.*)$/;
@@ -31,22 +47,28 @@ export function compatible(ex,c,omit,experience) {
   if (omit.has('overhead') && /arnold_press|jerk|snatch|overhead|shoulder_press|push_press|thruster|wall_balls|pass_throughs|ball_slams/.test(id)) return false;
   if (omit.has('olympic_lift') && /snatch|jerk|clean/.test(id)) return false;
   if (omit.has('running') && /(^|_)run($|_)|sprint|easy_jog|strides|a_skips/.test(id)) return false;
-  if (c.avoidFloor && floor.test(id)) return false;
+  if (c.avoidFloor && (floor.test(id) || id==='turkish_getup' || id==='seated_calf_stretch')) return false;
   if (c.squat==='none' || c.squat==='support') {
     if (lower.test(id)) return c.squat==='support' && id==='supported_squat';
   } else if (id==='supported_squat') return false;
   if (id==='standing_march') return c.restricted;
   if (id==='push_ups' || Object.values(versions).includes(id)) return id===c.variant;
-  if (c.push==='none' && /press|chest|fly|dip|push|burpee|plank|thruster|wall_ball/.test(id)) return false;
+  // A few catalog IDs omit the press described in the movement name or guide.
+  if (c.push==='none' && /press|chest|fly|dip|push|burpee|plank|thruster|wall_ball|incline_bench|close_grip_bench|clean_and_jerk|turkish_getup/.test(id)) return false;
   if ((c.variant!=='push_ups' || c.push==='few') && /push_up|pushup|burpee|bear_crawl|mountain_climber|inchworm/.test(id)) return false;
   if (c.pull==='none' && /^(pull_ups|chin_ups|muscle_ups|toes_to_bar|hanging_knee_raise)$/.test(id)) return false;
   // Rings and pull-up capacity alone never establish a gymnastics skill.
   if (id==='muscle_ups' && (c.muscleUps!=='yes' || c.pull!=='many' || c.restricted)) return false;
-  if (id==='handstand_push_ups' && (!['advanced','elite'].includes(experience)||c.restricted)) return false;
+  if (id==='handstand_push_ups' && (c.handstandPushUps!=='yes' || !skillReady('handstandPushUps',c,experience))) return false;
+  if (id==='pistol_squats' && (c.pistolSquats!=='yes' || !skillReady('pistolSquats',c,experience))) return false;
   if (c.starting && (jumping.test(id)||/pike_push|plank_to_push|v_ups|pistol|muscle_up|push_up_to_t|ab_wheel|handstand/.test(id))) return false;
   return true;
 }
 export function startingDose(id,c,week,sets,reps) {
+  if (id==='pistol_squats' || id==='handstand_push_ups') {
+    const count=Math.min(2,parseInt(reps,10));
+    return {sets:Math.min(2,Number(sets)),reps:id==='pistol_squats'?count+' ea':count};
+  }
   const goal=id===c.variant ? ({wall:6,incline:6,knees:5,few:1,some:5,many:8})[c.push] :
     id==='supported_squat'?5:id==='muscle_ups'?1:id==='pull_ups'||id==='chin_ups'?({few:1,many:4})[c.pull]:null;
   if (goal || id===c.variant && c.avoidFloor)

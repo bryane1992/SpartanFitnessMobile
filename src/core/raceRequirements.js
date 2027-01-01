@@ -112,7 +112,8 @@ const MOVEMENT_TO_EXERCISES = {
 export function getRaceRequirements(userProfile) {
   const goals = userProfile.goals || [userProfile.goal];
   const notes = userProfile.additionalNotes || '';
-  const raceType = detectRaceType(goals, notes);
+  const raceType = Object.prototype.hasOwnProperty.call(RACE_PROFILES,userProfile.raceType)
+    ? userProfile.raceType : detectRaceType(goals, notes);
 
   if (!raceType) return null;
   return { ...RACE_PROFILES[raceType], type: raceType };

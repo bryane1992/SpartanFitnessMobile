@@ -1,5 +1,5 @@
 import {planAccess,recordedExercise,recordedBlock} from '../core/planAccess';
-import {bellyBurner,pacedWod,wodStations} from '../core/conditioning';
+import {bellyBurner,pacedWod,wodStations,wodRecoveryMinute} from '../core/conditioning';
 import useSubscriptionStore from '../store/useSubscriptionStore';
 import { workoutFocus } from '../core/phaseCalculator';
 import { localDay, addDays } from '../core/planDates';
@@ -17,7 +17,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import useWorkoutStore from '../store/useWorkoutStore';
-import { displayWeight, convertDistanceText, contentWidth,parseInputWeight,weightUnit } from '../utils/units';
+import { displayWeight, displayLoggedWeight, convertDistanceText, contentWidth,parseInputWeight,weightUnit } from '../utils/units';
 import {readSets} from '../core/loadFeedback';
 import ExerciseSwapModal from './ExerciseSwapModal';
 import ExerciseDetailModal from '../components/ExerciseDetailModal';
@@ -338,9 +338,9 @@ export default function TodayWorkout({ navigation }) {
                   {hasGps ? (
                     <TouchableOpacity
                       style={styles.trackRunBtn}
-                      onPress={() => navigation.navigate('GpsRunTracker', { date: selectedDate, runType })}
+                      onPress={() => navigation.navigate('GpsRunTracker', { date: selectedDate, runType, blockId:block.id })}
                     >
-                      <Text style={styles.trackRunText}>TRACK RUN</Text>
+                      <Text style={styles.trackRunText}>{block.name==='RECOVERY WALK'?'TRACK WALK':'TRACK RUN'}</Text>
                     </TouchableOpacity>
                   ) : null}
                   <Text style={styles.blockCount}>{!totalCount && exercises.length ? 'Skipped' : `${doneCount}/${totalCount}`}</Text>
@@ -399,7 +399,7 @@ export default function TodayWorkout({ navigation }) {
                       <WodTimer
                         key={block.name+'-'+block.id}
                         stations={wodStations(block.name,exercises)}
-                        recoveryMinute={block.name!=='WOD · EMOM' && block.name!==pacedWod}
+                        recoveryMinute={wodRecoveryMinute(block.name,exercises)}
                         type={blockType}
                         timeCap={block.time_cap}
                         targetRounds={targetRounds}
@@ -530,7 +530,7 @@ function ExerciseRow({exercise,recovery,blockColor,onToggle,onSets,onNotes,onLon
     setSetData(updated);
     onSets(updated);
   };
-  const displayInput=value=>displayWeight(value).replace(/\s*(lb|kg)$/i,'');
+  const displayInput=value=>displayLoggedWeight(value).replace(/\s*(lb|kg)$/i,'');
   return (
     <View>
       <TouchableOpacity
@@ -591,7 +591,7 @@ function ExerciseRow({exercise,recovery,blockColor,onToggle,onSets,onNotes,onLon
           {setData.map((s, i) => {
             const repNum = parseInt(s.reps);
             const hitTarget = !isNaN(repNum) && repNum >= targetReps;
-            const missed = !isNaN(repNum) && repNum < targetReps - 1;
+            const missed = !isNaN(repNum) && repNum < targetReps;
             return (
               <View key={i} style={styles.setRow}>
                 <Text style={styles.setLabel}>{`SET ${i + 1}`}</Text>
@@ -606,14 +606,14 @@ function ExerciseRow({exercise,recovery,blockColor,onToggle,onSets,onNotes,onLon
                 <Text style={styles.setDivider}>@</Text>
                 <TextInput
                   style={styles.setInput}
-                  placeholder={displayInput(exercise.weight || '')}
+                  placeholder={weight.replace(/\s*(lb|kg)$/i,'')}
                   placeholderTextColor="rgba(255,255,255,0.15)"
                   keyboardType="decimal-pad"
                   defaultValue={s.weight==='Choose load'?'':displayInput(s.weight)}
                   onEndEditing={e=>{
                     const value=e.nativeEvent.text.trim().replace(',','.');
                     if (value!==(s.weight==='Choose load'?'':displayInput(s.weight))) updateSet(i,'weight',
-                      /^\d+(\.\d+)?$/.test(value) ? String(parseInputWeight(value)) : '');
+                      /^\d+(\.\d+)?$/.test(value) ? String(parseInputWeight(value,weightUnit(),true)) : '');
                   }}
                 />
                 <Text style={styles.setUnit}>{weightUnit()}</Text>

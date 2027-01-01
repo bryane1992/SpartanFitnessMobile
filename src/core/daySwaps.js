@@ -70,9 +70,60 @@ export function swapConflicts(schedule,a,b) {
   return conflicts;
 }
 
+// A name or month/day is an alias only when it uniquely identifies a
+// calendar entry. Do not guess which occurrence of a repeated workout.
+function namedExchange(input,ctx) {
+  if (!/\b(?:swap|switch|exchange|trade|flip)\b/i.test(input) ||
+      /\b(?:today|tomorrow|next|last|week|day|days|\d{4})\b/i.test(input)) return null;
+  const clean=s=>' '+s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
+  const words=clean(input);
+  const found=[];
+  for(const day of ctx.fullPlanContext || []) {
+    if (!day.date || day.date<ctx.today || day.date>addDays(ctx.today,7)) continue;
+    const title=clean(day.title || '');
+    const date=clean(dayLabel(day.date).split(', ')[1]);
+    const byName=!day.is_rest_day && title.trim().includes(' ') && words.includes(title);
+    if (byName || words.includes(date)) found.push({day,byName,title});
+  }
+  if (found.length<2) return null;
+  if (found.length!==2 || found[0].byName && found[1].byName && found[0].title===found[1].title)
+    return {ambiguous:true};
+  return {source:found[0].day.date,target:found[1].day.date};
+}
+
 export function dayRequest(input,ctx) {
-  if (!ctx.workout || soreness(input) || injuryLanguage(input) || !/\b(swap|switch|exchange|trade|move|flip|shuffle|reschedule)\b/i.test(input) ||
-      /\b(pain\w*|sore\w*|injur\w*|hurt\w*|exercise|sets?|reps?|instead of)\b/i.test(input)) return null;
+  // Resolve relative dates against the real schedule, including rest gaps.
+  // A model can miss these exchanges when the athlete doesn't name both days.
+  if (!ctx.workout || soreness(input) || injuryLanguage(input)) return null;
+  if (/\b(?:don['’]?t|do not|never|cancel|leave|keep|unchanged|yesterday|next week|not|no)\b/i.test(input)) return null;
+  if (!/\b(?:exercise|lift|wod|sets?|reps?)\b/i.test(input)) {
+    if (/\b(?:intercambia|cambia|intercambiar) (?:los )?(?:entrenamientos|días) de (?:hoy y mañana|mañana y hoy)\b/i.test(input))
+      return {source:ctx.today,target:addDays(ctx.today,1)};
+    if (ctx.workout.date===ctx.today &&
+        /\b(?:put|move|bring) tomorrow(?:['’]?s)? (?:session |training |workout )?here (?:and |then )?(?:push|move|bump|put) (?:this one|this session|this workout|mine) to tomorrow\b/i.test(input))
+      return {source:ctx.today,target:addDays(ctx.today,1)};
+    const named=namedExchange(input,ctx);
+    if (named) return named;
+    // Bringing tomorrow forward is an exchange only when the athlete
+    // actually mentions moving both days. Preview still checks neighbors.
+    if (/\btoday\b/i.test(input) && /\btomorrow\b/i.test(input) &&
+        /\b(?:vice versa|(?:pull|bring) .{0,32}forward|(?:put|move) .{0,32}(?:here|today) .{0,24}(?:push|move|bump|put))\b/i.test(input))
+      return {source:ctx.today,target:addDays(ctx.today,1)};
+    // “Do Friday on Tuesday and Tuesday on Friday” names both dates twice.
+    const reciprocal=/\b([a-z]+day) on ([a-z]+day)[,\s]+(?:and )?\2 on \1\b/i.exec(input);
+    if (reciprocal && reciprocal.slice(1).every(s=>weekdays.some(d=>d.toLowerCase()===s.toLowerCase())))
+      input='swap '+reciprocal[1]+' and '+reciprocal[2];
+    if (/\b(?:trade|swap|flip|exchange|switch) (?:my |the )?next (?:two|2) (?:training days|workouts|sessions)\b/i.test(input) &&
+        /\b(?:including|starting (?:with )?|include) ?today\b/i.test(input)) {
+      const next=(ctx.fullPlanContext||[]).filter(d=>d.date>=ctx.today && !d.is_rest_day).sort((a,b)=>a.date.localeCompare(b.date));
+      return next[0]?.date===ctx.today && next[1] ? {source:ctx.today,target:next[1].date}:{ambiguous:true};
+    }
+    if (/\b(?:today for tomorrow[\s,]+tomorrow for today|tomorrow for today[\s,]+today for tomorrow)\b/i.test(input))
+      return {source:ctx.today,target:addDays(ctx.today,1)};
+  }
+  if (!/\b(swap|switch|exchange|trade|move|flip|shuffle|reschedule)\b/i.test(input) ||
+      /\b(exercise|sets?|reps?)\b/i.test(input) ||
+      (/\binstead of\b/i.test(input) && !/\bexchange days\b/i.test(input))) return null;
   const tokens=input.toLowerCase().replace(/days\b/g,'day').match(/\b(?:today|tomorrow|mon(?:day)?|tue(?:sday|s)?|wed(?:nesday)?|thu(?:rsday|rs)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d\d-\d\d)\b/g) || [];
   if (tokens.every(t=>t==='today') && /\b(?:for|to|into|with) (?:an? )?(?:easy |light |short |\d+[ -]minute )*wod\b/i.test(input)) return null;
   if (!tokens.length && !/\b(?:days?|(?:whole|full|entire) workout)\b/i.test(input)) return null;

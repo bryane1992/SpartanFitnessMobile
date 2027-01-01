@@ -53,18 +53,25 @@ export function historyText(message) {
   // The comparison can mention a private assessment. Keep it on the phone.
   const content=message.role==='assistant' && message.diagnostic?.intent==='compare' ?
     'Compared locally. No change selected.' :
+    message.role==='assistant' && message.content.startsWith('Personal records · ') ? 'Reviewed personal records locally.' :
     message.content.startsWith('Last workout · ') ? message.content.split('\n\n').slice(1).join('\n\n') || 'Reviewed workout locally.' : message.content;
   const preview=message.context?.program?.candidates?.[0];
   const moves=preview?.blocks.slice(1,-1).flatMap(b=>b.moves.map(m=>m.id.replace(/_/g,' '))).slice(0,8);
   return [content,...(labels || []),...(moves?.length?['Preview only: '+moves.join(', ')]:[])].join('\n');
 }
 
-export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|swelling|sharp|severe|tweak\w*|numb(?:ness)?|pins and needles|(?:can['’]?t|cannot|can barely) (?:walk|bear weight|put weight))\b/i.test(input);
+export const injuryLanguage = input => /\b(?:pain\w*|hurt\w*|injur\w*|strain\w*|swollen|swelling|sharp|severe|tweak\w*|numb(?:ness)?|pins and needles|tingl(?:e|es|ing)|dizz(?:y|iness)|light[ -]?headed|faint(?:ed|ing)?|passed out|chest (?:pressure|tightness)|(?:chest|throat) feels tight|shortness of breath|stabbing|throbbing|torn|tore|tearing|popped|(?:giv(?:e|es|ing)|gave) way|(?:knee|ankle|hip|shoulder|elbow|back|legs?) (?:just |keeps? )?(?:gave out|giv(?:e|es|ing) out|locked up|feels? unstable)|buckl(?:ed|ing)|(?:felt|heard) (?:a |something )?pop|went pop|just popped|woozy|about to pass out|me duelen?|(?:can['’]?t|cannot|can barely) (?:breathe|walk|bear weight|put weight))\b/i.test(input);
+
+// Bypass both the provider and pending workout options on acute symptoms.
+// These are stop signals, not diagnoses. Never auto-log a medical condition.
+export function urgentSymptoms(input) {
+  return /\b(?:chest (?:pain|pressure|tightness|discomfort|heaviness)|(?:chest|throat) (?:just |suddenly )?(?:is|got|gets|feels?|felt|became) (?:really |very |so )?(?:tight|heavy|crushed)|(?:pressure|tightness|pain) in (?:my |the )?chest|(?:can['’]?t|cannot|can barely|struggling to) breathe|shortness of breath|passed out|about to pass out)\b/i.test(input);
+}
 
 export function soreness(input) {
   if (injuryLanguage(input) || /\b(?:not|no longer|aren['’]?t|isn['’]?t)\s+(?:sore|tired|toast(?:ed)?|cooked)\b|\btired of\b/i.test(input)) return false;
-  const fatigue=/\b(?:legs?|quads?|hamstrings?|glutes?|calves|arms?|chest|shoulders?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|feel|feels|feeling|totally|absolutely|really|completely|pretty|so)\s+)*(?:toast(?:ed)?|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead)\b/i;
-  return fatigue.test(input.replace(/[’']re\b/gi,' are').replace(/[\s,.-]+/g,' ')) || /\b(?:sore(?:ness)?|doms|aching|tired|hammered)\b/i.test(input);
+  const fatigue=/\b(?:legs?|wheels|quads?|hamstrings?|hammies|thighs?|glutes?|calves|arms?|chest|shoulders?|delts?|lats?|back|upper body|lower body|i|i['’]m)\s+(?:(?:are|am|is|were|was|feel|feels|feeling|totally|absolutely|really|still|utterly|completely|pretty|so)\s+)*(?:toast(?:ed)?|cooked|fried|shot|wrecked|exhausted|gassed|smoked|spent|wiped|dead|like (?:jelly|noodles|lead|concrete)|heavy from training)\b/i;
+  return fatigue.test(input.replace(/[’']re\b/gi,' are').replace(/[\s,.-]+/g,' ')) || /\b(?:sore(?:ness)?|doms|fatigued|exhausted|spent from|(?:squats?|deadlifts?|leg day|presses|bench|pull[ -]?ups?) (?:absolutely |totally )?(?:destroyed|wrecked|cooked|wiped out) me|still feeling (?:those|the|yesterday['’]?s) (?:deadlifts?|presses|squats?|pull[ -]?ups?)|(?:don['’]?t think i['’]?ve got|i['’]?ve (?:not|barely) got|i don['’]?t have) (?:another|a) (?:leg|pull|push) day (?:left )?in me|piernas (?:están |estan )?(?:agotadas|cansadas)|running on fumes|out of gas|nothing left in the tank|aching|tired|hammered)\b/i.test(input);
 }
 
 // Bind the scope to concrete, untouched strength rows. Never use a model-supplied row ID.

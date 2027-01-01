@@ -23,9 +23,12 @@ import * as Location from 'expo-location';
 import { displayDistance, displayPace, distanceUnit } from '../utils/units';
 import { LOCATION_TASK, locationState, resetLocationState, resetSegmentDistance } from '../utils/locationTask';
 import { useIsFocused } from '@react-navigation/native';
-import { saveRunHistory, getRunTypeForDate, getRunExercisesForDate, getCardioExercisesForDate, completeExercise } from '../data/database';
+import {saveRunHistory,getRunExercisesForDate} from '../data/database';
+import {activeAccount} from '../data/accountStorage';
 
 // Run type configurations with auto-segments
+import {plannedSegments,elapsedRunSeconds,splitAtFinish} from '../core/runPlan';
+
 const RUN_CONFIGS = {
   INTERVALS: {
     name: 'INTERVAL RUN',
@@ -147,13 +150,17 @@ export default function RunTracker({ route, navigation }) {
   const manual=!!route?.params?.manual;
   const passedDate = route?.params?.date;
   const passedRunType = route?.params?.runType;
+  const blockId=route?.params?.blockId;
+  const owner=useRef(activeAccount());
+  const finishing=useRef(false);
+  const trackedDate=useRef(null);
 
   // Run config state
-  const [selectedRunType, setSelectedRunType] = useState(passedRunType || 'INTERVALS');
+  const [selectedRunType, setSelectedRunType] = useState(passedRunType || 'EASY');
   const [rounds, setRounds] = useState(4);
   const [builtSegments, setBuiltSegments] = useState([]);
   const updateSegments = (segs) => { builtSegmentsRef.current = segs; setBuiltSegments(segs); };
-  const [todayRunType, setTodayRunType] = useState(null);
+  const [runTitle,setRunTitle]=useState('');
 
   // Tracking state
   const [isRunning, setIsRunning] = useState(false);
@@ -179,110 +186,29 @@ export default function RunTracker({ route, navigation }) {
   const completedSplitsRef = useRef([]);
   const builtSegmentsRef = useRef([]);      // always current, avoids stale closure in timer/startRun
 
-  const [planSegments, setPlanSegments] = useState(null);
-
-  // Auto-detect planned run type and exercises for the given date
+  // Never offer a generic interval workout while the saved plan is loading.
   useEffect(() => {
-    if (!isFocused || manual) return;
-    (async () => {
+    if (!isFocused || isRunning || runComplete) return;
+    let cancelled=false;
+    setRunTitle('');
+    if (manual) { buildSegments(); return; }
+    updateSegments([]);
+    (async()=>{
       try {
-        const date = passedDate || localDay();
-        const runType = await getRunTypeForDate(date);
-        const runExercises = await getRunExercisesForDate(date);
-
-        if (runExercises && runExercises.length > 0) {
-          // Build segments from actual plan exercises
-          const segs = buildSegmentsFromPlan(runExercises);
-          if (segs.length > 0) {
-            setPlanSegments(segs);
-            updateSegments(segs);
-          }
-        }
-
-        if (runType && RUN_CONFIGS[runType]) {
-          setSelectedRunType(runType);
-          setTodayRunType(runType);
-        }
-      } catch (e) {
-        console.error('Error loading run type:', e);
+        const rows=await getRunExercisesForDate(passedDate||localDay(),blockId);
+        if (cancelled) return;
+        const segs=rows?.length && plannedSegments(rows);
+        if (!segs?.length || owner.current!==activeAccount()) throw Error('Run unavailable');
+        setRunTitle(rows[0].block_name);
+        setSelectedRunType(rows[0].block_type||passedRunType||'EASY');
+        updateSegments(segs);
+      } catch {
+        if (!cancelled) Alert.alert('Run unavailable','Reopen the current workout and try again.');
       }
     })();
-  }, [isFocused, passedDate, manual]);
+    return ()=>{cancelled=true;};
+  }, [isFocused, passedDate, blockId, manual, isRunning, runComplete, rounds]);
 
-  // Build segment list when run type or rounds change (only if no plan segments)
-  useEffect(() => {
-    if (!planSegments) buildSegments();
-  }, [selectedRunType, rounds]);
-
-  // Parse plan exercises into GPS segments
-  const buildSegmentsFromPlan = (exercises) => {
-    const segs = [];
-    for (const ex of exercises) {
-      const name = (ex.name || '').toLowerCase();
-      const reps = (ex.reps || '').toLowerCase();
-      const sets = (ex.sets || '').toLowerCase();
-      const weight = (ex.weight || '').toLowerCase();
-
-      // Parse duration from reps/sets (e.g. "5 min", "90 sec", "400m")
-      let duration = 300; // default 5 min
-      let segType = 'easy';
-
-      // Detect segment type from name/weight
-      if (name.includes('warm') || name.includes('easy jog') || name.includes('cool')) {
-        segType = 'easy';
-        duration = parseDuration(reps) || parseDuration(sets) || 300;
-        segs.push({ name: ex.name, duration, type: segType });
-      } else if (name.includes('interval') || name.includes('400m') || name.includes('sprint') || name.includes('repeat')) {
-        // Only add auto warmup if no prior segments already cover it
-        const hasLeadIn = segs.length > 0 && segs[segs.length - 1].type === 'easy';
-        if (!hasLeadIn) segs.push({ name: 'Warm-up', duration: 300, type: 'easy' });
-        const count = parseInt(sets) || parseInt(reps) || 4;
-        const intervalDur = parseDuration(reps) || 90;
-        const recoveryDur = Math.round(intervalDur * 0.67);
-        const restMatch = (weight + ' ' + (ex.notes || '')).match(/(\d+)\s*(?:sec|s)\s*(?:rest|easy|recovery)/i);
-        const actualRecovery = restMatch ? parseInt(restMatch[1]) : recoveryDur;
-        for (let i = 0; i < count; i++) {
-          segs.push({ name: `Hard ${i + 1}/${count}`, duration: intervalDur, type: 'hard', round: i + 1 });
-          if (i < count - 1) {
-            segs.push({ name: `Recovery ${i + 1}/${count}`, duration: actualRecovery, type: 'recovery', round: i + 1 });
-          }
-        }
-        // Only add auto cool-down if no trailing easy exercise follows in the plan
-        const exIdx = exercises.indexOf(ex);
-        const hasTrail = exercises.slice(exIdx + 1).some(e => {
-          const n = (e.name || '').toLowerCase();
-          return n.includes('cool') || n.includes('easy jog') || n.includes('jog') || n.includes('easy run');
-        });
-        if (!hasTrail) segs.push({ name: 'Cool-down', duration: 180, type: 'easy' });
-      } else if (name.includes('tempo')) {
-        segType = 'tempo';
-        duration = parseDuration(reps) || parseDuration(sets) || 1200;
-        segs.push({ name: ex.name, duration, type: segType });
-      } else if (name.includes('run') || name.includes('jog')) {
-        duration = parseDuration(reps) || parseDuration(sets) || 600;
-        segType = weight.includes('race') || weight.includes('hard') ? 'hard' : 'easy';
-        segs.push({ name: ex.name, duration, type: segType });
-      } else {
-        // Generic — just add it
-        duration = parseDuration(reps) || parseDuration(sets) || 300;
-        segs.push({ name: ex.name, duration, type: 'easy' });
-      }
-    }
-    return segs;
-  };
-
-  // Parse "5 min", "90 sec", "90s", "20-30 min" into seconds
-  const parseDuration = (str) => {
-    if (!str) return null;
-    const minMatch = str.match(/(\d+)\s*min/i);
-    if (minMatch) return parseInt(minMatch[1]) * 60;
-    const secMatch = str.match(/(\d+)\s*(?:sec|s\b)/i);
-    if (secMatch) return parseInt(secMatch[1]);
-    // "400m" ≈ 2 min
-    const meterMatch = str.match(/(\d+)\s*m\b/i);
-    if (meterMatch) return Math.round(parseInt(meterMatch[1]) / 200 * 60);
-    return null;
-  };
 
   const buildSegments = () => {
     const config = RUN_CONFIGS[selectedRunType];
@@ -390,7 +316,9 @@ export default function RunTracker({ route, navigation }) {
             if (doneSeg) {
               completedSplitsRef.current = [...completedSplitsRef.current, {
                 name: doneSeg.name, type: doneSeg.type,
-                time: doneSeg.duration, distance: 0, pace: 0,
+                time:doneSeg.duration,
+                distance:correctSeg===prev+1?segmentDistance.current:0,
+                pace:correctSeg===prev+1 && segmentDistance.current>0?doneSeg.duration/60/segmentDistance.current:0,
               }];
             }
           }
@@ -412,7 +340,7 @@ export default function RunTracker({ route, navigation }) {
         const totalDuration = builtSegments.reduce((s, sg) => s + sg.duration, 0);
         if (elapsed >= totalDuration) {
           clearInterval(timerRef.current);
-          finishRun();
+          finishRun(true);
         }
       }, 1000);
     } else {
@@ -500,43 +428,11 @@ export default function RunTracker({ route, navigation }) {
     if (isRunning) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
   };
 
-  const advanceSegment = useCallback(() => {
-    const seg = builtSegmentsRef.current[currentSegment];
-    if (!seg) return;
-
-    // Log completed segment
-    setCompletedSplits(prev => [...prev, {
-      name: seg.name,
-      type: seg.type,
-      time: segmentTime,
-      distance: segmentDistance.current,
-      pace: segmentDistance.current > 0 ? (segmentTime / 60) / segmentDistance.current : 0,
-    }]);
-
-    // Vibrate to signal segment change
-    Vibration.vibrate([0, 500, 200, 500]);
-
-    // Announce next segment via speech
-    const nextIdx = currentSegment + 1;
-    if (nextIdx < builtSegmentsRef.current.length) {
-      announceSegment(builtSegmentsRef.current[nextIdx]);
-    } else {
-      announceSegment({ name: 'complete', type: 'complete' });
-    }
-
-    // Reset segment tracking
-    segmentDistance.current = 0;
-    segmentStartTime.current = Date.now();
-    setSegmentTime(0);
-
-    if (currentSegment < builtSegmentsRef.current.length - 1) {
-      setCurrentSegment(s => s + 1);
-    } else {
-      finishRun();
-    }
-  }, [currentSegment, builtSegments, segmentTime]);
 
   const startRun = async () => {
+    if (!builtSegmentsRef.current.length || activeAccount()!==owner.current) return;
+    finishing.current=false;
+    trackedDate.current=localDay();
     const gpsOk = await startGPS();
     if (!gpsOk) return;
     const startTs = Date.now();
@@ -563,9 +459,10 @@ export default function RunTracker({ route, navigation }) {
     }
   };
 
-  const togglePause = () => {
+  const togglePause = async () => {
     if (isPaused) {
-      startGPS();
+      locationState.lastPosition=null;
+      if (!await startGPS()) return;
       Vibration.vibrate(200);
       // Reschedule notifications for remaining segments from now
       // Current segment has segmentTime already elapsed, so remaining = duration - segmentTime
@@ -575,6 +472,7 @@ export default function RunTracker({ route, navigation }) {
         // Offset start so current segment fires at the right remaining time
         const currentSegElapsed = segmentTime;
         const offsetStart = now - currentSegElapsed * 1000;
+        scheduleSegmentNotifications(remainingSegs,offsetStart);
       }
     } else {
       stopGPS();
@@ -584,23 +482,15 @@ export default function RunTracker({ route, navigation }) {
     setIsPaused(!isPaused);
   };
 
-  const skipSegment = () => {
-    advanceSegment();
-  };
-
-  const finishRun = async () => {
-    // Capture final segment split before stopping
-    const finalSplits = [...completedSplits];
-    const seg = builtSegmentsRef.current[currentSegment];
-    if (seg && segmentTime > 0) {
-      finalSplits.push({
-        name: seg.name,
-        type: seg.type,
-        time: segmentTime,
-        distance: segmentDistance.current,
-        pace: segmentDistance.current > 0 ? (segmentTime / 60) / segmentDistance.current : 0,
-      });
-    }
+  const finishRun = async (automatic=false) => {
+    if (finishing.current) return;
+    finishing.current=true;
+    clearInterval(timerRef.current);
+    const seconds=elapsedRunSeconds(runStartTime.current,Date.now(),pausedDuration.current,pauseStartTime.current);
+    const finalSplits=splitAtFinish(builtSegmentsRef.current,completedSplitsRef.current,seconds,segmentDistance.current);
+    const finalDistance=locationState.totalDistance||totalDistance;
+    setCompletedSplits(finalSplits);
+    setTotalTime(seconds);
 
     setIsRunning(false);
     setIsPaused(false);
@@ -612,26 +502,14 @@ export default function RunTracker({ route, navigation }) {
 
     // Persist to database
     try {
-      const runDate = passedDate || localDay();
-      const finalDistance = locationState.totalDistance || totalDistance;
-      const pace = finalDistance > 0 ? (totalTime / 60) / finalDistance : 0;
-      await saveRunHistory({
-        date: runDate,
-        runType: selectedRunType,
-        totalTime,
-        totalDistance: finalDistance,
-        avgPace: pace,
-        splits: JSON.stringify(finalSplits),
-      });
-      // Mark plan run exercises complete so TodayWorkout shows checkmarks
-      const cardioExes = manual?[]:await getCardioExercisesForDate(runDate);
-      if (cardioExes?.length) {
-        for (const ex of cardioExes) {
-          await completeExercise(ex.id, null, null);
-        }
-      }
-    } catch (e) {
-      console.error('Error saving run:', e);
+      if (seconds===0) return;
+      const date=trackedDate.current;
+      const completed=!manual && automatic===true && passedDate===date ? blockId : null;
+      await saveRunHistory({date,runType:runTitle==='RECOVERY WALK'?'WALK':selectedRunType,
+        totalTime:seconds,totalDistance:finalDistance,avgPace:finalDistance>0?seconds/60/finalDistance:0,
+        splits:JSON.stringify(finalSplits)},completed,owner.current);
+    } catch {
+      Alert.alert('Run wasn’t saved','Check your account and log the time manually.');
     }
   };
 
@@ -681,7 +559,7 @@ export default function RunTracker({ route, navigation }) {
             <Text style={styles.sectionLabel}>TODAY'S RUN</Text>
             <View style={[styles.typeCard, styles.typeCardSelected]}>
               <Text style={[styles.typeName, styles.typeNameSelected]}>
-                {RUN_CONFIGS[selectedRunType]?.name || selectedRunType}
+                {runTitle || RUN_CONFIGS[selectedRunType]?.name || selectedRunType}
               </Text>
             </View>
           </View>
@@ -702,8 +580,8 @@ export default function RunTracker({ route, navigation }) {
           </View>
 
           {/* Start button */}
-          <TouchableOpacity style={styles.startButton} onPress={startRun}>
-            <Text style={styles.startButtonText}>START RUN</Text>
+          <TouchableOpacity style={styles.startButton} disabled={!builtSegments.length} onPress={startRun}>
+            <Text style={styles.startButtonText}>{!builtSegments.length?'WAITING FOR PLAN':runTitle==='RECOVERY WALK'?'START WALK':'START RUN'}</Text>
           </TouchableOpacity>
 
           <View style={{ height: 40 }} />

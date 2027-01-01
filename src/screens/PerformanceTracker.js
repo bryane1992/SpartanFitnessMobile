@@ -12,8 +12,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import usePerformanceStore from '../store/usePerformanceStore';
 import useSubscriptionStore from '../store/useSubscriptionStore';
-import { displayWeight, displayDistance, displayPace } from '../utils/units';
-import { getWorkoutLog } from '../data/database';
+import { displayLoggedWeight as loggedWeight, displayDistance, distanceUnit, isMetric } from '../utils/units';
+import { bestPlanScore, getWorkoutLog } from '../data/database';
 
 const PHASE_COLORS = {
   foundation: '#FF4136',
@@ -44,20 +44,34 @@ function formatRepsDisplay(actualReps, prescribedSets) {
 }
 
 function formatTime(seconds) {
-  if (!seconds || seconds <= 0) return '--:--';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.round(seconds % 60);
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return `${m}:${String(s).padStart(2, '0')}`;
+  if (!(seconds>0)) return '--:--';
+  const total=Math.round(seconds);
+  const h=Math.floor(total/3600);
+  const m=Math.floor(total/60)%60;
+  const s=String(total%60).padStart(2,'0');
+  return h ? h+':'+String(m).padStart(2,'0')+':'+s : m+':'+s;
 }
 
-// Format pace as mm:ss/mi instead of decimal (8.5 → "8:30")
 function formatPace(decimalPace) {
-  if (!decimalPace || decimalPace <= 0) return '--:--';
-  const mins = Math.floor(decimalPace);
-  const secs = Math.round((decimalPace - mins) * 60);
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+  return formatTime(decimalPace*60/(isMetric()?1.60934:1));
+}
+
+function historyRow(entry,i) {
+  const target=/^(\d+)\s*x\s*(\d+)$/i.exec(entry.sets||'');
+  const reps=String(entry.reps||'').split(',').filter(s=>/^\d+$/.test(s.trim())).map(Number);
+  const hit=target && reps.length===Number(target[1]) && reps.every(n=>n>=Number(target[2]));
+  const missed=target && reps.some(n=>n<Number(target[2]));
+  const custom=entry.source==='custom';
+  return (
+    <View key={i} style={styles.historyRow}>
+      <Text style={styles.historyDate}>{String(entry.date||'')}{custom?' *':''}</Text>
+      <Text style={styles.historyWeight}>{loggedWeight(entry.weight || '--')}</Text>
+      <Text style={[styles.historyReps,hit && {color:'#01FF70'},missed && {color:'#FF4136'}]}>
+        {formatRepsDisplay(entry.reps,'--')}
+      </Text>
+      <Text style={styles.historyTarget}>{custom?'LOG':String(entry.sets||'')}</Text>
+    </View>
+  );
 }
 
 export default function PerformanceTracker() {
@@ -141,7 +155,7 @@ export default function PerformanceTracker() {
         {/* Quick Stats Row */}
         <View style={styles.statsGrid}>
           <MiniStat value={String(completedWorkouts + (weeklySummary?.customSessions || 0))} label="WORKOUTS" color="#FF4136" />
-          <MiniStat value={`${totalRunDistance.toFixed(1)}`} label="MILES" color="#0074D9" />
+          <MiniStat value={displayDistance(totalRunDistance,1).split(' ')[0]} label={isMetric()?'KM':'MILES'} color="#0074D9" />
           <MiniStat value={String(wodStats.totalPlanWods + wodStats.totalLibraryWods)} label="WODs" color="#FF851B" />
           <MiniStat value={`${completionRate}%`} label="COMPLETE" color="#01FF70" />
         </View>
@@ -192,12 +206,12 @@ export default function PerformanceTracker() {
                     <View style={styles.liftInfo}>
                       <Text style={styles.liftName}>{String(lift.exercise_name)}</Text>
                       <Text style={styles.liftWeights}>
-                        {lift.lastWeek > 0 ? `${lift.lastWeek} lb` : '--'}{' \u2192 '}{lift.thisWeek > 0 ? `${lift.thisWeek} lb` : '--'}
+                        {loggedWeight(lift.lastWeek || '--')}{' → '}{loggedWeight(lift.thisWeek || '--')}
                       </Text>
                     </View>
                     <View style={[styles.deltaChip, { backgroundColor: lift.delta > 0 ? 'rgba(1,255,112,0.1)' : lift.delta < 0 ? 'rgba(255,65,54,0.1)' : 'rgba(255,255,255,0.05)' }]}>
                       <Text style={[styles.deltaText, { color: lift.delta > 0 ? '#01FF70' : lift.delta < 0 ? '#FF4136' : 'rgba(255,255,255,0.3)' }]}>
-                        {lift.delta > 0 ? `+${lift.delta}` : lift.delta === 0 ? '=' : `${lift.delta}`} lb
+                        {lift.delta==null?'--':lift.delta===0?'=':(lift.delta>0?'+':'')+loggedWeight(lift.delta)}
                       </Text>
                     </View>
                   </View>
@@ -219,9 +233,9 @@ export default function PerformanceTracker() {
                     <View style={[styles.accentBar, { backgroundColor: '#01FF70' }]} />
                     <View style={styles.gainContent}>
                       <Text style={styles.gainName}>{String(g.exercise_name)}</Text>
-                      <Text style={styles.gainRange}>{`${g.from} \u2192 ${g.to} lb`}</Text>
+                      <Text style={styles.gainRange}>{loggedWeight(g.from)}{' → '}{loggedWeight(g.to)}</Text>
                     </View>
-                    <Text style={styles.gainAmount}>{`+${g.gain} lb`}</Text>
+                    <Text style={styles.gainAmount}>+{loggedWeight(g.gain)}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
@@ -239,27 +253,7 @@ export default function PerformanceTracker() {
                 {isLoadingExercise ? (
                   <ActivityIndicator size="small" color="#FF4136" />
                 ) : (
-                  selectedExerciseHistory.map((entry, i) => {
-                    const weight = displayWeight(entry.actual_weight || entry.weight || '--');
-                    const repsVal = entry.actual_reps || entry.reps || '';
-                    const repsDisplay = formatRepsDisplay(repsVal, entry.sets);
-                    const targetReps = parseInt(String(entry.sets || '').match(/x(\d+)/)?.[1]) || 0;
-                    const actualNums = String(repsVal).split(',').map(r => parseInt(r.trim())).filter(r => !isNaN(r));
-                    const allHit = targetReps > 0 && actualNums.length > 0 && actualNums.every(r => r >= targetReps);
-                    const anyMissed = targetReps > 0 && actualNums.some(r => r < targetReps - 1);
-                    const isCustom = entry.source === 'custom';
-                    return (
-                      <View key={i} style={styles.historyRow}>
-                        <Text style={styles.historyDate}>
-                          {entry.week_number ? `Wk${entry.week_number}` : String(entry.date || '').slice(5)}
-                          {isCustom ? ' *' : ''}
-                        </Text>
-                        <Text style={styles.historyWeight}>{String(weight)}</Text>
-                        <Text style={[styles.historyReps, allHit && { color: '#01FF70' }, anyMissed && { color: '#FF4136' }]}>{repsDisplay}</Text>
-                        <Text style={styles.historyTarget}>{isCustom ? 'LOG' : (entry.sets || '')}</Text>
-                      </View>
-                    );
-                  })
+                  selectedExerciseHistory.map(historyRow)
                 )}
               </View>
             ) : null}
@@ -313,7 +307,7 @@ export default function PerformanceTracker() {
                             <View key={i} style={styles.customEntryRow}>
                               <View style={styles.customEntryHeader}>
                                 <Text style={styles.customEntryName}>{String(entry.exercise_name || '')}</Text>
-                                {entry.weight_lbs ? <Text style={styles.customEntryWeight}>{displayWeight(entry.weight_lbs)}</Text> : null}
+                                {entry.weight_lbs ? <Text style={styles.customEntryWeight}>{loggedWeight(entry.weight_lbs)}</Text> : null}
                               </View>
                               <Text style={styles.customEntryDetail}>
                                 {[
@@ -365,12 +359,13 @@ export default function PerformanceTracker() {
                   {runProgression.length >= 2 ? (() => {
                     const first = runProgression[0];
                     const last = runProgression[runProgression.length - 1];
-                    const paceDelta = (last.avg_pace || 0) - (first.avg_pace || 0);
+                    if (!(first.avg_pace>0 && last.avg_pace>0)) return null;
+                    const paceDelta=last.avg_pace-first.avg_pace;
                     return (
                       <>
                         <Text style={styles.paceTrend}>AVG PACE TREND</Text>
                         <Text style={[styles.paceValue, { color: paceDelta < 0 ? '#01FF70' : paceDelta > 0 ? '#FF4136' : '#fff' }]}>
-                          {formatPace(first.avg_pace)}{' \u2192 '}{formatPace(last.avg_pace)} /mi
+                          {formatPace(first.avg_pace)}{' → '}{formatPace(last.avg_pace)} /{distanceUnit()}
                         </Text>
                       </>
                     );
@@ -405,12 +400,12 @@ export default function PerformanceTracker() {
                         <Text style={styles.runDate}>{String(run.date || '')}</Text>
                       </View>
                       <View style={styles.runStats}>
-                        <Text style={styles.runStatVal}>{`${parseFloat(run.total_distance || 0).toFixed(2)} mi`}</Text>
+                        <Text style={styles.runStatVal}>{displayDistance(Number(run.total_distance)||0)}</Text>
                         <Text style={styles.runStatSub}>{formatTime(run.total_time)}</Text>
                       </View>
                       <View style={styles.runPace}>
                         <Text style={styles.runStatVal}>{formatPace(run.avg_pace)}</Text>
-                        <Text style={styles.runStatSub}>/mi</Text>
+                        <Text style={styles.runStatSub}>/{distanceUnit()}</Text>
                       </View>
                     </View>
                   );
@@ -433,78 +428,41 @@ export default function PerformanceTracker() {
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>WOD PROGRESSION</Text>
                 {(() => {
-                  const fmtElapsed = (secs) => {
-                    if (!secs) return null;
-                    const m = Math.floor(secs / 60);
-                    const s = secs % 60;
-                    return `${m}:${String(s).padStart(2, '0')}`;
-                  };
-                  // Group by WOD name
-                  const byWod = {};
-                  for (const w of wodProgression) {
-                    const name = w.wod_name || 'WOD';
-                    if (!byWod[name]) byWod[name] = [];
-                    byWod[name].push(w);
+                  const byWod = new Map();
+                  for (const entry of wodProgression) {
+                    if (!byWod.has(entry.key)) byWod.set(entry.key,[]);
+                    byWod.get(entry.key).push(entry);
                   }
-                  return Object.entries(byWod).map(([wodName, entries]) => {
-                    const isForTime = /^\d+\s*rounds?/i.test(entries[0]?.time_cap || '');
-                    const maxRounds = Math.max(...entries.map(e => parseInt(e.amrap_rounds) || 0), 1);
+                  return [...byWod].map(([key, entries]) => {
+                    const first=entries[0];
+                    const best=bestPlanScore(entries);
+                    const timed=first.wod_type==='FOR TIME';
+                    const maxRounds=Math.max(1,...entries.map(e=>e.rank?.[0]||0));
                     return (
-                      <View key={wodName} style={{ marginBottom: 16 }}>
-                        <Text style={styles.wodGroupName}>{wodName}</Text>
-                        <Text style={styles.wodTimeCap}>
-                          {isForTime ? entries[0]?.time_cap : (entries[0]?.time_cap ? `AMRAP ${entries[0].time_cap}` : '')}
-                        </Text>
+                      <View key={key} style={{ marginBottom: 16 }}>
+                        <Text style={styles.wodGroupName}>{first.name}</Text>
+                        <Text style={styles.wodTimeCap}>{[first.wod_type,first.time_cap].filter(Boolean).join(' · ')}</Text>
                         <View style={styles.amrapChart}>
                           {entries.map((entry, i) => {
-                            const rounds = parseInt(entry.amrap_rounds) || 0;
-                            const barHeight = (rounds / maxRounds) * 100;
+                            const ratio=!entry.rank ? 0 : timed ? best.wod_elapsed/entry.wod_elapsed : entry.rank[0]/maxRounds;
                             const phaseColor = PHASE_COLORS[entry.phase?.toLowerCase()] || '#FF4136';
-                            const timeStr = fmtElapsed(entry.wod_elapsed);
                             return (
                               <View key={i} style={styles.amrapChartBar}>
                                 <View style={styles.amrapBarTrack}>
-                                  <View style={[styles.amrapBarFill, { height: `${Math.max(barHeight, 5)}%`, backgroundColor: phaseColor }]} />
+                                  <View style={[styles.amrapBarFill, { height: Math.max(5,ratio*100)+'%', backgroundColor: phaseColor }]} />
                                 </View>
-                                {isForTime && timeStr ? (
-                                  <Text style={styles.amrapBarRounds}>{timeStr}</Text>
-                                ) : (
-                                  <Text style={styles.amrapBarRounds}>{rounds}</Text>
-                                )}
-                                <Text style={styles.amrapBarLabel}>{`W${entry.week_number}`}</Text>
+                                <Text style={styles.amrapBarRounds}>{entry.wod_type==='AMRAP'?entry.amrap_rounds:entry.score}</Text>
+                                <Text style={styles.amrapBarLabel}>W{entry.week_number}</Text>
                               </View>
                             );
                           })}
                         </View>
-                        {/* Best result summary */}
-                        {entries.length >= 2 ? (() => {
-                          if (isForTime) {
-                            const times = entries.map(e => e.wod_elapsed).filter(Boolean);
-                            if (times.length === 0) return null;
-                            const best = Math.min(...times);
-                            const bestStr = fmtElapsed(best);
-                            return (
-                              <View style={styles.wodSummaryRow}>
-                                <Text style={styles.wodSummaryLabel}>BEST TIME</Text>
-                                <Text style={styles.wodSummaryValue}>{bestStr}</Text>
-                              </View>
-                            );
-                          }
-                          const first = parseInt(entries[0].amrap_rounds) || 0;
-                          const best = Math.max(...entries.map(e => parseInt(e.amrap_rounds) || 0));
-                          const gain = best - first;
-                          return (
-                            <View style={styles.wodSummaryRow}>
-                              <Text style={styles.wodSummaryLabel}>BEST</Text>
-                              <Text style={styles.wodSummaryValue}>{best} rounds</Text>
-                              {gain > 0 ? (
-                                <View style={[styles.deltaChip, { backgroundColor: 'rgba(1,255,112,0.1)', marginLeft: 8 }]}>
-                                  <Text style={[styles.deltaText, { color: '#01FF70', fontSize: 12 }]}>+{gain}</Text>
-                                </View>
-                              ) : null}
-                            </View>
-                          );
-                        })() : null}
+                        {best && entries.length>=2 ? (
+                          <View style={styles.wodSummaryRow}>
+                            <Text style={styles.wodSummaryLabel}>{timed?'BEST TIME':'BEST'}</Text>
+                            <Text style={styles.wodSummaryValue}>{best.score}</Text>
+                          </View>
+                        ) : null}
                       </View>
                     );
                   });
@@ -522,24 +480,8 @@ export default function PerformanceTracker() {
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>RECENT IN-PLAN WODS</Text>
                 {[...wodProgression].reverse().slice(0, 8).map((entry, i) => {
-                  const fmtSecs = (s) => { if (!s || s <= 0) return '--'; const h = Math.floor(s/3600); const m = Math.floor((s%3600)/60); const sec = s%60; return h > 0 ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}` : `${m}:${String(sec).padStart(2,'0')}`; };
-                  const wodType = String(entry.wod_type || entry.time_cap || '');
-                  const isForTime = /for.?time|chipper|couplet|triplet/i.test(wodType) || (!entry.amrap_rounds && entry.wod_elapsed > 0);
-                  const isAmrap = /amrap|emom/i.test(wodType);
-                  let scoreStr = '';
-                  const cap=Number(entry.time_cap?.match(/(\d+) min cap/i)?.[1]||0)*60;
-                  if (isForTime && cap && entry.wod_elapsed>=cap) {
-                    scoreStr='Time cap reached';
-                  } else if (/emom/i.test(wodType)) {
-                    scoreStr=fmtSecs(entry.wod_elapsed);
-                  } else if (entry.wod_elapsed > 0 && isForTime) {
-                    scoreStr = fmtSecs(entry.wod_elapsed);
-                  } else if (entry.amrap_rounds) {
-                    scoreStr = entry.wod_elapsed > 0
-                      ? `${entry.amrap_rounds} rds + ${fmtSecs(entry.wod_elapsed)}`
-                      : `${entry.amrap_rounds} rounds`;
-                  }
-                  const typeLabel = isForTime ? 'FOR TIME' : /emom/i.test(wodType) ? 'EMOM' : isAmrap ? 'AMRAP' : 'WOD';
+                  const scoreStr=entry.score;
+                  const typeLabel=entry.wod_type || 'WOD';
                   const section='wod-'+entry.date+'-'+i;
                   const expanded=expandedSection===section;
                   return (
@@ -611,7 +553,7 @@ export default function PerformanceTracker() {
                 {wodStats.bestAmrap?.wod_name ? (
                   <View style={styles.wodStatRow}>
                     <Text style={styles.wodStatLabel}>Best AMRAP</Text>
-                    <Text style={styles.wodStatValue}>{wodStats.bestAmrap.best_rounds} rounds</Text>
+                    <Text style={styles.wodStatValue}>{wodStats.bestAmrap.score}</Text>
                   </View>
                 ) : null}
               </View>
@@ -631,7 +573,7 @@ export default function PerformanceTracker() {
               {personalRecords.length === 0 ? (
                 <Text style={styles.emptyText}>Log exercises with weight to track PRs</Text>
               ) : (
-                personalRecords.slice(0, expandedSection === 'prs' ? 30 : 10).map((pr, idx) => (
+                personalRecords.slice(0, expandedSection === 'prs' ? undefined : 10).map((pr, idx) => (
                   <TouchableOpacity
                     key={pr.exercise_seed_id || pr.exercise_name || idx}
                     style={styles.prRow}
@@ -643,7 +585,7 @@ export default function PerformanceTracker() {
                       <Text style={styles.prDate}>{String(pr.date || '')}</Text>
                     </View>
                     <View style={styles.prWeightBox}>
-                      <Text style={styles.prWeight}>{displayWeight(pr.best_weight)}</Text>
+                      <Text style={styles.prWeight}>{loggedWeight(pr.best_weight)}</Text>
                     </View>
                   </TouchableOpacity>
                 ))
@@ -656,7 +598,8 @@ export default function PerformanceTracker() {
             </View>
 
             {/* Inline Exercise History */}
-            {canSeeAdvancedStats && selectedExerciseId && selectedExerciseHistory.length > 0 && activeTab === 'prs' ? (
+            {canSeeAdvancedStats && selectedExerciseId && selectedExerciseHistory.length > 0 &&
+              !exerciseSearchResults.some(e=>e.id===selectedExerciseId) ? (
               <View style={styles.historyPanel}>
                 <View style={styles.historyPanelHeader}>
                   <Text style={styles.historyPanelTitle}>WEIGHT PROGRESSION</Text>
@@ -667,27 +610,7 @@ export default function PerformanceTracker() {
                 {isLoadingExercise ? (
                   <ActivityIndicator size="small" color="#FF4136" />
                 ) : (
-                  selectedExerciseHistory.map((entry, i) => {
-                    const weight = displayWeight(entry.actual_weight || entry.weight || '--');
-                    const repsVal = entry.actual_reps || entry.reps || '';
-                    const repsDisplay = formatRepsDisplay(repsVal, entry.sets);
-                    const targetReps = parseInt(String(entry.sets || '').match(/x(\d+)/)?.[1]) || 0;
-                    const actualNums = String(repsVal).split(',').map(r => parseInt(r.trim())).filter(r => !isNaN(r));
-                    const allHit = targetReps > 0 && actualNums.length > 0 && actualNums.every(r => r >= targetReps);
-                    const anyMissed = targetReps > 0 && actualNums.some(r => r < targetReps - 1);
-                    const isCustom = entry.source === 'custom';
-                    return (
-                      <View key={i} style={styles.historyRow}>
-                        <Text style={styles.historyDate}>
-                          {entry.week_number ? `Wk${entry.week_number}` : String(entry.date || '').slice(5)}
-                          {isCustom ? ' *' : ''}
-                        </Text>
-                        <Text style={styles.historyWeight}>{String(weight)}</Text>
-                        <Text style={[styles.historyReps, allHit && { color: '#01FF70' }, anyMissed && { color: '#FF4136' }]}>{repsDisplay}</Text>
-                        <Text style={styles.historyTarget}>{isCustom ? 'LOG' : (entry.sets || '')}</Text>
-                      </View>
-                    );
-                  })
+                  selectedExerciseHistory.map(historyRow)
                 )}
               </View>
             ) : null}
@@ -721,13 +644,7 @@ export default function PerformanceTracker() {
                   {isLoadingExercise ? (
                     <ActivityIndicator size="small" color="#FF4136" />
                   ) : (
-                    selectedExerciseHistory.map((entry, i) => (
-                      <View key={i} style={styles.historyRow}>
-                        <Text style={styles.historyDate}>{String(entry.date || '')}</Text>
-                        <Text style={styles.historyWeight}>{String(entry.actual_weight || '--')}</Text>
-                        <Text style={styles.historyReps}>{formatRepsDisplay(entry.actual_reps, entry.sets)}</Text>
-                      </View>
-                    ))
+                    selectedExerciseHistory.map(historyRow)
                   )}
                 </View>
               ) : null}
@@ -761,7 +678,7 @@ export default function PerformanceTracker() {
                       {ex.has_user_note ? <Text style={{color:'#bbb',fontSize:12}}>{ex.notes}</Text> : null}
                     </View>
                     <Text style={{ color: '#FF4136', fontSize: 13, fontWeight: '700', fontFamily: 'monospace', marginRight: 8 }}>
-                      {day.focus==='mobility' ? ex.sets : ex.actual_weight ? (/^\d+(\.\d+)?$/.test(ex.actual_weight)?ex.actual_weight+' lb':ex.actual_weight) : ''}
+                      {day.focus==='mobility' ? ex.sets : loggedWeight(ex.actual_weight)}
                     </Text>
                     <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 12, fontFamily: 'monospace', minWidth: 40, textAlign: 'right' }}>
                       {ex.actual_reps ? String(ex.actual_reps) : ''}

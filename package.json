@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
+    "eval:sweep": "node scripts/eval-athlete-sweep.cjs && node scripts/eval-coach-matrix.cjs && node scripts/eval-logging-sweep.cjs && node scripts/eval-strength-loads.cjs && node scripts/eval-run-tracker.cjs && node scripts/eval-coach-athletes.cjs && node scripts/replay-coach-language.cjs --outage && node scripts/eval-coach-holdout.cjs && npm run eval:coach:models",
+    "eval:coach:replay": "node scripts/replay-coach-language.cjs",
+    "eval:coach:athletes": "node scripts/eval-coach-athletes.cjs",
+    "eval:coach:models": "node scripts/eval-coach-models.cjs",
     "eval:beta": "node scripts/eval-beta.cjs",
     "eval:progression": "node scripts/eval-progression.cjs",
     "eval:preferences": "node scripts/eval-plan-preferences.cjs",

@@ -1,5 +1,7 @@
 # Training engine and Coach Charlie
 
+See the [January athlete sweep](qa/ATHLETE_SWEEP.md) for the synthetic plan matrix, local personal record checks, independent review, model comparison and reproducible offline commands.
+
 Charlie interprets a free-form message once. The phone computes the workout, checks each option, and saves only a confirmed choice. Existing local plan generation and ongoing extensions work offline.
 
 ```mermaid

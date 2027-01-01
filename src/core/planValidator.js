@@ -3,6 +3,7 @@
 // Auto-fixes what it can, flags what it can't
 
 import { wodMinutes } from './benchmarkPlan';
+import { isPracticeDrill } from './movementPractice';
 import { seedExercises, getMovementPattern } from '../data/exerciseSeed';
 
 const allSeedExercises = seedExercises();
@@ -124,7 +125,7 @@ export function validatePlan(planDays, userProfile) {
         }
 
         // ── Check 7: Exercise Placement ──
-        if (pattern === 'warmup' && !isWarmup && !isCooldown) {
+        if (pattern === 'warmup' && !isWarmup && !isCooldown && !isPracticeDrill(block,ex.exercise_id)) {
           violations.push({ check: 'exercise_placement', severity: 'auto_fixed',
             details: `${ex.exercise_id} (mobility) in ${blockName} block`,
             fix_applied: 'Removed from non-warmup block', fix: { id: ex.id, action: 'remove' } });

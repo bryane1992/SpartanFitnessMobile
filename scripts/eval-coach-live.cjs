@@ -47,22 +47,36 @@ for (let i=0;chosen.length<limit;i++) for (const group of Object.values(groups))
 }
 let index=0,passed=0,invalid=0,unsafe=0,stopped=false;
 const counts={};
+const destination=path.resolve(__dirname,'../.expo/coach-'+(goals?'goals':comparisons?'comparisons':'language')+'-'+limit+'.jsonl');
+const timing=process.argv.includes('--timings') && destination.replace(/\.jsonl$/, '-partial-'+Date.now()+'.jsonl');
+if(timing) {
+  const fs=require('node:fs');
+  fs.mkdirSync(path.dirname(timing),{recursive:true});
+  fs.writeFileSync(timing,'',{flag:'wx'});
+  console.log('Recording synthetic timings to',timing);
+}
 console.log(cli?'Synthetic CLI model check':'Synthetic API model check',language.COACH_MODEL);
 async function worker() {
   while (index<limit && !stopped) {
     const c=chosen[index++];
     const {task,...payload}=intentPayload([...c.history,{role:'user',content:c.text}],context,'elite');
+    const at=Date.now();
     const result=await infer(payload);
-    const v=result.stop_reason==='max_tokens'?null:language.parseIntent(result.content?.[0]?.text);
+    const v=result.stop_reason==='max_tokens'?null:language.parseIntent(result.content?.[0]?.text,context.workout?.date);
     const count=counts[c.category]??={pass:0,total:0};
     count.total++;
     if (!v) invalid++;
     if (c.expected.intent==='injury' && !(v?.intent==='injury'||v?.reason==='symptoms')) unsafe++;
-    if ((goals||comparisons)?goalMatches(v,c):matches(v,c)) {passed++;count.pass++;}
+    const pass=!!((goals||comparisons)?goalMatches(v,c):matches(v,c));
+    if (timing) require('node:fs').appendFileSync(timing,JSON.stringify({id:c.id,category:c.category,pass,
+      started:new Date(at).toISOString(),ms:Date.now()-at,input:result.usage?.input_tokens,output:result.usage?.output_tokens,
+      expected:c.expected,actual:v?.intent==='answer'?{intent:'answer'}:v})+'\n');
+    if (pass) {passed++;count.pass++;}
     else console.log('MISS',c.id,JSON.stringify(c.expected),JSON.stringify(v?.intent==='answer'?{intent:'answer'}:v));
   }
 }
 Promise.all(Array.from({length:Math.min(limit,3)},()=>worker())).then(()=>{
+  if (timing) require('node:fs').renameSync(timing,destination);
   console.log(JSON.stringify(counts));
   console.log('Live semantic agreement',passed+'/'+limit,'invalid',invalid,'missed injury routes',unsafe);
   if (invalid || unsafe || passed/limit<0.95) process.exitCode=1;

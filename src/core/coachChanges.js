@@ -6,6 +6,38 @@ const normalize=s=>s.toLowerCase().replace(/[-_‑–]/g,' ').replace(/\bdumbbel
   .replace(/\b(muscle|pull|chin|push|sit)\s*ups?\b/g,'$1 ups').replace(/[,.?!]/g,' ').replace(/\s+/g,' ').trim();
 const action=(row,id)=>({type:'swap',planExerciseId:row.id,newExerciseId:id});
 const refusal=message=>({message:message+' Nothing changed.'});
+// Strip scope words without discarding lift variations or equipment.
+function sameMovement(phrase,exercise) {
+  const key=s=>normalize(s || '').replace(/\s+(?:in |on |from )?(?:today['’]?s (?:workout|session)|today)$/,'')
+    .replace(/\b(rows|presses|squats|curls|lunges|deadlifts|raises|swings|dips)$/,(w)=>w==='presses'?'press':w.slice(0,-1));
+  return [exercise.name,exercise.exercise_id,exercise.id].some(name=>typeof name==='string' && key(name)===key(phrase));
+}
+
+// Resolve one unambiguous lift and direction when interpretation is unavailable.
+// This never supplies a weight, number of sets, or permission to apply an edit.
+export function localEffort(workout,text) {
+  if (!workout || /\b(?:no|not|isn['’]?t|wasn['’]?t|aren['’]?t|never|without|don['’]?t|do not|avoid|never|already|yesterday|tomorrow|swap|replace|why|if|sore|injury|pain|kg|cancel|instead|failed|missed)\b/i.test(text)) return;
+  const directions=[
+    ['lighter',/\b(?:too heavy|too much weight|lighter|(?:lower|reduce|decrease|drop|peel off) (?:the |my |some )?(?:weight|load)|(?:take|bring) (?:it |the load )?down|(?:peel|take) (?:some )?weight off)\b/i],
+    ['heavier',/\b(?:too light|heavier|more (?:weight|on the bar)|(?:add|raise|bump|increase|up) (?:the |my |some )?(?:weight|load|poundage))\b/i],
+    ['more_reps',/\b(?:more|extra|increase (?:my |the )?) ?reps?\b/i],
+    ['fewer_reps',/\b(?:fewer|less|reduce (?:my |the )?) ?reps?\b/i]
+  ].filter(([,pattern])=>pattern.test(text));
+  if (directions.length!==1) return;
+  const input=' '+normalize(text)+' ';
+  const rows=workout.blocks.filter(b=>!b.is_amrap && !b.has_gps && /main|strength|accessor/i.test(b.name))
+    .flatMap(b=>b.exercises).filter(e=>{
+      const name=normalize(e.name || e.exercise_id);
+      if (input.includes(' '+name+' ') || input.includes(' '+name+'s ')) return true;
+      return e.exercise_id==='bench_press' && /\bbench\b/.test(input) &&
+        !/\b(?:db|incline|decline|machine|close grip|wide grip|band|smith)\b/.test(input);
+    });
+  if (rows.length!==1 || recordedExercise(rows[0])) return;
+  const row=rows[0];
+  // "DB bench press" must never retarget a missing variation to a flat bench.
+  if (row.exercise_id==='bench_press' && /\b(?:db|incline|decline|machine|close grip|wide grip|band|smith)\b/.test(input)) return;
+  return {intent:'exercise',row:row.id,change:directions[0][0]};
+}
 
 // Only the latest, still-current preview can be revised. Carry the original
 // row through "something else", including after reopening chat.
@@ -97,11 +129,11 @@ export function requestedSwap(ctx,text,availability,model,history=[]) {
   const skill=skillTarget(text,history,rows,model);
   if (skill?.message) return skill;
   const command=/\b(?:swap|switch|replace|change|substitute)\s+(?:my |the )?(.+?)\s+(?:for|with|to|instead of)\s+(?:a |an |the )?([^.!?,]+)/i.exec(text);
-  const matches=command && rows.filter(e=>normalize(e.name || e.exercise_id)===normalize(command[1]));
+  const matches=command && rows.filter(e=>sameMovement(command[1],e));
   const targeted=matches?.length===1;
   if (matches?.length>1) return refusal('There’s more than one matching exercise. Long press the one you want to swap in Workout.');
   const source=!command && /\b(?:replace|swap|switch|change) (?:my |the )?([^,.?!]+?)(?: today| please)?[?.!]*$/i.exec(text);
-  const named=source && rows.filter(e=>normalize(e.name || e.exercise_id)===normalize(source[1]));
+  const named=source && rows.filter(e=>sameMovement(source[1],e));
   const modelSwap=model?.intent==='exercise' && ['swap','adapt'].includes(model.change);
   const revision=reviseChange(ctx,text,history.at(-1),availability);
   const strategy=modelSwap && model.change==='adapt' ? model : null;
@@ -137,7 +169,7 @@ export function requestedSwap(ctx,text,availability,model,history=[]) {
   let options=alternatives(row);
   if (targeted) {
     const name=normalize(command[2].replace(/\s+(?:today|please|instead|then|for today|and keep .*)\b.*$/i,''));
-    options=options.filter(e=>[e.name,e.id].some(s=>normalize(s)===name));
+    options=options.filter(e=>sameMovement(name,e));
     if (!options.length) return refusal('That replacement doesn’t match the available options for '+row.name+'. Ask for a swap without naming a replacement to see alternatives.');
   }
   if (!targeted && (skill?.scale || row.exercise_id==='muscle_ups' || revision || strategy)) {

@@ -231,8 +231,11 @@ export function calculateWeight(exercise, weekNumber, phase, bodyCompGoal, exper
   // Step 1b already scales seed defaults for sex + experience — don't double-dip
   const expMult = hasUserWeights ? 1.0 : (sex ? 1.0 : getExperienceMultiplier(experience));
 
-  // Step 6: Calculate from estimated 1RM
-  let weight = est1RM * phaseIntensity * progressionMultiplier * expMult;
+  // Calendar progression alone cannot establish a new max. Limit the initial
+  // projection for 10, 8 and 5–6 rep phases before applying the deload.
+  const phaseLimit = { foundation: 0.80, build: 0.85, peak: 0.90, race_prep: 0.90 };
+  const ceiling = hasUserWeights ? est1RM * phaseLimit[phaseKey] : Infinity;
+  let weight = Math.min(ceiling, est1RM * phaseIntensity * progressionMultiplier * expMult);
 
   // Step 7: Deload — 75% of working weight (25% reduction, not 30%)
   if (isDeloadWeek(weekNumber, totalWeeks)) {
@@ -240,7 +243,7 @@ export function calculateWeight(exercise, weekNumber, phase, bodyCompGoal, exper
   }
 
   // Step 8: Apply floor — prevents absurdly light weights
-  const floor = getMinimumWeight(exercise, experience, workingWeights);
+  const floor = getMinimumWeight(exercise, experience, userBase, baseWeight);
   if (!isDeloadWeek(weekNumber, totalWeeks)) {
     weight = Math.max(weight, floor);
   }
@@ -250,11 +253,13 @@ export function calculateWeight(exercise, weekNumber, phase, bodyCompGoal, exper
 
   // Step 10: Round to nearest practical increment
   if (exercise.category === 'kettlebell' && equipmentDetails?.kettlebell?.weights) {
-    // Snap to nearest available KB
-    const kbWeights = equipmentDetails.kettlebell.weights.split(',').map(w => parseFloat(w.trim())).filter(w => w > 0).sort((a, b) => a - b);
+    // Select a real bell. The generic minimum below must not invent a heavier one.
+    const kbWeights = String(equipmentDetails.kettlebell.weights).split(',').map(Number).filter(w => w > 0 && w <= ceiling).sort((a, b) => a - b);
     if (kbWeights.length > 0) {
       weight = kbWeights.reduce((prev, curr) => Math.abs(curr - weight) < Math.abs(prev - weight) ? curr : prev);
+      return `${weight} lb`;
     }
+    return 'Choose lighter load';
   } else if (weight <= 25) {
     // Light weights: round to nearest 2.5 lb for visible progression
     weight = Math.round(weight / 2.5) * 2.5;
@@ -273,20 +278,23 @@ export function calculateWeight(exercise, weekNumber, phase, bodyCompGoal, exper
   };
   const equipMin = EQUIP_MINIMUMS[exercise.category] || 5;
   weight = Math.max(equipMin, weight);
+  if (weight > ceiling) {
+    const step = ceiling <= 25 ? 2.5 : 5;
+    weight = Math.floor(ceiling / step) * step;
+    if (!weight) return 'Choose lighter load';
+  }
+  // A fixed dumbbell or barbell maximum may fall between rounding increments.
+  weight = capToEquipment(weight, exercise, equipmentDetails);
 
   return `${weight} lb`;
 }
 
 // Experience-aware minimum weights — prevents goblet squat at 15 lb for intermediate lifters
-function getMinimumWeight(exercise, experience, workingWeights) {
-  const name = (exercise.name || '').toLowerCase();
+function getMinimumWeight(exercise, experience, userBase, baseWeight) {
   const cat = exercise.category;
 
   // If we have working weights, floors are based on them
-  if (workingWeights) {
-    const userBase = getUserBaseWeight(exercise, workingWeights);
-    if (userBase) return userBase * 0.50; // Never below 50% of their known capacity
-  }
+  if (userBase) return userBase * 0.50;
 
   // Generic floors by experience and equipment type
   const floors = {
@@ -296,7 +304,9 @@ function getMinimumWeight(exercise, experience, workingWeights) {
     elite:        { barbell: 95, dumbbell: 40, kettlebell: 45, bodyweight: 0 },
   };
 
-  return floors[experience]?.[cat] || floors.intermediate?.[cat] || 10;
+  const floor = floors[experience]?.[cat] || floors.intermediate?.[cat] || 10;
+  // An experience label alone should not turn a light dumbbell into a heavy one.
+  return cat === 'dumbbell' ? Math.min(floor, baseWeight) : floor;
 }
 
 // Cap weight to equipment limits
@@ -319,6 +329,18 @@ function capToEquipment(weight, exercise, equipmentDetails) {
 // Sets, Reps & Tempo
 // ═══════════════════════════════════════════════════════════════
 
+function prescribedReps(exercise, reps, taper = false) {
+  // The seed's “Max hold” needs a concrete time for a planned set.
+  if (exercise.id === 'plate_pinch') return '15s';
+  const target = String(exercise.default_reps || '').trim();
+  if (!target || /^\d+$/.test(target)) return String(reps);
+  // Reduce counts during race prep without losing per-side instructions.
+  if (taper && /^\d+\s+(?:ea|each|alt)\b/i.test(target))
+    return target.replace(/^\d+/, n => String(Math.min(Number(n), reps)));
+  // A carry distance, timed hold or crossing is already a complete target.
+  return target;
+}
+
 export function calculateSetsReps(exercise, weekNumber, phase, bodyCompGoal, sessionMinutes, targetSets, totalWeeks) {
   const bodyComp = getBodyCompParams(bodyCompGoal);
   const isCompound = exercise.is_compound;
@@ -328,7 +350,7 @@ export function calculateSetsReps(exercise, weekNumber, phase, bodyCompGoal, ses
   if (phase === 'race_prep') {
     const sets = isCompound && !isDeloadWeek(weekNumber, totalWeeks) ? 3 : 2;
     const reps = isCompound ? 5 : 8;
-    return { sets: `${sets}`, reps: `${reps}` };
+    return { sets: `${sets}`, reps: prescribedReps(exercise, reps, true) };
   }
 
   const mesoPhase = getMesocyclePhase(weekNumber);
@@ -370,13 +392,7 @@ export function calculateSetsReps(exercise, weekNumber, phase, bodyCompGoal, ses
     reps = Math.max(8, reps); // never below 8 reps on deload — 2×4 is meaningless
   }
 
-  // Preserve special rep formats
-  const defaultReps = exercise.default_reps || '';
-  if (defaultReps.includes('ea') || defaultReps.includes('s') || defaultReps.includes('min') || defaultReps.includes('yd') || defaultReps.includes('m')) {
-    return { sets: `${sets}`, reps: defaultReps };
-  }
-
-  return { sets: `${sets}`, reps: `${reps}` };
+  return { sets: `${sets}`, reps: prescribedReps(exercise, reps) };
 }
 
 export function getTempoForExercise(exercise, weekNumber) {
@@ -451,80 +467,80 @@ export function calculateRunParams(weekNumber, phase, totalWeeks, targetDistance
 // RPE Autoregulation
 // ═══════════════════════════════════════════════════════════════
 
-// Map exercise to user's working weight by movement pattern
-// workingWeights = { bench: 110, squat: 135, deadlift: 155, overhead_press: 75, row: 95 }
-// Returns the appropriate working weight scaled by movement similarity
+// Ratios apply to the exact catalog movement. A dumbbell target is per hand.
+// Keep unfamiliar implements and variations on the scaled seed until logged.
+const WORKING_LOADS = {
+  bench_press: ['bench', 1],
+  back_squat: ['squat', 1],
+  deadlift: ['deadlift', 1],
+  overhead_press: ['overhead_press', 1],
+  barbell_row: ['row', 1],
+
+  incline_bench: ['bench', 0.80],
+  incline_machine_press: ['bench', 0.80],
+  floor_press: ['bench', 0.85],
+  db_bench_press: ['bench', 0.50],
+  db_incline_press: ['bench', 0.80 / 2],
+  db_floor_press: ['bench', 0.85 / 2],
+  db_fly: ['bench', 0.30],
+
+  front_squat: ['squat', 0.80],
+  db_goblet_squat: ['squat', 0.55],
+  kb_goblet_squat: ['squat', 0.55],
+  split_squat: ['squat', 0.40 / 2],
+  db_lunges: ['squat', 0.40 / 2],
+  leg_press: ['squat', 1.20],
+
+  sumo_deadlift: ['deadlift', 0.95],
+  romanian_deadlift: ['deadlift', 0.65],
+  db_romanian_deadlift: ['deadlift', 0.65 / 2],
+  trap_bar_deadlift: ['deadlift', 0.95],
+  hip_thrust: ['deadlift', 0.80],
+  good_morning: ['deadlift', 0.45],
+  kb_swings: ['deadlift', 0.35],
+
+  push_press: ['overhead_press', 1.15],
+  db_push_press: ['overhead_press', 1.15 / 2],
+  db_shoulder_press: ['overhead_press', 0.50],
+  db_arnold_press: ['overhead_press', 0.50],
+  lateral_raise: ['overhead_press', 0.25],
+  cable_lateral_raise: ['overhead_press', 0.25],
+  face_pulls: ['overhead_press', 0.25],
+  db_reverse_fly: ['overhead_press', 0.25],
+
+  db_row: ['row', 0.55],
+  chest_supported_row: ['row', 0.85 / 2],
+  db_seal_row: ['row', 0.85 / 2],
+  cable_row: ['row', 0.80],
+  single_arm_cable_row: ['row', 0.80 / 2],
+  machine_row: ['row', 0.90],
+
+  power_clean: ['deadlift', 0.60],
+  hang_clean: ['deadlift', 0.60],
+  db_hang_clean: ['deadlift', 0.60 / 2],
+  clean_and_jerk: ['deadlift', 0.55],
+  snatch: ['deadlift', 0.50],
+  push_jerk: ['overhead_press', 1.25],
+
+  bicep_curl: ['bench', 0.25],
+  hammer_curl: ['bench', 0.25],
+  preacher_curl: ['bench', 0.25],
+  concentration_curl: ['bench', 0.25],
+  cable_bicep_curl: ['bench', 0.25],
+  cable_curl: ['bench', 0.25],
+  skull_crushers: ['bench', 0.30],
+  overhead_tricep_ext: ['bench', 0.30],
+  cable_tricep_pushdown: ['bench', 0.30],
+  tricep_pushdown: ['bench', 0.30],
+};
+
 function getUserBaseWeight(exercise, workingWeights) {
-  if (!workingWeights) return null;
-  const name = (exercise.name || '').toLowerCase();
-  const id = (exercise.id || '').toLowerCase();
-
-  // Direct matches — use the exact working weight (it's their 8-10RM)
-  if (/^bench\s*press$|^bench_press$/.test(id)) return parseFloat(workingWeights.bench) || null;
-  if (/^back\s*squat$|^back_squat$/.test(id)) return parseFloat(workingWeights.squat) || null;
-  if (/^deadlift$/.test(id)) return parseFloat(workingWeights.deadlift) || null;
-  if (/^overhead_press$|^ohp$/.test(id)) return parseFloat(workingWeights.overhead_press) || null;
-  // Barbell row: use row working weight, or estimate from bench (row ≈ bench × 0.85 for most athletes)
-  if (/^barbell_row$/.test(id)) {
-    const directRow = parseFloat(workingWeights.row);
-    if (directRow > 0) return directRow;
-    const bench = parseFloat(workingWeights.bench);
-    return bench > 0 ? bench * 0.85 : null;
-  }
-
-  // Scaled matches — related exercises as % of the primary
-  const bench = parseFloat(workingWeights.bench) || 0;
-  const squat = parseFloat(workingWeights.squat) || 0;
-  const dl = parseFloat(workingWeights.deadlift) || 0;
-  const ohp = parseFloat(workingWeights.overhead_press) || 0;
-  // Effective row: use row working weight if available, else derive from bench
-  const row = parseFloat(workingWeights.row) || (bench > 0 ? bench * 0.85 : 0);
-
-  // Bench variants — raised ratios for realism
-  if (/incline.*bench|incline.*press/i.test(name)) return bench * 0.80 || null;
-  if (/decline.*bench/i.test(name)) return bench * 0.90 || null;
-  if (/db.*bench|dumbbell.*bench|db.*press/i.test(name)) return bench * 0.50 || null; // per hand
-  if (/floor\s*press/i.test(name)) return bench * 0.85 || null;
-  if (/db.*fly|chest\s*fly/i.test(name)) return bench * 0.30 || null;
-
-  // Squat variants
-  if (/front\s*squat/i.test(name)) return squat * 0.80 || null;
-  if (/goblet/i.test(name)) return squat * 0.55 || null;
-  if (/split\s*squat|lunge|step.?up|bulgarian/i.test(name)) return squat * 0.40 || null; // per leg
-  if (/leg\s*press/i.test(name)) return squat * 1.20 || null;
-
-  // Deadlift variants
-  if (/sumo/i.test(name)) return dl * 0.95 || null;
-  if (/romanian|rdl|stiff/i.test(name)) return dl * 0.65 || null;
-  if (/trap\s*bar/i.test(name)) return dl * 0.95 || null;
-  if (/hip\s*thrust/i.test(name)) return dl * 0.80 || null;
-  if (/good\s*morning/i.test(name)) return dl * 0.45 || null;
-  if (/kb.*swing|kettlebell.*swing/i.test(name)) return dl * 0.35 || null;
-
-  // Overhead variants
-  if (/push\s*press/i.test(name)) return ohp * 1.15 || null;
-  if (/db.*shoulder|db.*ohp|db.*overhead/i.test(name)) return ohp * 0.50 || null;
-  if (/lateral\s*raise/i.test(name)) return ohp * 0.25 || null;
-  if (/face\s*pull|reverse\s*fly/i.test(name)) return ohp * 0.25 || null;
-
-  // Row variants
-  if (/db.*row|dumbbell.*row/i.test(name)) return row * 0.55 || null;
-  if (/cable.*row|seated.*row/i.test(name)) return row * 0.80 || null;
-  if (/chest.*supported.*row|seal.*row/i.test(name)) return row * 0.85 || null;
-  if (/machine.*row/i.test(name)) return row * 0.90 || null;
-  if (/inverted/i.test(name)) return null; // bodyweight
-
-  // Olympic lifts — scale from deadlift
-  if (/power\s*clean|hang.*clean/i.test(name)) return dl * 0.60 || null;
-  if (/clean.*jerk/i.test(name)) return dl * 0.55 || null;
-  if (/snatch/i.test(name)) return dl * 0.50 || null;
-  if (/push\s*jerk/i.test(name)) return ohp * 1.25 || null;
-
-  // Arms — scale from bench
-  if (/curl/i.test(name)) return bench * 0.25 || null;
-  if (/tricep|skull|pushdown/i.test(name)) return bench * 0.30 || null;
-
-  return null;
+  const reference = WORKING_LOADS[exercise.id];
+  if (!workingWeights || !Array.isArray(reference)) return null;
+  const [key, ratio] = reference;
+  let pounds = parseFloat(workingWeights[key]);
+  if (key === 'row' && !(pounds > 0)) pounds = parseFloat(workingWeights.bench) * 0.85;
+  return Number.isFinite(pounds) && pounds > 0 ? pounds * ratio : null;
 }
 
 export function adjustWeightByRpe(currentWeight, rpe, targetRpe = 8) {

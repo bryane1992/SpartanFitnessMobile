@@ -190,7 +190,7 @@ export const libraryLoops = {
     description: "DB Row. Red highlights Back. Orange highlights Biceps.",
     targets: ["Back"],
     secondary: ["Biceps"],
-    instructions: ["Keep the torso steady.","Draw the elbows back. Lower slowly."],
+    instructions: ["Brace your free hand on a bench or your front thigh.","Keep your torso steady. Row to your hip and lower slowly."],
   },
   db_reverse_fly: {
     video: require('../../assets/demos/db_reverse_fly.mp4'),

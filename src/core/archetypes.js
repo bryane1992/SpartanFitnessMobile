@@ -107,8 +107,9 @@ export function detectArchetype(userProfile) {
   const styles = (userProfile.workoutStyles || []).map(s => s.toLowerCase());
 
   // Check for race/obstacle mentions
-  const hasRace = /spartan|obstacle|mud run|tough mudder|marathon|half marathon|10k|5k|race/i.test(notes + ' ' + goals.join(' '));
-  const hasSpartan = /spartan|obstacle/i.test(notes + ' ' + goals.join(' '));
+  const raceText = [notes,...goals,userProfile.raceType].join(' ');
+  const hasRace = /spartan|obstacle|mud run|tough mudder|marathon|half marathon|10k|5k|race/i.test(raceText);
+  const hasSpartan = /spartan|obstacle/i.test(raceText);
 
   // Whether user explicitly selected CrossFit / hybrid / WOD-focused training style
   // `styles` was read above but never used in any condition — honour it here
@@ -135,12 +136,12 @@ export function detectArchetype(userProfile) {
   }
 
   // Obstacle racer
-  if (hasSpartan || (hasRace && goals.some(g => /athletic|endurance/i.test(g)))) {
+  if (hasSpartan) {
     return withWodOverride({ archetype: 'obstacle_racer', ...ARCHETYPES.obstacle_racer });
   }
 
   // Endurance athlete (runners without obstacles)
-  if (hasRace && !hasSpartan && goals.some(g => /endurance/i.test(g))) {
+  if (hasRace || styles.includes('running')) {
     return withWodOverride({ archetype: 'endurance', ...ARCHETYPES.endurance });
   }
 

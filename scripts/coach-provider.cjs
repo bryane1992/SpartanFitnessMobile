@@ -28,6 +28,10 @@ function windowsKey() {
 function provider(mode) {
   if (mode==='--cli') return viaCli;
   if (mode!=='--api') throw Error('Choose --cli or --api for live evaluations.');
+  const key=testKey();
+  return payload=>viaApi(payload,key);
+}
+function testKey() {
   const local=path.join(__dirname,'..','.env.coach.local');
   const read=file=>fs.existsSync(file)?require('dotenv').parse(fs.readFileSync(file)):{};
   let key=process.env.ANTHROPIC_API_KEY || windowsKey() || read(local).ANTHROPIC_API_KEY || process.env.CLAUDE_TOKEN;
@@ -36,7 +40,15 @@ function provider(mode) {
     key=app.ANTHROPIC_API_KEY || app.CLAUDE_TOKEN;
   }
   if (!key) throw Error('Run npm run setup:charlie on Windows, set ANTHROPIC_API_KEY, or use --cli with Claude Code.');
-  return payload=>viaApi(payload,key);
+  return key;
+}
+async function availableModels() {
+  const response=await transport('https://api.anthropic.com/v1/models?limit=100',{
+    headers:{'x-api-key':testKey(),'anthropic-version':'2023-06-01'},
+    redirect:'error',signal:AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw Error('Model list returned '+response.status);
+  return (await response.json()).data.map(m=>m.id);
 }
 // Optional independent model check via the signed-in Claude CLI. No tools,
 // project settings or actual athlete history. It does not test the app proxy.
@@ -90,4 +102,4 @@ async function viaApi(payload,key) {
   if (!response.ok) throw Error('Provider returned '+response.status);
   return response.json();
 }
-module.exports={provider};
+module.exports={provider,availableModels};

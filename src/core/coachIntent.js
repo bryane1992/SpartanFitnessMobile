@@ -78,10 +78,13 @@ export function validIntent(v) {
   }
 }
 
-export function parseIntent(raw) {
+export function parseIntent(raw,selectedDate) {
   if (typeof raw!=='string' || raw.length>6000) return null;
   try {
     const value=JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i,'$1'));
+    // A session can only replace the selected date. Accept a redundant
+    // matching date, but never strip another date or fix arbitrary edits.
+    if (value?.intent==='session' && date(selectedDate) && value.target===selectedDate) delete value.target;
     return validIntent(value)?value:null;
   } catch { return null; }
 }

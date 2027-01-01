@@ -25,6 +25,7 @@ import { testArchetypes, TEST_PROFILES, getTestProfile } from '../core/testProfi
 
 const STYLE_LABELS = {
   crossfit: 'CrossFit only',
+  running: 'Running only',
   custom: 'Custom',
   traditional: 'Traditional Gym',
   bodyweight: 'Bodyweight',

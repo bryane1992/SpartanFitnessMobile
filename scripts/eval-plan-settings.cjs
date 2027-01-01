@@ -31,6 +31,7 @@ async function run({state,load,sql,storage}) {
       '../data/aiConsent':{aiEnabled:async()=>true},'../data/accountStorage':load('../src/data/accountStorage'),
       '../data/membershipEvents':{membershipEvent:()=>{}},
       '../data/database':load('../src/data/database'),'../core/planDates':load('../src/core/planDates'),
+      '../core/runPlan':load('../src/core/runPlan'),
       '../core/fitnessAssessment':load('../src/core/fitnessAssessment'),'../core/planAccess':load('../src/core/planAccess')};
     const compiled=babel.transformFileSync(require.resolve('../src/screens/'+screen),{configFile:false,babelrc:false,
       plugins:['@babel/plugin-transform-react-jsx','@babel/plugin-transform-modules-commonjs']});
@@ -76,5 +77,31 @@ async function run({state,load,sql,storage}) {
   assert.notEqual(state().currentPlanId,plan.planId);
   assert.equal(state().planDays.filter(d=>d.wod_type).length,6);
   log('PASS Settings → Redo Onboarding → Cancel preserves plan, saved preferences → custom 3 weeks with 2 standalone WODs per week');
+  const runner=mount('Onboarding');
+  for(let n=0;n<6;n++) await runner('NEXT');
+  await runner('Running only');
+  await runner('RunningAll running movements');
+  await assert.rejects(runner('Running only'),/Missing Running only/);
+  await assert.rejects(runner('NEXT'),/Disabled NEXT/);
+  await runner('RunningAll running movements');
+  await runner('Running only');
+  await runner('NEXT');
+  await runner('BUILD MY PLAN');
+  assert.equal(alert,null);
+  const running=JSON.parse(storage.get('userProfile'));
+  assert.deepEqual(running.workoutStyles,['running']);
+  assert.equal(running.workoutStyle,'running');
+  assert.equal(running.runningLevel,saved.runningLevel);
+  assert(!('wodDaysPerWeek' in running));
+  const runDays=sql.prepare('SELECT COUNT(*) n FROM plan_blocks b JOIN plan_days d ON d.id=b.plan_day_id WHERE d.plan_id=? AND b.has_gps=1').get(state().currentPlanId);
+  assert.equal(runDays.n,3*saved.trainingDaysPerWeek);
+  const change=mount('Onboarding');
+  for(let n=0;n<6;n++) await change('NEXT');
+  await change('Traditional Gym');
+  await change('NEXT');
+  await change('BUILD MY PLAN');
+  assert.equal(alert,null);
+  assert.deepEqual(JSON.parse(storage.get('userProfile')).workoutStyles,['traditional']);
+  log('PASS Running only, exclusion conflicts, persisted GPS sessions and switching back to Traditional Gym');
 }
 isolated(run).catch(e=>{console.error(e);process.exitCode=1;});
