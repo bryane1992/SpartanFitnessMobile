@@ -4,15 +4,17 @@ import {generateWorkoutCandidates} from './sessionEngine';
 import {trainingCatalog} from './trainingCatalog';
 import {started} from './coachFollowup';
 
-// One bounded, plan-scoped query for both neighbors and a week of actual work.
-export async function getTrainingHistory(day) {
+// Keep the generator's one-week window stable. Comparison can inspect four
+// weeks of repetitions without sending those records to the model.
+export async function getTrainingHistory(day,forComparison=false) {
   const db=await getDatabase();
   const rows=await db.getAllAsync(
     'SELECT d.date,d.is_rest_day,d.focus,d.is_completed AS day_completed,b.id AS block_id,b.name,b.has_gps,b.type,'+
-    'b.amrap_rounds,b.wod_elapsed,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed,e.logged_sets '+
+    'b.amrap_rounds,b.wod_elapsed,e.exercise_id,e.actual_weight,e.actual_reps,e.reps,e.is_completed,e.logged_sets,'+
+    'd.title,d.week_number,e.sets,e.weight,b.is_amrap '+
     'FROM plan_days d LEFT JOIN plan_blocks b ON b.plan_day_id=d.id LEFT JOIN plan_exercises e ON e.plan_block_id=b.id '+
     'WHERE d.plan_id=? AND d.date BETWEEN ? AND ? AND d.date<>? ORDER BY d.date DESC,b.sort_order,e.sort_order',
-    [day.plan_id,addDays(day.date,-7),addDays(day.date,1),day.date]);
+    [day.plan_id,addDays(day.date,forComparison?-28:-7),addDays(day.date,1),day.date]);
   const days=new Map(),blocks=new Map();
   for (const r of rows) {
     if (!days.has(r.date)) days.set(r.date,{date:r.date,is_rest_day:r.is_rest_day,is_completed:r.day_completed,focus:r.focus,blocks:[]});

@@ -109,22 +109,40 @@ export function offlineSeverity(text) {
 }
 
 // Restrict spelling corrections to workout phrases. Preserve the user's chat.
+const spokenMinutes={five:5,ten:10,fifteen:15,twenty:20,thirty:30,forty:40,fifty:50,sixty:60,ninety:90};
 export function normalizeSession(text) {
   return text.replace(/\bupp?[a-z]?er(?=[ -]body\b)/gi,'upper')
+    .replace(/\bhalf (?:an? )?hour\b/gi,'30 minutes')
+    .replace(/\b(?:(twenty|thirty|forty|fifty)[ -]five|(five|ten|fifteen|twenty|thirty|forty|fifty|sixty|ninety))(?=[ -]+(?:mins?|minutes?)\b)/gi,
+      (_,t,n)=>String(spokenMinutes[(t || n).toLowerCase()]+(t?5:0)))
     .replace(/\bchain(?= (?:my |the )?(?:main )?(?:workout|session) (?:to|into) )/gi,'change');
+}
+
+// An elapsed duration describes past work. It must never become a new time ceiling.
+function elapsed(text) {
+  return /\b(?:took(?: me)?|lasted|finished(?: (?:it|(?:my |the )?(?:session|workout|wod)))? in|(?:was|got) done in|(?:workout|session|wod) was)\s+(?:(?:only|just|about|around|under) )*(\d{1,3})[ -]*(?:minutes?|mins?|m)\b/i.exec(text);
+}
+export function durationReport(input) {
+  const text=normalizeSession(input);
+  const report=elapsed(text);
+  if (!report || !Number(report[1]) ||
+      /\b(?:give me|make|build|add|change|adjust|swap|replace|shorten|longer|next time|time left|i (?:only )?have|instead|another|can you|more work|more time)\b/i.test(text)) return null;
+  return Number(report[1]);
 }
 
 // The time available for the whole workout and a requested finisher length
 // are different constraints. Apply these to local and model-routed turns.
 export function sessionDetails(text) {
   text=normalizeSession(text);
-  const normalized=text.replace(/\bhalf (?:an? )?hour\b/gi,'30 minutes');
+  const normalized=text.replace(elapsed(text)?.[0] || '','');
   const upper=/\bupper[ -]body\b/i.test(text) && !avoidUpperWork(text) &&
     !/\b(?:without|not|exclude) (?:any |my |the )?upper[ -]body\b/i.test(text);
   const core=/\b(?:belly[ -]burner|abs?|core|abdominals?)\b/i.test(text) &&
     !/\b(?:avoid|skip|no|without|exclude) (?:any |the )?(?:belly|abs?|core|finisher)\b/i.test(text);
   const untimed=/\b(?:avoid|skip|no|without|exclude) (?:any |the )?(?:wods?|conditioning|timers?)\b|\buntimed\b/i.test(text);
-  const mainWod=/\b(?:(?:whole |entire |main )?(?:workout|session|day) (?:to|into|with|as) (?:a |an )?(?:upper[ -]body )?wod|wod only|(?:just|only) (?:a |the )?wod|make (?:it|that|today) (?:a |an )?wod)\b/i.test(text);
+  const standalone=!untimed && !upper && !core && !/\b(?:finisher|strength|lifts?|hybrid|plus|after|before|add|instead of a wod|not a wod)\b/i.test(text) &&
+    /(?:^(?:a |just )?|\b(?:give me|want|need|make|generate|build|do|schedule|plan|create|only have|got)\b.{0,38}?)\bwod\b/i.test(normalized);
+  const mainWod=standalone || /\b(?:(?:whole |entire |main )?(?:workout|session|day) (?:to|into|with|as) (?:a |an )?(?:upper[ -]body )?wod|wod only|(?:just|only) (?:a |the )?wod|make (?:it|that|today) (?:a |an )?wod)\b/i.test(text);
   const returning=/\b(?:took (?:some )?time off|(?:weeks?|months?) (?:off|away)|(?:back|returning|restarting) after|(?:been|took) (?:a (?:while|break)|some time) (?:off|since)|(?:haven['’]?t|have not) (?:worked out|trained|lifted)|it['’]?s been a while)\b/i.test(text);
   const limits=[],finishers=[];
   for (const m of normalized.matchAll(/\b(\d{1,3})\s*[- ]?(?:minutes?|mins?|m)\b/gi)) {
@@ -294,16 +312,18 @@ function build(template,ctx) {
     const minutes=budget-bookend-blocks.reduce((n,b)=>n+b.minutes,0);
     if (minutes<6) return null;
     let circuit;
-    try { circuit=mixedCircuit({allowed,used,week:day.week_number,index:0,minutes,reduced,beginner,ability:capacity(ctx.profile),
-      exact:['custom','only'].includes(conditioningMode(ctx.profile))}); }
+    const standalone=template.standalone;
+    try { circuit=mixedCircuit({allowed,used,week:day.week_number,index:template.rotation || 0,minutes,reduced,beginner,ability:capacity(ctx.profile),
+      standalone,exact:standalone || ['custom','only'].includes(conditioningMode(ctx.profile))}); }
     catch { return null; }
     if (circuit.chosen.some(e=>used.has(e.id))) return null;
-    blocks.push(block('CONDITIONING',circuit.type,circuit.cap,circuit.chosen.map((e,i)=>({
+    blocks.push(block(standalone?'WOD · '+circuit.type:'CONDITIONING',circuit.type,circuit.cap,circuit.chosen.map((e,i)=>({
       ...e,sets:e.reps,rest:null,notes:i===0?circuit.guide:null
     })),{timed:true}));
   }
   blocks.push(block('COOLDOWN','MOBILITY',bookend,[station(end,2,'30s','BW',mobility?'30s':'20s')]));
-  return {id:template.id,title:template.title,kind:template.kind,blocks,minutes:blocks.reduce((n,b)=>n+b.minutes,0)};
+  const title=template.standalone?'WOD · '+blocks[1].moves.slice(0,2).map(e=>catalog[e.id].name).join(' + '):template.title;
+  return {id:template.id,title,kind:template.kind,blocks,minutes:blocks.reduce((n,b)=>n+b.minutes,0)};
 }
 
 function trainingGroups(session) {
@@ -468,6 +488,10 @@ export function generateWorkoutCandidates(input) {
     (!request.focus || request.focus===t.area) && (!request.legs || t.area==='upper' || gentleLegs(request,t)) &&
     (!request.upper || t.area==='lower') && (!request.noUpper || t.area==='lower') && (!request.noLegs || t.area==='upper') &&
     !(t.kind==='run' && (profile.exclusions?.includes('running') || reduced)));
+  if (request.kind==='wod' && !request.upperCore) {
+    choices=choices.flatMap(t=>[0,1,2,3].map(rotation=>({...t,rotation,standalone:true,
+      id:rotation?t.id+'-'+rotation:t.id})));
+  }
   if (request.upperCore) {
     choices=['hybrid','wod'].includes(request.kind) && request.focus==='upper' && !request.upper && !request.noUpper ?
       upperCoreTemplates : [];
@@ -491,6 +515,15 @@ export function generateWorkoutCandidates(input) {
   if (request.edit) choices=choices.filter(t=>t.id===request.edit.template && t.slots.length===request.edit.ids?.length);
   const ctx={...athlete,day,request,budget,reduced:reduced||request.kind==='modified',history:context,templates:choices};
   let valid=choices.map(t=>build(t,ctx)).filter(s=>s && validateWorkout(s,ctx));
+  if (request.kind==='wod' && !request.upperCore) {
+    const seen=new Set();
+    valid=valid.filter(s=>{
+      const key=s.blocks[1].moves.map(m=>m.id).sort().join('|');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
   if (request.targets) {
     // Keep the ranked order after filtering. When a preferred combination
     // collides with tomorrow or exceeds the budget, try the remaining ones.

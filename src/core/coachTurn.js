@@ -233,6 +233,10 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
       intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
     response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
+      best.kind==='wod' && best.blocks[1].name.startsWith('WOD · ') ?
+        'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. '+best.minutes+' min total.\n'+
+        best.blocks[0].minutes+' min warm-up · '+best.blocks[1].minutes+' min '+best.blocks[1].type+
+        ' · '+best.blocks[2].minutes+' min cooldown.\nOnly this workout would change.' :
       best.kind==='mobility' && intent.kind==='mobility' ? mobilityMessage(ctx) :
       intent.targets ? why+'I’d choose '+best.title+'. '+best.minutes+' min including warm-up and cooldown. '+
         (['goal-compact','goal-express'].includes(best.id)?(best.blocks[1].moves.every(m=>parseInt(m.sets)===1)?

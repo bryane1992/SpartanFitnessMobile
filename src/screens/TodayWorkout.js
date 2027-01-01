@@ -399,7 +399,9 @@ export default function TodayWorkout({ navigation }) {
                       <WodTimer
                         key={block.name+'-'+block.id}
                         stations={block.name===bellyBurner?exercises.map(e=>e.name+' · '+e.reps):
+                          block.name==='WOD · EMOM'?exercises.map(e=>e.name+' · '+e.reps):
                           block.name==='WOD · ENDURANCE EMOM'?exercises.map(e=>e.name):null}
+                        recoveryMinute={block.name!=='WOD · EMOM'}
                         type={blockType}
                         timeCap={block.time_cap}
                         targetRounds={targetRounds}

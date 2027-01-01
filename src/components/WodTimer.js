@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Vibration } from 'react-native';
 
-export default function WodTimer({ type, timeCap, targetRounds, stations, onComplete, onRoundsChange }) {
+export default function WodTimer({ type, timeCap, targetRounds, stations, recoveryMinute=true, onComplete, onRoundsChange }) {
   const [seconds, setSeconds] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [rounds, setRounds] = useState(0);
@@ -133,7 +133,7 @@ export default function WodTimer({ type, timeCap, targetRounds, stations, onComp
       ) : null}
 
       {isEMOM && stations?.length && !isFinished ? (
-        <Text style={styles.minuteLabel}>{stations[currentMinute%(stations.length+1)] || 'RECOVERY MINUTE'}</Text>
+        <Text style={styles.minuteLabel}>{stations[currentMinute%(stations.length+Number(recoveryMinute))] || 'RECOVERY MINUTE'}</Text>
       ) : null}
 
       {/* Round counter — AMRAP and FOR TIME with round target */}

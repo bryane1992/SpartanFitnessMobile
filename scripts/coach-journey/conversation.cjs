@@ -48,6 +48,8 @@ async function send(url,options) {
     assert.equal(payload.max_tokens,450);
     assert(!options.body.includes(profile.additionalNotes));
     assert(!options.body.includes('You reported 1–4 unassisted'));
+    assert(!options.body.includes('both of your last two logged sessions'));
+    assert(!options.body.includes('Tomorrow includes Farmer Walk'));
     assert(pending && !pending.called,'Unexpected inference');
     pending.called=true;
     const result=infer?await infer(payload):{content:[{text:JSON.stringify(pending.fixture)}]};
@@ -75,7 +77,9 @@ async function run() {
   await start();
   const row=work()[0].id;
   // Recreate the existing plan from the report without relaxing onboarding.
-  storage.set('userProfile',JSON.stringify({...profile,equipment:[...profile.equipment,'rings','bands']}));
+  const hybrid={...profile,equipment:[...profile.equipment,'rings','bands'],sessionDuration:60,
+    workoutStyle:'hybrid',workoutStyles:['hybrid']};
+  storage.set('userProfile',JSON.stringify(hybrid));
   sql.prepare("UPDATE plan_days SET title='ROW HARD' WHERE id=?").run(day().id);
   sql.prepare("UPDATE plan_exercises SET exercise_id='muscle_ups',sets='4x10',reps='10',weight='BW' WHERE id=?").run(row);
   await state().loadTodayWorkout();
@@ -104,6 +108,32 @@ async function run() {
     assert.equal(requests,turns,'Buttons should not spend another coach request');
   }
 
+  for (const message of ['My workout only took thirty minutes','My workout only took 30 minutes','I finished in half an hour']) {
+    const feedback=await c.send(message);
+    assert.match(feedback.content,/30 min.*60 min.*planned work/i);
+    assert(!feedback.options?.length && !feedback.limits?.minutes);
+    assert.deepEqual(await read(),original);
+    assert.equal(requests,0);
+  }
+  out('PASS elapsed time in words and digits stays local, with no plan changes or new time limits');
+  const wod={intent:'session',kind:'wod'};
+  const standalone=await turn('Just give me a WOD for today',wod);
+  assert.equal(standalone.intent.kind,'wod');
+  assert.match(standalone.r.content,/3[46] min total.*\n3 min warm-up · (30 min AMRAP|28 min EMOM) · 3 min cooldown/);
+  assert(standalone.r.options.length>=4);
+  c.screen.close();c=await chat();
+  const limited=await turn('I only have thirty minutes, give me a WOD',{...wod,minutes:30});
+  assert.equal(limited.r.context.program.request.minutes,30);
+  const options=limited.r.context.program.candidates;
+  assert(options.length && options.every(s=>s.kind==='wod' && s.minutes<=30 &&
+    s.blocks.length===3 && s.blocks[1].timed && s.blocks[1].minutes===s.minutes-6));
+  await confirmAndUndo(()=>{
+    assert.equal(day().focus,'wod');
+    assert.equal(day().blocks[1].time_cap,options[0].blocks[1].minutes+' min');
+    assert(day().blocks[1].is_amrap);
+  });
+  out('PASS standalone WOD, spoken time budget, visible timer, save and Undo');
+
   const adapt={intent:'exercise',change:'adapt',row,goal:'skill',prefer:['band_assisted_pull_ups']};
   const first=await turn('Today’s main lift has muscle ups but there’s not a chance I can do a muscle up. What should I do instead?',adapt);
   assert.equal(first.intent.row,row);
@@ -127,6 +157,14 @@ async function run() {
     assert.match(answer.r.content,/pull-up bar/);
     assert.doesNotMatch(answer.r.content,/no equipment/);
   }
+  const evidence=require('./evidence.cjs');
+  await evidence.seed({day,db,sql});
+  const compare=await turn('Which leaves me fresher tomorrow, 1 or 3?',{intent:'compare',choices:[1,3],focus:'recovery'});
+  assert.match(compare.r.content,/both of your last two logged sessions/);
+  assert.match(compare.r.content,/Tomorrow includes Farmer Walk/);
+  assert.equal(pick(compare.r).newExerciseId,'band_assisted_pull_ups');
+  await evidence.restore({day,sql});
+  out('PASS two logged misses and upcoming grip work inform the pick, without changing the plan');
   await confirmAndUndo(()=>{
     assert.equal(work().find(e=>e.id===row).exercise_id,choice.newExerciseId);
     assert.equal(work().find(e=>e.id===row).sets,choice.dose.sets);

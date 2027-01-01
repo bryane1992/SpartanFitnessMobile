@@ -8,6 +8,7 @@ import {validAction} from './coachHarness';
 import {validIntent} from './coachIntent';
 import {getTrainingHistory} from './coachTools';
 import {generateWorkoutCandidates} from './sessionEngine';
+import {compareEvidence} from './comparisonEvidence';
 
 const stale='That preview is no longer current. Ask for fresh options before comparing them.';
 const clarify='Which two options should I compare? Use the numbers on the current preview.';
@@ -105,8 +106,8 @@ export async function compareOptions(ctx,last,input) {
       today:ctx.today,history:await getTrainingHistory(ctx.workout),injuries:ctx.injuries});
     if (!same(fresh,program.candidates)) return fail(stale);
   }
-  const reply=content=>({content:content+'\n\nNothing changed. Tap a choice to confirm.',
-    options:last.options,context:saved,signal:last.signal});
+  const reply=(content,options=last.options)=>({content:content+'\n\nNothing changed. Tap a choice to confirm.',
+    options,context:saved,signal:last.signal});
   const best=all.find(o=>o.recommended) || all[0];
   if (input.choices?.some(n=>!all[n-1])) return reply(clarify);
   const first=input.choices?all[input.choices[0]-1]:best;
@@ -117,9 +118,14 @@ export async function compareOptions(ctx,last,input) {
   const describe=o=>optionDetail(o,all,program);
   if (input.against==='current' || (input.against==='standard' && variant && variant.base===row?.exercise_id)) {
     const current=row?row.name+' · '+dose(row.sets):ctx.workout.title;
-    return reply('Scheduled · '+current+'\n'+describe(first)+(variant?'\n\n'+variant.effect:''));
+    const evidence=row && a.type==='swap' && first.actions.length===1 ?
+      compareEvidence(ctx,await getTrainingHistory(ctx.workout,true),program,
+        [a,{type:'swap',newExerciseId:row.exercise_id}],[indexOf(all,first),'Scheduled'],input) : {};
+    return reply(['Scheduled · '+current,describe(first),variant?.effect,evidence.text].filter(Boolean).join('\n'));
   }
-  if (input.against==='standard' && !variant) return reply(clarify);
+  const supported=!variant && a.newExerciseId && all.find(o=>variations[o.actions[0].newExerciseId]?.base===a.newExerciseId &&
+    o.actions[0].planExerciseId===a.planExerciseId);
+  if (input.against==='standard' && !variant && !supported) return reply(clarify);
   if (!input.choices?.[1] && variant && !standard && (input.against==='standard' || variant.test)) {
     return reply([describe(first),assessment(variant,ctx.profile),variant.effect,
       'I couldn’t include '+catalog[variant.base].name+' in this preview.'].filter(Boolean).join('\n'));
@@ -128,24 +134,42 @@ export async function compareOptions(ctx,last,input) {
   const duration=o=>program?.candidates?.find(c=>c.id===o.actions[0].candidateId)?.minutes ?? Infinity;
   const timed=input.focus==='time' && a.type==='replaceSession' && others.filter(o=>o.actions[0].type==='replaceSession')
     .sort((l,r)=>duration(l)-duration(r))[0];
-  const second=input.choices?.[1]?all[input.choices[1]-1]:timed || standard || (first!==best?best:others[0]);
+  const second=input.choices?.[1]?all[input.choices[1]-1]:timed || standard || supported || (first!==best?best:others[0]);
   if (!second) return reply(describe(first)+'\nOnly one change fits this preview.');
   const reason=first.actions.length===1 && second.actions.length===1?
     difference(a,second.actions[0],ctx,program,input.focus):'';
-  const pick=[first,second].includes(best)?'My pick is option '+indexOf(all,best)+'.':'';
-  return reply(describe(first)+'\n'+describe(second)+'\n\n'+[reason,pick].filter(Boolean).join(' '));
+  const pair=[first,second];
+  const evidence=pair.every(o=>o.actions.length===1 && ['swap','replaceSession'].includes(o.actions[0].type)) ?
+    compareEvidence(ctx,await getTrainingHistory(ctx.workout,true),program,pair.map(o=>o.actions[0]),
+      pair.map(o=>indexOf(all,o)),input) : {};
+  const preferred=pair[evidence.pick] || best;
+  const pick=pair.includes(preferred)?'My pick is option '+indexOf(all,preferred)+'.':'';
+  // Preserve numbering and validated actions. Both spoken delegation and the
+  // button must agree with the new recommendation after a change in priorities.
+  const options=preferred===best?last.options:[
+    ...all.map(o=>({...o,recommended:o===preferred})),
+    {...last.options.at(-2),description:preferred.label,actions:preferred.actions},last.options.at(-1)];
+  return reply(describe(first)+'\n'+describe(second)+'\n\n'+[reason,evidence.text,pick].filter(Boolean).join('\n'),options);
 }
 
 // Cloud interpretation handles paraphrases. Offline, recover the common
 // comparison forms without any exercise-specific vocabulary.
 export function localComparison(text) {
   if (/\b(?:replace|swap|switch|change|choose|pick|instead please|actually only)\b/i.test(text)) return;
-  const focus=/\b(?:equipment|gear|kit)\b/i.test(text)?'equipment':/\b(?:volume|reps?|sets?)\b/i.test(text)?'volume':
+  const objective=/\b(?:strength|stronger)\b/i.test(text)?'strength':/\b(?:endurance|stamina)\b/i.test(text)?'endurance':
+    /\bhybrid\b/i.test(text)?'hybrid':undefined;
+  const focus=/\b(?:recovery|recover|fresh|tomorrow|fatigue|wiped|grip)\b/i.test(text)?'recovery':
+    /\b(?:progress\w*|overload|history|recent|performance|last few|logged|building up)\b/i.test(text)?'progression':
+    /\b(?:muscles?|stimulus|recruit\w*|targets?|works? my)\b/i.test(text)?'stimulus':
+    /\b(?:enjoy|enjoyment|stick with|complete|adherence|preference\w*|finish|skip)\b/i.test(text)?'adherence':
+    objective || /\bgoals?\b/i.test(text)?'goal':
+    /\b(?:equipment|gear|kit)\b/i.test(text)?'equipment':/\b(?:volume|reps?|sets?)\b/i.test(text)?'volume':
     /\b(?:time|shorter|longer|faster)\b/i.test(text)?'time':undefined;
   if (!/\b(?:compare|comparison|difference|differ|versus|vs|trade[ -]?offs?|pros and cons|rather than|over the|why not|why .+ (?:not|over|instead)|(?:and|but) not)\b/i.test(text) &&
-      !(focus && /\b(?:each|both|which|save)\b/i.test(text))) return;
+      !(focus && /\b(?:each|both|which|save|what about|better for|either)\b/i.test(text))) return;
   const ordinals={first:1,second:2,third:3};
   const numbers=[...text.toLowerCase().matchAll(/\b([1-9]\d?|first|second|third)\b(?!\s*(?:reps?|sets?|min|lb|kg|[x×]))/g)]
     .map(m=>ordinals[m[1]] || Number(m[1]));
-  return {intent:'compare',...(focus?{focus}:{}),...(numbers.length && numbers.length<=2?{choices:numbers}:{})};
+  return {intent:'compare',...(focus?{focus}:{}),...(objective?{objective}:{}),
+    ...(numbers.length && numbers.length<=2?{choices:numbers}:{})};
 }

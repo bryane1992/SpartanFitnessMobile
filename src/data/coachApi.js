@@ -50,7 +50,7 @@ export function intentPayload(messages,context,tier='free') {
   while (recent.length) {
     const first=recent.find(m=>m.role==='user');
     if (!first) return null;
-    const body={task:'coach',model:COACH_MODEL,max_tokens:450,system:GOAL_PROMPT,
+    const body={task:'coach',model:COACH_MODEL,max_tokens:450,temperature:0,system:GOAL_PROMPT,
       messages:recent.map(m=>m===first?{...m,content:header+'\n\nUser says: '+m.content}:m)};
     if (byteLength(body)<=MAX_BYTES) return body;
     recent.shift();

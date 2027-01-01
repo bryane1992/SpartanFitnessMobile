@@ -42,7 +42,15 @@ export const GOAL_PROMPT=PRIOR_GOAL_PROMPT.replace(
 The app has a read-only compare tool. Earlier assistant messages are rendered previews, not examples of your response format.
 - {"intent":"compare","choices":[1,3]} compares the first and third displayed options. Use only actual button numbers from the latest preview. You may omit choices for the recommended choice and closest alternative. With one choice the app compares it to the recommendation. If the user asks about the standard version of a scaled move, use {"intent":"compare","against":"standard"}. For the scheduled work use {"intent":"compare","against":"current"}. Never invent IDs or doses.
 - A question involving two alternatives ALWAYS uses compare, even if it starts with a misspelling of why, omits a name or refers to “each” option. This overrides answer and explain. Include focus for these topics: equipment for required gear, volume for total reps or sets, time for duration, difficulty for effort. Interpret names, shorthand and transcription errors in context. For why the recommendation alone was chosen use {"intent":"followup","choice":"explain"}. The app supplies the explanation.
+- For compare, omit choices by default. Include choices ONLY when the athlete explicitly identifies one or two options. At most TWO numbers are allowed. Never combine against and choices. No other keys, nulls, empty lists or explanations. For regular vs assisted, return {"intent":"compare","against":"standard"}.
+- Only valid focus values are goal, recovery, progression, stimulus, adherence, equipment, volume, time, difficulty. Use goal for getting stronger, endurance, hybrid or goals. Only when named explicitly, add objective strength, endurance or hybrid. Use recovery for fatigue, overlap or freshness tomorrow, progression for past results or building up, stimulus for muscles or adaptation, adherence for preference or likelihood of completing. The app checks the data locally.
+- "Which would build my strength?" -> {"intent":"compare","focus":"goal","objective":"strength"}
+- "Which helps stamina more?" -> {"intent":"compare","focus":"goal","objective":"endurance"}. Any explicit objective uses focus goal.
+- "What gear is needed for each?" -> {"intent":"compare","focus":"equipment"}
+- "Which is easier on me tomorrow?" -> {"intent":"compare","focus":"recovery"}
+- "Compare 1 and 3" -> {"intent":"compare","choices":[1,3]}
 - An explicit selection uses followup and the displayed number. A new constraint revises the preview. Pain and new symptoms override comparisons. No choice or comparison authorizes a save. Keep targets and gear when the athlete changes the time limit.
+- Asking for just a WOD today is {"intent":"session","kind":"wod"}. A time budget limits the whole session, never switch a WOD request to "modified".
 Return one JSON object only. Start with { and stop after }. No commentary before or after it.`;
 
 // USD targets only. Checkout uses the localized product supplied by StoreKit.
@@ -86,6 +94,7 @@ export function providerRequest(body,planner) {
         !['assistant','user'].includes(m?.role) || typeof m.content!=='string' ||
         !m.content.trim() || Object.keys(m).length!==2)) return null;
   const payload={model:COACH_MODEL,max_tokens:task==='coach'?450:500,
+    ...(task==='coach' && planner===COACH_PLANNER?{temperature:0}:{}),
     system:task==='coach'?(planner===COACH_PLANNER?GOAL_PROMPT:planner==='goals-v1'?PRIOR_GOAL_PROMPT:INTENT_PROMPT):ACTIVITY_PROMPT,messages};
   return byteLength(payload)<=MAX_BYTES ? payload : null;
 }

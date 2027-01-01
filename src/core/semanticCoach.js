@@ -6,7 +6,7 @@ import {requestedSwap} from './coachChanges';
 import {asksAboutHistory,recentWorkout} from './coachHistory';
 import {injuryLanguage, soreness} from './coachFollowup';
 import {dayRequest} from './daySwaps';
-import {avoidLegWork,avoidUpperWork,normalizeSession,offlineSeverity,sessionDetails,workoutRequest} from './sessionEngine';
+import {avoidLegWork,avoidUpperWork,durationReport,normalizeSession,offlineSeverity,sessionDetails,workoutRequest} from './sessionEngine';
 import {prescribeEdits} from './coachPrescriptions';
 import {prepareCoachReply} from './coachTurn';
 import {decisionRecord,failureCode} from './coachDiagnostics';
@@ -196,6 +196,25 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
   const sameDay=lastLimits && lastLimits.day===ctx.workout?.id && lastLimits.date===ctx.workout?.date &&
     lastLimits.plan===ctx.workout?.plan_id && lastLimits.today===ctx.today;
   const previous=sameDay ? lastLimits : {};
+  const elapsed=!shortcut && !prior && !injuryLanguage(text) && !soreness(text) && durationReport(text);
+  if (elapsed) {
+    const budget=parseInt(ctx.profile?.sessionDuration,10);
+    const timing=budget>elapsed?' Your '+budget+' min setting is the time available. It’s fine to finish earlier.':'';
+    return {...info('That took about '+elapsed+' min.'+timing+
+      ' Did you finish all the planned work, skip a block, or find it too easy? I’ll leave the plan as is for now.',clear),
+      limits:sameDay?lastLimits:undefined,diagnostic:decisionRecord('shortcut','reply',{intent:'answer',workout:ctx.workout})};
+  }
+  if (!shortcut && !prior && history.at(-1)?.role==='assistant' &&
+      history.at(-1).content?.includes('Did you finish all the planned work') && !injuryLanguage(text) && !soreness(text)) {
+    const answer=text.trim().replace(/[.!]+$/,'');
+    const feedback=/^(?:(?:it|that) was |it felt |felt )?(?:way |much )?too easy$/i.test(answer)?
+      'Which exercise felt too easy? Tell me the weight and the reps you got on each set so we can check the next target.' :
+      /^(?:i )?(?:skipped|missed) (?:a block|a set|part of it|some of it)$/i.test(answer)?
+      'Which part did you skip, and what got in the way? Log only the sets you actually did.' :
+      /^(?:yes[, ]+)?(?:i )?(?:finished|completed|did) (?:everything|it all|all of it|all (?:the |my )?(?:sets|work))$/i.test(answer)?
+      'You covered the planned work. Log your sets and reps so your next targets reflect how you did. You don’t need to fill the remaining minutes.' : '';
+    if (feedback) return {...info(feedback,clear),diagnostic:decisionRecord('shortcut','reply',{intent:'answer',workout:ctx.workout})};
+  }
   const availability=sessionLimits(text,ctx.profile,previous);
   const localTurn=!shortcut && !prior && !injuryLanguage(text) && !soreness(text) &&
     !/\b(?:tomorrow|yesterday|next week|cancel|never mind|benchmark|retest|don't|don’t|do not)\b/i.test(text) && !dayRequest(text,ctx);
@@ -232,11 +251,14 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
       return info('Your workout is unchanged.',prior || clear);
   }
   const preview=history.at(-1)?.options;
-  if (localTurn && preview?.length && !availability.changed &&
+  const recoveryQuestion=!shortcut && !prior && !injuryLanguage(text) && !soreness(text) &&
+    !dayRequest(text,ctx) && /\btomorrow\b/i.test(text) && localComparison(text)?.focus==='recovery';
+  if ((localTurn || recoveryQuestion) && preview?.length && !availability.changed &&
       !['injury','fatigue','swap_days','edit','resolved'].includes(v?.intent) && v?.reason!=='symptoms') {
     const compare=localComparison(text);
     if (v?.intent==='compare' && compare) v={...compare,...v};
-    else if (compare && (!v || ['answer','followup','clarify'].includes(v.intent))) v=compare;
+    else if (compare && (!v || ['answer','followup','clarify'].includes(v.intent) ||
+        (v.intent==='session' && !workoutRequest(text)))) v=compare;
     else if (/^(?:why(?: (?:this|that)(?: one| choice)?)?|how did you (?:pick|decide|choose)(?: that)?)[?!.\s]*$/i.test(text.trim()))
       v={intent:'followup',choice:'explain'};
   }
