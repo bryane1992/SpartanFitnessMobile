@@ -44,6 +44,16 @@ export function scheduleConditioning(days,mode,beginner,profile={}) {
 }
 // WodTimer inserts a full recovery minute after each cycle of stations.
 export const bellyBurner='WOD · BELLY BURNER';
+// Each movement gets a work minute and a separate recovery minute.
+// Store the format on the block so it survives reloads and schedule swaps.
+export const pacedWod='WOD · EASY EMOM';
+export function wodStations(name,exercises) {
+  const move=e=>e.name+' · '+e.reps;
+  if (name===pacedWod) return exercises.flatMap(e=>[move(e),'RECOVERY MINUTE']);
+  if (name===bellyBurner || name==='WOD · EMOM') return exercises.map(move);
+  if (name==='WOD · ENDURANCE EMOM') return exercises.map(e=>e.name);
+  return null;
+}
 export function coreFinisher(allowed,minutes,easy,untimed=false,upper=[]) {
   if (minutes<6) return null;
   const stations=[['dead_bug',easy?'4 total':'8 total'],['plank',easy?'10s':'20s'],['sit_ups',easy?'4':'6']]

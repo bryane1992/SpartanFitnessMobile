@@ -9,7 +9,7 @@
     "eval:changes": "node scripts/eval-schedule-changes.cjs && node scripts/eval-plan-settings.cjs",
     "eval:training": "npm run eval:offline && npm run eval:beta && npm run eval:progression && npm run eval:preferences && npm run eval:changes",
     "eval:offline": "node scripts/eval-startup.cjs && node scripts/eval-release.cjs && node scripts/eval-offline.cjs && npm run eval:journey",
-    "eval:journey": "node scripts/coach-journey/eval.cjs && node scripts/coach-journey/skills.cjs && node scripts/coach-journey/goals.cjs && node scripts/coach-journey/comparison.cjs && npm run test:charlie",
+    "eval:journey": "node scripts/coach-journey/eval.cjs && node scripts/coach-journey/skills.cjs && node scripts/coach-journey/goals.cjs && node scripts/coach-journey/comparison.cjs && node scripts/coach-journey/wod.cjs && npm run test:charlie",
     "test:charlie": "node scripts/coach-journey/conversation.cjs",
     "setup:charlie": "powershell.exe -NoProfile -STA -File scripts/setup-coach-key.ps1",
     "eval:goals": "node scripts/coach-journey/goals.cjs",

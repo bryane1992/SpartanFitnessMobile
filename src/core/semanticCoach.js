@@ -40,6 +40,9 @@ function sessionFollowup(ctx,text,history,availability) {
   if (active?.program && active.today===ctx.today &&
       JSON.stringify(active.workout)===JSON.stringify(ctx.workout)) {
     const pending=active.program.request;
+    // A fresh request for a standalone circuit should not inherit the lifts
+    // in an older preview. Date-scoped equipment limits are still enforced.
+    if (details.mainWod && !pending?.upperCore && !scope) return null;
     const edit=previewEdit(text,active.program);
     const newFocus=/\b(?:upper|lower|full)[ -]body\b/i.test(text) && !pending?.upperCore;
     const revise=pending?.targets && /\b(?:something else|different (?:one|lifts|moves)|another (?:version|option)|mix it up)\b/i.test(text);
@@ -124,7 +127,7 @@ function session(v,signal,text) {
     severity:signal?.severity,
     legs:!!signal?.legs,upper:!!signal?.upper,minutes:budget??null,bodyweight,
     ...(v.gear && !bodyweight ? {gear:v.gear} : {}),
-    easy:details.returning || !!v.easy,noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text),
+    easy:details.returning || !!v.easy || (kind==='wod' && details.easy),noLegs:!!signal?.noLegs || !!v.noLegs || avoidLegWork(text),
     noUpper:!!signal?.noUpper || !!v.noUpper || avoidUpperWork(text)};
 }
 
@@ -239,6 +242,9 @@ export async function prepareChatTurn(ctx,text,history,interpret,shortcut) {
     }
   }
   const fallback=!validIntent(v);
+  if (localTurn && !fallback && sessionDetails(text).mainWod && workoutRequest(text)?.kind==='wod' &&
+      (v.intent==='swap_days' || v.intent==='edit' && v.action.type==='swapWod' && !ctx.workout?.blocks.some(b=>b.is_amrap)))
+    v=offlineIntent(text,ctx,prior);
   if (fallback || !shortcut && !prior && (v.intent==='answer' || v.intent==='exercise' ||
       v.intent==='clarify' && ['request','exercise'].includes(v.reason)) &&
       (continuation || workoutRequest(text)?.upperCore || sessionDetails(text).mainWod)) {

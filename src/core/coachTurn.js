@@ -1,5 +1,6 @@
 import {prescribeEdits} from './coachPrescriptions';
 import {trainingCatalog} from './trainingCatalog';
+import {pacedWod} from './conditioning';
 import {sessionBlocker,sessionGate,workoutRequest} from './sessionEngine';
 import {proposeWorkouts,sessionOptions} from './coachTools';
 import {addDays} from './planDates';
@@ -221,6 +222,7 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
           intent?.targets ? 'I couldn’t fit '+intent.targets.join(' + ')+' with the current time, equipment and neighboring days. Which area matters most today?' :
           intent?.pair ? 'I couldn’t fit both muscle groups with today’s time, equipment and neighboring workouts. Try a single area or a different time limit.' :
           intent?.upperCore?'I couldn’t match two core exercises to your movement limits and nearby workouts. Try upper-body strength or recovery.':
+          intent?.kind==='wod'?'I need at least two compatible movements for a WOD without repeating nearby training. Tap “Recovery workout” for a lighter option or “Swap days” to move this session.' :
           'I can’t fit that session into the time, equipment and adjacent workouts available.');
       return {content:why+' Nothing changed.',blockCode:ctx.blockCode || sessionGate({...ctx,day:workout,request:intent})?.code || 'no_candidate',options:[]};
     }
@@ -233,6 +235,10 @@ export async function prepareCoachReply(ctx,text,history,askModel,route=null) {
       best.kind==='modified' ? 'I kept your original movements and reduced the workload. ' :
       intent.kind==='modified' ? 'I couldn’t trim the scheduled workout to fit, so here’s a shorter alternative. ' : '';
     response={options:sessionOptions(ctx),message:intent.upperCore ? upperCoreMessage(best,intent,workout.date) :
+      best.blocks[1].name===pacedWod ?
+        'I’d replace '+workout.title+' with an easy '+best.minutes+'-minute WOD on '+dayLabel(workout.date)+'.\n'+
+        '3 min warm-up · '+best.blocks[1].minutes+' min of intervals · 3 min cooldown.\n'+
+        'Do one movement every other minute. Rest after the reps and take the next minute off. Other days stay the same.' :
       best.kind==='wod' && best.blocks[1].name.startsWith('WOD · ') ?
         'I’d choose '+best.title+' for '+dayLabel(workout.date)+'. '+best.minutes+' min total.\n'+
         best.blocks[0].minutes+' min warm-up · '+best.blocks[1].minutes+' min '+best.blocks[1].type+

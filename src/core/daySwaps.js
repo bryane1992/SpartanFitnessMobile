@@ -74,6 +74,7 @@ export function dayRequest(input,ctx) {
   if (!ctx.workout || soreness(input) || injuryLanguage(input) || !/\b(swap|switch|exchange|trade|move|flip|shuffle|reschedule)\b/i.test(input) ||
       /\b(pain\w*|sore\w*|injur\w*|hurt\w*|exercise|sets?|reps?|instead of)\b/i.test(input)) return null;
   const tokens=input.toLowerCase().replace(/days\b/g,'day').match(/\b(?:today|tomorrow|mon(?:day)?|tue(?:sday|s)?|wed(?:nesday)?|thu(?:rsday|rs)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d\d-\d\d)\b/g) || [];
+  if (tokens.every(t=>t==='today') && /\b(?:for|to|into|with) (?:an? )?(?:easy |light |short |\d+[ -]minute )*wod\b/i.test(input)) return null;
   if (!tokens.length && !/\b(?:days?|(?:whole|full|entire) workout)\b/i.test(input)) return null;
   if (tokens.length===1 && !/\b(?:day|days|workouts?|session|training|rest|pull|pool|push)\b/i.test(input) && !/^(?:please )?(?:swap|switch|move|trade) (?:to |with )?(?:today|tomorrow|[a-z]+day)\b/i.test(input)) return null;
   if (tokens.length>2 || /\b(next|last|previous)\s+(week|mon|tue|wed|thu|fri|sat|sun)/i.test(input)) return {ambiguous:true};

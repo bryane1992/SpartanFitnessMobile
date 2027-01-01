@@ -4,7 +4,7 @@ import {buildExerciseMenu} from './menuBuilder';
 import {detectArchetype,adjustArchetypeForEquipment} from './archetypes';
 import {calculateWeight} from './progressionRules';
 import {isDeloadWeek} from './phaseCalculator';
-import {mixedCircuit,conditioningMode,bellyBurner,coreFinisher} from './conditioning';
+import {mixedCircuit,conditioningMode,bellyBurner,coreFinisher,pacedWod} from './conditioning';
 import {capacity,startingDose} from './fitnessAssessment';
 import {muscleTargets} from './daySwaps';
 import {started,injuryLanguage} from './coachFollowup';
@@ -140,8 +140,11 @@ export function sessionDetails(text) {
   const core=/\b(?:belly[ -]burner|abs?|core|abdominals?)\b/i.test(text) &&
     !/\b(?:avoid|skip|no|without|exclude) (?:any |the )?(?:belly|abs?|core|finisher)\b/i.test(text);
   const untimed=/\b(?:avoid|skip|no|without|exclude) (?:any |the )?(?:wods?|conditioning|timers?)\b|\buntimed\b/i.test(text);
-  const standalone=!untimed && !upper && !core && !/\b(?:finisher|strength|lifts?|hybrid|plus|after|before|add|instead of a wod|not a wod)\b/i.test(text) &&
-    /(?:^(?:a |just )?|\b(?:give me|want|need|make|generate|build|do|schedule|plan|create|only have|got)\b.{0,38}?)\bwod\b/i.test(normalized);
+  const easy=/\b(?:easy|light(?:er)?|gentle|low[ -]intensity|deload|take it easy|(?:nothing|not|isn['’]?t|won['’]?t be) (?:(?:too|very|super|that) )?(?:hard|heavy|intense|difficult|crazy|brutal))\b/i.test(text);
+  // A request for a WOD can also contain a time limit. "I have a WOD"
+  // by itself describes the current plan and does not request a replacement.
+  const standalone=!untimed && !(upper && core) && !/\b(?:finisher|strength|lifts?|hybrid|plus|after|before|add|instead of a wod|not a wod)\b/i.test(text) &&
+    /(?:^(?:a |just |an? easy )?|\b(?:give me|want|need|make|generate|build|do|schedule|plan|create|only have|got|(?:can|could|may) (?:i|we) (?:actually |just |please )*(?:have|get|try)|how about|what about|switch (?:it )?to|replace .{1,25} with|swap .{1,25} for)\b.{0,38}?)\bwod\b/i.test(normalized);
   const mainWod=standalone || /\b(?:(?:whole |entire |main )?(?:workout|session|day) (?:to|into|with|as) (?:a |an )?(?:upper[ -]body )?wod|wod only|(?:just|only) (?:a |the )?wod|make (?:it|that|today) (?:a |an )?wod)\b/i.test(text);
   const returning=/\b(?:took (?:some )?time off|(?:weeks?|months?) (?:off|away)|(?:back|returning|restarting) after|(?:been|took) (?:a (?:while|break)|some time) (?:off|since)|(?:haven['’]?t|have not) (?:worked out|trained|lifted)|it['’]?s been a while)\b/i.test(text);
   const limits=[],finishers=[];
@@ -154,7 +157,7 @@ export function sessionDetails(text) {
         /\b(?:finisher|wod|belly[ -]burner|emom)\s*(?:of|for)?\s*$/i.test(before));
     (component?finishers:limits).push(Number(m[1]));
   }
-  return {minutes:limits.length?Math.min(...limits):null,upper,upperCore:upper && core,returning,untimed,mainWod,
+  return {minutes:limits.length?Math.min(...limits):null,upper,upperCore:upper && core,returning,untimed,mainWod,easy,
     finisherMinutes:finishers.length?Math.min(...finishers):null};
 }
 
@@ -186,7 +189,7 @@ export function workoutRequest(text,concern='') {
     ...(!recovery && details.returning?{returning:true}:{}),
     ...(fatigue?{severity:offlineSeverity(fatigue)}:{}),...(noUpper?{noUpper:true}:{}),
     bodyweight:/body[ -]?weight only|no (?:equipment|gear)|without (?:any )?(?:equipment|weights)/i.test(text),
-    easy:details.returning || /light|easy|deload/i.test(text),noLegs};
+    easy:details.returning || details.easy,noLegs};
 }
 
 export function getAthleteProfile(profile,request) {
@@ -246,6 +249,59 @@ function station(id,sets,reps,weight='BW',rest=null,notes=null) {
   return {id,sets:sets+'x'+reps,reps:String(reps),weight,rest,notes};
 }
 const block=(name,type,minutes,moves,flags={})=>({name,type,minutes,moves,...flags});
+
+function overlaps(targets,near) {
+  if (targets.has('unknown') || targets.has('full body') || near.has('unknown') || near.has('full body')) return true;
+  return [...targets].some(group=>near.has(group) ||
+    (near.has('arms') && ['push','pull'].includes(group)) ||
+    (group==='arms' && (near.has('push') || near.has('pull'))));
+}
+
+// Small, unloaded stations. The menu still decides which squat and pressing
+// variations the athlete can use. Filter BEFORE assembling each circuit so
+// one unavailable station doesn't discard every possible workout.
+const easyStations=[
+  ['air_squats',5],['supported_squat',4],['standing_march','15s'],
+  ['wall_push_ups',4],['incline_push_ups',3],['knee_push_ups',3],['push_ups',3],
+  ['dead_bug','4 total'],['glute_bridge',5],['bird_dog','4 total'],
+  ['calf_raise_bodyweight',6],['plank','10s']
+];
+
+function pacedTemplates(ctx) {
+  const {request,allowed,history,profile,budget,day,beginner}=ctx;
+  const c=capacity(profile);
+  const pool=[];
+  for (const [id,count] of easyStations) {
+    const e=catalog[id];
+    if (!allowed.has(id) || !e?.eligibleBlocks.includes('conditioning') || e.impact!=='low') continue;
+    const targets=muscleTargets({blocks:[{name:'WOD',exercises:[{...e,exercise_id:id}]}]});
+    if (overlaps(targets,history.adjacent)) continue;
+    const lower=targets.has('legs'),push=targets.has('push');
+    if ((request.noLegs || request.legs || request.focus==='upper') && (lower || e.lowerBodyDemand==='high')) continue;
+    if ((request.noUpper || request.upper || request.focus==='lower') && (push || id==='plank' || id==='bird_dog')) continue;
+    const reps=String(startingDose(id,c,day.week_number,1,count).reps);
+    pool.push({id,reps,lower,push});
+  }
+  const limit=Math.min(budget-6,beginner?10:(ctx.deload || request.returning)?15:30);
+  if (pool.length<2 || limit<4) return [];
+  const count=Math.min(pool.length,limit>=12?3:2);
+  const choices=[];
+  for (let i=0;i<pool.length;i++) {
+    const options=rotate(pool,i);
+    const target=request.focus==='upper'?'push':request.focus==='lower'?'lower':null;
+    const first=target?options.find(e=>e[target]):options[0];
+    if (!first) continue;
+    const selected=[first,...options.filter(e=>e!==first).slice(0,count-1)];
+    const area=selected.some(e=>e.lower)?'lower':'upper';
+    const cycle=count*2;
+    const rounds=Math.min(6,Math.floor(limit/cycle));
+    const moves=selected.map(({id,reps},j)=>({id,reps,sets:reps,weight:'BW',rest:null,
+      notes:j?null:'Repeat '+rounds+' times. Start one movement every other minute. Rest after the reps and take the next minute off.'}));
+    choices.push({id:'paced-'+i,kind:'wod',area,slots:[],standalone:true,
+      paced:block(pacedWod,'EMOM',rounds*cycle,moves,{timed:true})});
+  }
+  return choices;
+}
 
 function build(template,ctx) {
   const {allowed,day,budget,beginner}=ctx;
@@ -308,6 +364,8 @@ function build(template,ctx) {
       template.untimed,template.mainWod?main:[]);
     if (!circuit) return null;
     blocks.push(circuit);
+  } else if (template.paced) {
+    blocks.push(template.paced);
   } else if (['wod','hybrid'].includes(template.kind)) {
     const minutes=budget-bookend-blocks.reduce((n,b)=>n+b.minutes,0);
     if (minutes<6) return null;
@@ -322,7 +380,7 @@ function build(template,ctx) {
     })),{timed:true}));
   }
   blocks.push(block('COOLDOWN','MOBILITY',bookend,[station(end,2,'30s','BW',mobility?'30s':'20s')]));
-  const title=template.standalone?'WOD · '+blocks[1].moves.slice(0,2).map(e=>catalog[e.id].name).join(' + '):template.title;
+  const title=template.standalone?(template.paced?'Easy WOD · ':'WOD · ')+blocks[1].moves.slice(0,2).map(e=>catalog[e.id].name).join(' + '):template.title;
   return {id:template.id,title,kind:template.kind,blocks,minutes:blocks.reduce((n,b)=>n+b.minutes,0)};
 }
 
@@ -358,6 +416,7 @@ export function validateWorkout(session,ctx) {
       blocks.some(b=>!Number.isInteger(b.minutes) || b.minutes<=0 || !b.moves?.length) ||
       blocks.reduce((n,b)=>n+b.minutes,0)!==minutes) return false;
   const seen=new Set();
+  if (template.paced && (blocks.length!==3 || JSON.stringify(blocks[1])!==JSON.stringify(template.paced))) return false;
   if (template.coreFinisher) {
     const finisher=blocks.at(-2);
     if (template.extendedPrep && (blocks[0].minutes!==9 || blocks[0].moves.length!==4 ||
@@ -401,14 +460,7 @@ export function validateWorkout(session,ctx) {
     return !s.ids.includes(m.id) || (s.pattern!==e.pattern && !e.eligibleBlocks.includes(s.pattern));
   })) return false;
   if (session.kind==='mobility') return true;
-  const targets=trainingGroups(session),near=ctx.history.adjacent;
-  if (targets.has('unknown') || targets.has('full body')) return false;
-  for (const group of targets) {
-    if (near.has(group) || near.has('unknown') || near.has('full body') ||
-        (near.has('arms') && ['push','pull'].includes(group)) ||
-        (group==='arms' && (near.has('push') || near.has('pull')))) return false;
-  }
-  return true;
+  return !overlaps(trainingGroups(session),ctx.history.adjacent);
 }
 
 function rank(session,ctx) {
@@ -476,7 +528,8 @@ export function generateWorkoutCandidates(input) {
   const budget=timeBudget(profile,request);
   const athlete=getAthleteProfile(profile,request);
   const mode=conditioningMode(profile);
-  const reduced=request.easy || isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
+  const deload=isDeloadWeek(day.week_number) || /deload|race_prep/i.test(day.phase+' '+day.focus);
+  const reduced=request.easy || deload;
   const paired=pairedTemplates.find(t=>t.id===request.pair);
   const pool=request.targets ? goalTemplates(request,athlete.allowed) : request.pair ? !paired ? [] : [{...paired,kind:'strength',
     slots:budget>=6+3*(reduced || athlete.beginner?4:5) ? paired.slots :
@@ -513,9 +566,17 @@ export function generateWorkoutCandidates(input) {
       area:slots.every(s=>['squat','hinge'].includes(s.pattern))?'lower':'upper',slots}];
   }
   if (request.edit) choices=choices.filter(t=>t.id===request.edit.template && t.slots.length===request.edit.ids?.length);
-  const ctx={...athlete,day,request,budget,reduced:reduced||request.kind==='modified',history:context,templates:choices};
-  let valid=choices.map(t=>build(t,ctx)).filter(s=>s && validateWorkout(s,ctx));
-  if (request.kind==='wod' && !request.upperCore) {
+  const ctx={...athlete,day,request,budget,deload,reduced:reduced||request.kind==='modified',history:context,templates:choices};
+  const buildValid=templates=>templates.map(t=>build(t,ctx)).filter(s=>s && validateWorkout(s,ctx));
+  const standalone=request.kind==='wod' && !request.upperCore;
+  let valid=standalone && (reduced || athlete.beginner)?[]:buildValid(choices);
+  if (standalone) {
+    // Never turn an easy request into a jump-heavy circuit. A standard
+    // request can also use this format when all mixed circuits conflict.
+    if (!request.edit && !valid.length) {
+      ctx.templates=pacedTemplates(ctx);
+      valid=buildValid(ctx.templates);
+    }
     const seen=new Set();
     valid=valid.filter(s=>{
       const key=s.blocks[1].moves.map(m=>m.id).sort().join('|');
@@ -573,6 +634,6 @@ export function generateWorkoutCandidates(input) {
 }
 
 export function previewChanges(session) {
-  return session.blocks.map(b=>(b.name===bellyBurner?'BELLY BURNER · EMOM':b.timed?b.type:b.name)+' · '+b.minutes+' min\n'+b.moves.map(m=>
+  return session.blocks.map(b=>(b.name===bellyBurner?'BELLY BURNER · EMOM':b.name===pacedWod?'EASY EMOM · Rest every other minute':b.timed?b.type:b.name)+' · '+b.minutes+' min\n'+b.moves.map(m=>
     catalog[m.id].name+' '+m.sets+(m.weight==='BW'?'':' · '+m.weight)).join(', ')).join('\n');
 }

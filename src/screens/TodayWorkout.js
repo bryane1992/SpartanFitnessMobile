@@ -1,5 +1,5 @@
 import {planAccess,recordedExercise,recordedBlock} from '../core/planAccess';
-import {bellyBurner} from '../core/conditioning';
+import {bellyBurner,pacedWod,wodStations} from '../core/conditioning';
 import useSubscriptionStore from '../store/useSubscriptionStore';
 import { workoutFocus } from '../core/phaseCalculator';
 import { localDay, addDays } from '../core/planDates';
@@ -351,7 +351,7 @@ export default function TodayWorkout({ navigation }) {
               {/* Exercises */}
               {isOpen ? (
                 <View style={styles.exerciseList}>
-                  {isAmrap && exercises[0]?.notes && (block.name===bellyBurner || /^(WOD · ENDURANCE|BENCHMARK|RETEST)/.test(block.name)) ? (
+                  {isAmrap && exercises[0]?.notes && (block.name===bellyBurner || block.name===pacedWod || /^(WOD · ENDURANCE|BENCHMARK|RETEST)/.test(block.name)) ? (
                     <Text style={{color:'#E2E3EA',fontSize:14,lineHeight:20,marginVertical:8}}>{exercises[0].notes}</Text>
                   ) : null}
                   {exercises.map((exercise, exIndex) => exercise.actual_reps==='SKIP' ? (
@@ -398,10 +398,8 @@ export default function TodayWorkout({ navigation }) {
                     return (
                       <WodTimer
                         key={block.name+'-'+block.id}
-                        stations={block.name===bellyBurner?exercises.map(e=>e.name+' · '+e.reps):
-                          block.name==='WOD · EMOM'?exercises.map(e=>e.name+' · '+e.reps):
-                          block.name==='WOD · ENDURANCE EMOM'?exercises.map(e=>e.name):null}
-                        recoveryMinute={block.name!=='WOD · EMOM'}
+                        stations={wodStations(block.name,exercises)}
+                        recoveryMinute={block.name!=='WOD · EMOM' && block.name!==pacedWod}
                         type={blockType}
                         timeCap={block.time_cap}
                         targetRounds={targetRounds}

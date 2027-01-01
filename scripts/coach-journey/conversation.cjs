@@ -4,7 +4,7 @@ const mode=process.argv[2];
 if (process.argv.length>3 || (mode && !['--cli','--api'].includes(mode)))
   throw Error('Use npm run test:charlie with no arguments, -- --cli or -- --api.');
 const infer=mode && require('../coach-provider.cjs').provider(mode);
-const {start,chat,assert,load,storage,work,day,sql,db,state}=require('./drive.cjs');
+const {start,chat,assert,load,storage,work,day,sql,db,state,setTime}=require('./drive.cjs');
 const {handleAI}=load('../supabase/functions/_shared/handleAI');
 const {COACH_MODEL,COACH_PLANNER,GOAL_PROMPT,plans}=load('../supabase/functions/_shared/aiPolicy');
 const {parseIntent}=load('../src/core/coachIntent');
@@ -83,7 +83,7 @@ async function run() {
   sql.prepare("UPDATE plan_days SET title='ROW HARD' WHERE id=?").run(day().id);
   sql.prepare("UPDATE plan_exercises SET exercise_id='muscle_ups',sets='4x10',reps='10',weight='BW' WHERE id=?").run(row);
   await state().loadTodayWorkout();
-  const original=await read();
+  let original=await read();
   let c=await chat();
   async function turn(text,fixture) {
     turns++;
@@ -188,6 +188,28 @@ async function run() {
   const pain=await turn('I have sharp shoulder pain. Can we just swap out muscle ups?',{intent:'injury'});
   assert(pain.intent.intent==='injury' || pain.intent.reason==='symptoms');
   assert.equal(pain.r.options.length,0);
-  out('PASS pain overrides a swap · '+turns+' turns · '+requests+' requests · original workout intact');
+  out('PASS pain overrides a swap');
+
+  // Use the next training date and a fresh thread. The first date still
+  // contains the original muscle-ups, even after saving and undoing a WOD.
+  const firstDate=original;
+  c.screen.close();
+  setTime('2026-12-31T13:00:00-05:00');
+  state().resetStore();
+  assert(await state().loadPlanMeta());
+  await state().loadTodayWorkout();
+  const legDay=require('./wod.cjs');
+  original=await legDay.setup();
+  c=await chat();
+  const easy=await turn(legDay.message,{intent:'session',kind:'wod',minutes:30,easy:true});
+  legDay.check(easy.r);
+  await confirmAndUndo(()=>{
+    assert.equal(day().focus,'wod');
+    assert.equal(day().blocks[1].time_cap,'24 min');
+  });
+  out('PASS easy WOD replaces LEG SIEGE between push and pull days, with recovery intervals and Undo');
+
+  assert.deepEqual(await db.getWorkoutForDate(firstDate.date,firstDate.plan_id),firstDate);
+  out('PASS '+turns+' turns · '+requests+' requests · both original workouts intact');
 }
 run().catch(error=>{console.error('Charlie conversation failed on turn '+turns+': '+error.message);process.exitCode=1;});

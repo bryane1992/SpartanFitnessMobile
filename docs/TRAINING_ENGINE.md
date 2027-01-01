@@ -143,11 +143,11 @@ Claude identifies the displayed options, the focus of the question and an option
 | What does it train? | Catalog movement patterns, primary and supporting muscles, training format and variations |
 | Which will I finish? | Selected training styles and days with logged or skipped work. Enjoyment remains unknown |
 
-Asking for a standalone WOD uses the dedicated circuit budget. The timer, warm-up and cooldown fit inside the session limit. The main circuit is capped at 30 minutes, 15 on a reduced day and 10 for beginners. Reporting elapsed time prompts a check on completion and effort without changing the time budget.
+Asking for a standalone WOD uses the dedicated circuit budget. The timer, warm-up and cooldown fit inside the session limit. The main circuit is capped at 30 minutes, 15 on deload and return days and 10 for beginners. An easy request or a schedule conflict uses eligible low-impact stations with a recovery minute after each movement. The preview, Workout timer and saved instructions count the same full cycles. If fewer than two stations qualify, Charlie explains the constraint. Reporting elapsed time prompts a check on completion and effort without changing the time budget.
 
 ### Local Charlie test
 
-From the repository root, run `npm run test:charlie` for a conversation with ten interpreted messages and three local duration reports. It is included in `npm run eval:journey`, the offline suite and the project's pre-push check. It uses a synthetic account, a fresh in-memory workout database and simulated native controls. The chat request runs through the local V2 handler. Authentication, RevenueCat and usage reservation are simulated. Nothing touches a real athlete, production Supabase, billing or the app's message allowance.
+From the repository root, run `npm run test:charlie` for a conversation with eleven interpreted messages and three local duration reports. It is included in `npm run eval:journey`, the offline suite and the project's pre-push check. It uses a synthetic account, a fresh in-memory workout database and simulated native controls. The chat request runs through the local V2 handler. Authentication, RevenueCat and usage reservation are simulated. Nothing touches a real athlete, production Supabase, billing or the app's message allowance.
 
 | Command | What it checks |
 | --- | --- |
@@ -155,7 +155,7 @@ From the repository root, run `npm run test:charlie` for a conversation with ten
 | `npm run test:charlie -- --cli` | Same conversation using the signed-in Claude Code account and its usage allowance |
 | `npm run test:charlie -- --api` | Same conversation using the metered Anthropic Messages API |
 
-The conversation scales muscle-ups, reopens chat for an explanation, compares assisted and unassisted options twice with different wording, applies the recommendation and undoes it. It then shortens a dumbbell back-and-arms session from 25 to 14 minutes and checks that a pain report interrupts a swap. Each preview leaves the original workout intact. The test fails if the app falls back to local rules instead of receiving a valid interpretation. CLI and API modes require an explicit flag. No live calls run on push.
+The conversation scales muscle-ups, reopens chat for an explanation, compares assisted and unassisted options twice with different wording, applies the recommendation and undoes it. It then shortens a dumbbell back-and-arms session from 25 to 14 minutes, replaces LEG SIEGE with a 30-minute easy WOD between push and pull days and checks that a pain report interrupts a swap. Each preview leaves the original workout intact. The test fails if the app falls back to local rules instead of receiving a valid interpretation. CLI and API modes require an explicit flag. No live calls run on push.
 
 On Windows, run `npm run setup:charlie` once to paste a dedicated Anthropic development key into a masked field. **Save locally** encrypts it for the current Windows user in `%LOCALAPPDATA%\GritOS\coach-test-key.dpapi` outside the project. Setup makes no requests. Run `npm run test:charlie -- --api` for the live conversation, followed by `npm run eval:coach:live -- --goals` for eight individual model decisions. Run `npm run eval:coach:live -- --compare` for 22 independent phrasings about exercise choices, time, equipment, volume, selection and pain. These use Anthropic API credits. To rotate a key, repeat setup and revoke the old key in the Anthropic console. To disconnect it, remove the local key file and revoke that key in the console.
 
