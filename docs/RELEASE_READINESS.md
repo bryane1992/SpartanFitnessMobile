@@ -1,8 +1,16 @@
 # GritOS release readiness · January 1, 2027
 
-**Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 103 on January 1, 2027 at 9:06 a.m. Eastern. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
+**Manual release only.** Apple received [GritOS iOS 1.0](https://appstoreconnect.apple.com/apps/6762285446/distribution/ios) build 105 on January 1, 2027 at 11:23 a.m. Eastern. Public release requires a separate decision. Never submit the withdrawn build 66 or deploy every function together from this branch.
 
-## App Review and internal TestFlight · build 103
+## App Review and internal TestFlight · build 105
+
+- Apple received submission `e69e4a49-a1d3-4fd9-9c88-f54a861023b9` at `2027-01-01T16:23:36.165Z`. The submission, iOS listing and both monthly subscriptions returned `WAITING_FOR_REVIEW`. The submission includes the app, Pro monthly, Elite monthly and their subscription group. Release is `MANUAL`. Build 103 was withdrawn and its submission closed. Build 104 stayed on Expo.
+- [TestFlight 1.0.0 (105)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/2b7a1d10-5148-46bc-bd4d-d681cfbff362) is valid and available to Team (Expo) and Beta Internal. Apple returned zero upload errors and warnings. Verified the dedicated reviewer login before submission and rechecked the listing and all 14 screenshot checksums and positions after submission.
+- [Expo build 105](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/71bcf716-bbd7-4717-840e-cfcd110c3fbd) used `93648b9a9d67522cd1467686a209d314ffde8275`. The signed IPA SHA-256 is `b8656b5c457ebe16bc2696175d2132d6d5b5f4402919180da59349bdb1122486`. Verified Xcode and iOS SDK 27.2, 16 privacy manifests, credential scan, signing files, app identity, service settings, exercise media and packaged training changes.
+- The [athlete sweep](qa/ATHLETE_SWEEP.md) covered 180 plans and 8,409 workouts. The training regression suite reported 158 passes. Database checks and simulated upgrades from builds 95 and 103 passed for four-week, twelve-week and ongoing plans.
+- **Before public release** check the in-place update on an iPhone, sign-in and history, subscription purchase and restore in the sandbox, Charlie edits and Undo, timers and GPS. Physical device testing of 105 was pending at submission.
+
+## Previous submission · build 103 (withdrawn)
 
 - Apple returned `WAITING_FOR_REVIEW` for submission `49085d22-f48e-4fc7-a69f-4bbbaafffa27`, the iOS listing and both monthly products. Submission time was `2027-01-01T14:06:56.234Z`. Build 97 was withdrawn and its previous submission closed. Verified the version, both subscription versions and the subscription group in the new submission. Release remains `MANUAL`. Checked listing text and all 14 screenshot checksums and positions after submission.
 - [TestFlight 1.0.0 (103)](https://appstoreconnect.apple.com/apps/6762285446/testflight/ios/caf16837-4e42-4d0f-8204-ce6c608ce6e7) is valid for Team (Expo) and Beta Internal. Apple reported zero upload errors and warnings. The first EAS upload timed out before creating a build. [Expo build 103](https://expo.dev/accounts/bryane92/projects/spartan-fitness/builds/a5710cff-0440-4720-9b28-b7b3ed007557) uses `d52b7395951ecc7f90697ed997e587d536929c05`. Signed IPA SHA-256 `3dbb411b753b58575e5de559ec416b3b1772c9193fb125f6a4863b2f821e0b94`. Verified SDK and Xcode 27.2, 16 privacy manifests, signing files, app identity, media, Apple, Supabase and RevenueCat configuration, packaged Charlie changes and credential scan.
